@@ -75,8 +75,10 @@ namespace gladius::ui
             bool drawCombos = false;
             /// @brief True when the combos moved to their own second row
             bool wrapped = false;
-            /// @brief Toolbar rows the host must fill (1 or 2)
+            /// @brief Toolbar rows the host must fill, declared combo rows included
             int rowCount = 1;
+            /// @brief Rows declared by the host that come before the row holding the combos
+            int extraRows = 0;
         };
 
         /// @brief Draws the host controls of one toolbar row; row indices start at 0
@@ -145,6 +147,22 @@ namespace gladius::ui
             m_config.leadingToolbarWidth = std::max(0.f, width);
         }
 
+        /**
+         * @brief Declares toolbar rows the host draws in addition to the ones planned for the combos.
+         * @details A host that replaces or extends the combo row (a hint line plus a full width
+         *          action, for example) has to say so before the card is measured, otherwise the
+         *          extra row is drawn outside the card and clipped. Both measureCard and renderCard
+         *          read this value, so reserved height and drawn rows cannot disagree.
+         */
+        void setExtraToolbarRows(int extraRows) noexcept
+        {
+            m_extraToolbarRows = std::max(0, extraRows);
+        }
+        [[nodiscard]] int extraToolbarRows() const noexcept
+        {
+            return m_extraToolbarRows;
+        }
+
         /// @brief Appends the text content of a .txt/.md file to the draft
         /// @return false when the file is unsupported, unreadable, or oversized
         bool appendTextFile(std::filesystem::path const & path, std::string & outError);
@@ -163,6 +181,9 @@ namespace gladius::ui
 
         /// @brief Height of one toolbar row
         [[nodiscard]] float toolbarHeight() const;
+
+        /// @brief Height the card needs at its smallest possible field, toolbar rows included
+        [[nodiscard]] float minimumCardHeight() const;
 
         /// @brief Height of the attachment strip for the given number of thumbnails
         [[nodiscard]] float attachmentStripHeight(std::size_t attachmentCount) const;
@@ -208,12 +229,14 @@ namespace gladius::ui
         /**
          * @brief Splits a toolbar row into the host's leading controls, its combos and the
          *        expand/submit buttons, wrapping the combos to a second row when they do not fit.
+         * @param extraRows Rows the host draws before the combo row and that need their own height
          */
         static ToolbarLayout computeToolbarLayout(float innerWidth,
                                                   float iconButtonSize,
                                                   float leadingWidth,
                                                   float minComboWidth,
-                                                  float itemSpacingX);
+                                                  float itemSpacingX,
+                                                  int extraRows = 0);
 
         /// @brief Card height from the field height plus the card chrome
         static float computeCardHeight(float fieldHeight,
@@ -281,6 +304,8 @@ namespace gladius::ui
         [[nodiscard]] float attachmentRemoveButtonWidth() const;
 
         Config m_config;
+        /// @brief Toolbar rows the host draws before the combo row, declared before measuring
+        int m_extraToolbarRows = 0;
         std::string m_draft;
         bool m_lastInlineFocused = false;
         bool m_lastExpandedFocused = false;

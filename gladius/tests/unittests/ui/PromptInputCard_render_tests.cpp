@@ -40,6 +40,13 @@ namespace gladius::ui::tests
                 ImVec2 rectMax;
             };
             std::vector<ComboFacts> combos;
+            /// @brief Full width action the host draws on its own declared row (setup action)
+            bool hasAction = false;
+            ImVec2 actionMin;
+            ImVec2 actionMax;
+            /// @brief Rect of the composer card's child window
+            ImVec2 cardMin;
+            ImVec2 cardMax;
             int vertices = 0;
         };
 
@@ -49,11 +56,27 @@ namespace gladius::ui::tests
          * @details The attachment slot is used as a probe: it runs directly after the text field,
          *          so the last submitted item is the field itself.
          */
+        /// @brief How a host frame fills the composer toolbar while no model is selectable
+        enum class HostEmptyState
+        {
+            None,
+            /// @brief Hint and action both inside the one reserved combo row
+            Legacy,
+            /// @brief Hint on the declared row, action on the row with the icon buttons
+            Split,
+        };
+
         class CardFrame
         {
           public:
-            explicit CardFrame(float panelWidth)
-              : m_panelWidth(panelWidth)
+            /**
+             * @param emptyState How the host fills the toolbar instead of the combos while nothing
+             *                   is selectable: split across the declared rows, or (the old host)
+             *                   both lines inside the single combo row it reserved.
+             */
+            explicit CardFrame(float panelWidth,
+                               HostEmptyState emptyState = HostEmptyState::None)
+              : m_panelWidth(panelWidth), m_emptyState(emptyState)
             {
             }
 
@@ -87,6 +110,41 @@ namespace gladius::ui::tests
 
                 PromptInput::ToolbarRenderer const toolbar
                   = [this](PromptInput::ToolbarLayout const & layout, int row) {
+                        // The toolbar runs inside the card's child window, so its rect is the
+                        // bounds the card can actually show.
+                        ImGuiWindow const * card = ImGui::GetCurrentWindow();
+                        m_facts.cardMin = card->Rect().Min;
+                        m_facts.cardMax = card->Rect().Max;
+
+                        if (m_emptyState == HostEmptyState::Legacy)
+                        {
+                            // The old host: both lines inside the one row it reserved, so the
+                            // action lands below the card's bottom edge.
+                            ImGui::TextDisabled("No provider configured yet");
+                            ImGui::Button("Setup Provider Wizard",
+                                          ImVec2(layout.hostWidth, layout.rowHeight));
+                            m_facts.hasAction = true;
+                            m_facts.actionMin = ImGui::GetItemRectMin();
+                            m_facts.actionMax = ImGui::GetItemRectMax();
+                            return;
+                        }
+                        if (m_emptyState == HostEmptyState::Split)
+                        {
+                            // Mirrors the picker's empty state: hint line on the declared row,
+                            // full width action on the row shared with expand and send.
+                            if (row + 1 == layout.rowCount)
+                            {
+                                ImGui::Button("Setup Provider Wizard",
+                                              ImVec2(layout.hostWidth, layout.rowHeight));
+                                m_facts.hasAction = true;
+                                m_facts.actionMin = ImGui::GetItemRectMin();
+                                m_facts.actionMax = ImGui::GetItemRectMax();
+                                return;
+                            }
+                            ImGui::TextDisabled("No provider configured yet");
+                            return;
+                        }
+
                         if (row + 1 != layout.rowCount || !layout.drawCombos)
                         {
                             return;
@@ -128,6 +186,7 @@ namespace gladius::ui::tests
             }
 
             float m_panelWidth = 0.f;
+            HostEmptyState m_emptyState = HostEmptyState::None;
             CardFrameFacts m_facts;
         };
 
@@ -229,6 +288,53 @@ namespace gladius::ui::tests
         EXPECT_LT(narrowFacts.combos[1].rectMax.x, narrowFacts.combos[0].rectMin.x + 1e6f);
         EXPECT_GT(narrowFacts.metrics.cardHeight, wideFacts.metrics.cardHeight);
         EXPECT_EQ(narrowFacts.metrics.toolbarRows, 2);
+    }
+
+    TEST_F(PromptCardFixture, MinimumCardHeight_DeclaredRowAddsItsRowHeight)
+    {
+        ImGuiIO & io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(420.f, 600.f);
+        io.DeltaTime = 1.f / 60.f;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(420.f, 600.f));
+        ImGui::Begin("Design Agent");
+
+        PromptInput prompt;
+        float const floor = prompt.minimumCardHeight();
+        prompt.setExtraToolbarRows(1);
+        float const floorWithRow = prompt.minimumCardHeight();
+
+        ImGui::End();
+        ImGui::Render();
+
+        // The floor is the whole card at its smallest field, so the footer can budget for it.
+        EXPECT_GT(floor, prompt.config().minHeight + prompt.toolbarHeight());
+        EXPECT_FLOAT_EQ(floorWithRow - floor, prompt.toolbarHeight() + ImGui::GetStyle().ItemSpacing.y);
+    }
+
+    TEST_F(PromptCardFixture, RenderCard_HostActionRow_ActionStaysInsideCard)
+    {
+        PromptInput declared;
+        declared.setExtraToolbarRows(1);
+
+        // Wide enough that the combos would keep a single row, so the extra row is the only change.
+        CardFrame withRow(520.f, HostEmptyState::Split);
+        CardFrameFacts const & declaredFacts = withRow.render(declared);
+
+        PromptInput notDeclared;
+        CardFrame withoutRow(520.f, HostEmptyState::Legacy);
+        CardFrameFacts const & clippedFacts = withoutRow.render(notDeclared);
+
+        EXPECT_TRUE(declaredFacts.hasAction);
+        EXPECT_TRUE(clippedFacts.hasAction);
+        EXPECT_EQ(declaredFacts.metrics.toolbarRows, 2);
+        EXPECT_EQ(clippedFacts.metrics.toolbarRows, 1);
+        EXPECT_GT(declaredFacts.metrics.cardHeight, clippedFacts.metrics.cardHeight);
+        // The declared row is what keeps the action visible: without it the button would be drawn
+        // past the card's own bottom edge.
+        EXPECT_LE(declaredFacts.actionMax.y, declaredFacts.cardMax.y);
+        EXPECT_GE(declaredFacts.actionMin.y, declaredFacts.cardMin.y);
+        EXPECT_GT(clippedFacts.actionMax.y, clippedFacts.cardMax.y);
     }
 
     TEST_F(PromptCardFixture, RenderCard_LongerDraft_CardGrowsWithinMaxHeight)

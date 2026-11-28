@@ -177,6 +177,8 @@ namespace gladius::ui
         void applyLeftoverSteers();
         /// @brief True when at least one configured provider/model can be called right now
         [[nodiscard]] bool hasUsableModel() const;
+        /// @brief Models the composer's picker can offer, i.e. configured and currently callable
+        [[nodiscard]] std::size_t countSelectableModels() const;
         void stopRun();
         [[nodiscard]] agent::DesignContextSnapshot buildContextSnapshot(
           std::string const & knowledgeQuery);
@@ -308,7 +310,8 @@ namespace gladius::ui
         void attachClipboardImage();
         void insertClipboardOrFileImageIntoDocument();
         void renderPendingAttachments();
-        void renderModelCombos(PromptInput::ToolbarLayout const & layout);
+        /// @brief Model and fallback pickers, or the setup action while nothing is selectable
+        void renderModelCombos(PromptInput::ToolbarLayout const & layout, int row);
 
         void renderProviderSettingsPanel();
         void renderProviderSetupWizard();

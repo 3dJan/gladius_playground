@@ -51,6 +51,24 @@ namespace gladius::ui
     {
         return std::max(m_config.iconButtonSize, ImGui::GetFrameHeight());
     }
+    float PromptInput::minimumCardHeight() const
+    {
+        // Same chrome the settled card gets, but with the field at its configured floor: a host
+        // budgeting space needs the height a card can never shrink below.
+        return computeCardHeight(m_config.minHeight,
+                                 0.f,
+                                 toolbarHeight(),
+                                 computeToolbarLayout(innerFieldWidth(),
+                                                      m_config.iconButtonSize,
+                                                      m_config.leadingToolbarWidth,
+                                                      m_config.minComboWidth,
+                                                      ImGui::GetStyle().ItemSpacing.x,
+                                                      m_extraToolbarRows)
+                                   .rowCount,
+                                 m_config.cardPadding,
+                                 kSeparatorThickness,
+                                 ImGui::GetStyle().ItemSpacing.y);
+    }
     float PromptInput::attachmentStripHeight(std::size_t attachmentCount) const
     {
         return computeAttachmentStripHeight(attachmentCount,
@@ -75,7 +93,8 @@ namespace gladius::ui
                                  m_config.iconButtonSize,
                                  m_config.leadingToolbarWidth,
                                  m_config.minComboWidth,
-                                 ImGui::GetStyle().ItemSpacing.x);
+                                 ImGui::GetStyle().ItemSpacing.x,
+                                 m_extraToolbarRows);
         metrics.toolbarRows = layout.rowCount;
         metrics.attachmentsHeight = attachmentStripHeight(attachmentCount);
 
@@ -116,7 +135,8 @@ namespace gladius::ui
                                                                  float iconButtonSize,
                                                                  float leadingWidth,
                                                                  float minComboWidth,
-                                                                 float itemSpacingX)
+                                                                 float itemSpacingX,
+                                                                 int extraRows)
     {
         ToolbarLayout layout;
         layout.innerWidth = innerWidth;
@@ -125,13 +145,15 @@ namespace gladius::ui
         layout.iconButtonWidth = iconButtonSize;
         layout.drawLeading = true;
         layout.drawCombos = true;
+        layout.extraRows = std::max(0, extraRows);
 
         // Row 0 carries the leading controls plus both combos; if the combos cannot keep their
         // minimum width there, they get a row of their own and split the full host width.
         float const sharedWidth = computeComboWidth(layout.hostWidth, leadingWidth, itemSpacingX);
         layout.wrapped = sharedWidth < minComboWidth;
-        layout.rowCount = layout.wrapped ? 2 : 1;
-        // The combos live on the last row: row 0 when they fit, otherwise their own row.
+        // The combos live on the last row: row 0 when they fit, otherwise their own row. The host's
+        // extra rows come first, so its content never lands on the row with the icon buttons.
+        layout.rowCount = (layout.wrapped ? 2 : 1) + layout.extraRows;
         float const combosLeading = layout.wrapped ? 0.f : leadingWidth;
         layout.comboWidth = computeComboWidth(layout.hostWidth, combosLeading, itemSpacingX);
         return layout;

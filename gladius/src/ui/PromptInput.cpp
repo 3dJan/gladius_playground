@@ -155,7 +155,8 @@ namespace gladius::ui
                                                         m_config.iconButtonSize,
                                                         m_config.leadingToolbarWidth,
                                                         m_config.minComboWidth,
-                                                        style.ItemSpacing.x);
+                                                        style.ItemSpacing.x,
+                                                        m_extraToolbarRows);
 
             for (int row = 0; row < layout.rowCount; ++row)
             {

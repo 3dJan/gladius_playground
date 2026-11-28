@@ -274,6 +274,34 @@ namespace gladius::ui::tests
         EXPECT_GT(PromptInput::computeComboWidth(10.f, 70.f, 12.f), 0.f);
     }
 
+    TEST(ComputeToolbarLayout, HostDeclaresExtraRows_RowCountGrowsAndHeightFollows)
+    {
+        PromptInput::Config const config;
+
+        auto const planned
+          = PromptInput::computeToolbarLayout(500.f,
+                                              config.iconButtonSize,
+                                              config.leadingToolbarWidth,
+                                              config.minComboWidth,
+                                              kItemSpacingX);
+        auto const withExtra = PromptInput::computeToolbarLayout(500.f,
+                                                                config.iconButtonSize,
+                                                                config.leadingToolbarWidth,
+                                                                config.minComboWidth,
+                                                                kItemSpacingX,
+                                                                1);
+
+        EXPECT_EQ(withExtra.rowCount, planned.rowCount + 1);
+        EXPECT_EQ(withExtra.extraRows, 1);
+        // The extra row costs its own content height plus one vertical spacing, which is what
+        // makes a host-drawn action row stop being clipped by the card.
+        float const plannedHeight
+          = PromptInput::computeCardHeight(52.f, 0.f, 30.f, planned.rowCount, 8.f, 1.f, 6.f);
+        float const extraHeight
+          = PromptInput::computeCardHeight(52.f, 0.f, 30.f, withExtra.rowCount, 8.f, 1.f, 6.f);
+        EXPECT_FLOAT_EQ(extraHeight - plannedHeight, 30.f + 6.f);
+    }
+
     TEST(ComputeCardHeight, AttachmentsAndWrappedRow_AddTheirRows)
     {
         float const baseline

@@ -74,13 +74,157 @@
       outline: 3px dashed rgba(126, 177, 255, 0.9);
       outline-offset: -10px;
     }
+    /* Credential form: a real HTML username/password form, so the browser's own
+       password manager can offer to save and autofill the API key. Gladius never
+       persists the key itself. */
+    #gladius-credential-form {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 200;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 320px;
+      max-width: min(90vw, 420px);
+      color: #d8e4f5;
+      background: #1c1f26;
+      border: 1px solid rgba(126, 177, 255, 0.55);
+      border-radius: 10px;
+      padding: 18px;
+      font-size: 14px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+      -webkit-user-select: text;
+      user-select: text;
+    }
+    #gladius-credential-form[data-open="true"] {
+      display: flex;
+    }
+    #gladius-credential-form h2 {
+      margin: 0 0 2px 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+    #gladius-credential-form p {
+      margin: 0;
+      color: #aeb8c8;
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+    #gladius-credential-form input {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: #11131a;
+      color: #eaf1fb;
+      font-size: 14px;
+    }
+    #gladius-credential-form .gladius-credential-buttons {
+      display: flex;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    #gladius-credential-form button {
+      flex: 1;
+      padding: 8px 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: #262b36;
+      color: #eaf1fb;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    #gladius-credential-form button[type="submit"] {
+      background: #3a6ff0;
+      border-color: #3a6ff0;
+    }
   </style>
 </head>
 <body>
   <p id="gladius-status" data-ready="false">Starting Gladius…</p>
   <p id="gladius-file-status" data-error="false"></p>
   <canvas id="gladius-canvas"></canvas>
+  <form id="gladius-credential-form" data-open="false" autocomplete="on">
+    <h2 id="gladius-credential-title">API key</h2>
+    <p>Gladius does not save this API key. Your browser or password manager may remember it.</p>
+    <label for="gladius-credential-username">Username</label>
+    <input id="gladius-credential-username"
+           name="username"
+           type="text"
+           autocomplete="username"
+           spellcheck="false"
+           readonly>
+    <label for="gladius-credential-password">API key</label>
+    <input id="gladius-credential-password"
+           name="password"
+           type="password"
+           autocomplete="current-password"
+           spellcheck="false"
+           autocapitalize="off">
+    <div class="gladius-credential-buttons">
+      <button type="button" id="gladius-credential-cancel">Cancel</button>
+      <button type="submit">Use key</button>
+    </div>
+  </form>
   <script>
+    (function () {
+      var form = document.getElementById('gladius-credential-form');
+      var title = document.getElementById('gladius-credential-title');
+      var usernameInput = document.getElementById('gladius-credential-username');
+      var passwordInput = document.getElementById('gladius-credential-password');
+      var cancelButton = document.getElementById('gladius-credential-cancel');
+      if (!form || !usernameInput || !passwordInput) return;
+
+      function hideCredentialForm() {
+        form.dataset.open = 'false';
+        // Clear the fields so the secret is not left in the DOM after use.
+        passwordInput.value = '';
+        usernameInput.value = '';
+      }
+
+      window.gladiusShowCredentialForm = function (username, dialogTitle) {
+        title.textContent = dialogTitle || 'API key';
+        usernameInput.value = username || '';
+        form.dataset.open = 'true';
+        passwordInput.value = '';
+        // Focus has to follow a user gesture; the request comes from a click inside the canvas.
+        setTimeout(function () { passwordInput.focus(); }, 0);
+        return true;
+      };
+
+      window.gladiusHideCredentialForm = hideCredentialForm;
+
+      cancelButton.addEventListener('click', hideCredentialForm);
+
+      form.addEventListener('submit', function (event) {
+        // A real submit is what lets the password manager offer to save the credential,
+        // so the event is allowed through; the page never navigates.
+        event.preventDefault();
+        var username = usernameInput.value || '';
+        var apiKey = passwordInput.value || '';
+        hideCredentialForm();
+        // _malloc/_free/HEAPU8 come from -sEXPORTED_FUNCTIONS / -sEXPORTED_RUNTIME_METHODS
+        // in src/CMakeLists.txt; without them the key simply does not reach the application.
+        if (!apiKey || typeof Module === 'undefined' ||
+            !Module._gladiusOnCredentialResult || !Module._malloc || !Module.HEAPU8) return;
+        // API keys are ASCII; a byte-per-char copy keeps the secret out of any log.
+        function writeAscii(str) {
+            var ptr = Module._malloc(str.length + 1);
+            for (var i = 0; i < str.length; ++i) {
+                Module.HEAPU8[ptr + i] = str.charCodeAt(i) & 0xff;
+            }
+            Module.HEAPU8[ptr + str.length] = 0;
+            return ptr;
+        }
+        var userPtr = writeAscii(username || '');
+        var keyPtr = writeAscii(apiKey);
+        Module._gladiusOnCredentialResult(userPtr, keyPtr);
+        Module._free(userPtr);
+        Module._free(keyPtr);
+      });
+    })();
+
     var gladiusBrowserFileStatusTimer = null;
     window.gladiusSetBrowserFileStatus = function (message, isError) {
       var status = document.getElementById('gladius-file-status');

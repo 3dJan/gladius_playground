@@ -7,12 +7,31 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <string>
 #include <vector>
 
 namespace gladius::ui
 {
-    void AgentPanels::renderModelCombos(PromptInput::ToolbarLayout const & layout)
+    std::size_t AgentPanels::countSelectableModels() const
+    {
+        // Exactly what the composer picker can offer, so the footer can reserve the rows the
+        // picker ends up drawing without guessing.
+        std::size_t count = 0u;
+        for (auto const & prof : m_providerProfiles)
+        {
+            for (auto const & mdl : prof.models)
+            {
+                if (isModelUsable(prof, mdl))
+                {
+                    ++count;
+                }
+            }
+        }
+        return count;
+    }
+
+    void AgentPanels::renderModelCombos(PromptInput::ToolbarLayout const & layout, int row)
     {
         std::vector<agent::ModelSelection> allChoices;
         std::vector<std::string> allLabels;
@@ -30,27 +49,48 @@ namespace gladius::ui
         }
         if (allChoices.empty())
         {
-            // Nothing is seeded any more, so the empty state has to say what to do about it.
+            // Nothing is seeded any more, so the empty state has to say what to do about it. The
+            // hint lives on the row above, the action keeps a row of its own, which is the split
+            // measureFooter reserves height for.
             bool const anyProfile = !m_providerProfiles.empty();
-            ImGui::TextDisabled("%s %s",
-                                ICON_FA_INFO_CIRCLE,
-                                anyProfile ? "No model added to the configured providers"
-                                           : "No provider configured yet");
-            if (ImGui::Button(reinterpret_cast<char const *>(ICON_FA_EXCLAMATION_TRIANGLE
-                                                            " Setup Provider Wizard"),
-                              ImVec2(layout.hostWidth, layout.rowHeight)))
+            if (row + 1 == layout.rowCount)
             {
-                openProviderSetupWizard();
+                // The action owns the row that also carries expand and send, so it gets the host
+                // width left of those buttons.
+                if (ImGui::Button(reinterpret_cast<char const *>(ICON_FA_EXCLAMATION_TRIANGLE
+                                                                " Setup Provider Wizard"),
+                                  ImVec2(layout.hostWidth, layout.rowHeight)))
+                {
+                    openProviderSetupWizard();
+                }
+                if (ImGui::IsItemHovered())
+                {
+                    ImGui::SetTooltip("%s",
+                                      anyProfile
+                                        ? "Fetch the model list in Settings and add a model, with the "
+                                          "API key if the provider needs one"
+                                        : "Add a provider and its API key in Settings, then pick a "
+                                          "model here");
+                }
+                return;
             }
-            if (ImGui::IsItemHovered())
+
+            // The hint sits directly above the action; any further reserved row stays empty so the
+            // message is never printed twice.
+            if (row + 2 == layout.rowCount)
             {
-                ImGui::SetTooltip("%s",
-                                  anyProfile
-                                    ? "Fetch the model list in Settings and add a model, with the "
-                                      "API key if the provider needs one"
-                                    : "Add a provider and its API key in Settings, then pick a "
-                                      "model here");
+                ImGui::TextDisabled("%s %s",
+                                    ICON_FA_INFO_CIRCLE,
+                                    anyProfile ? "No model added to the configured providers"
+                                               : "No provider configured yet");
             }
+            return;
+        }
+
+        // The combos always live on the last toolbar row; a declared extra row belongs to the empty
+        // state only, so it must not draw them a second time.
+        if (row + 1 != layout.rowCount || !layout.drawCombos)
+        {
             return;
         }
 

@@ -92,6 +92,9 @@ namespace gladius::ui
         config.cardRounding = fontSize * cardRounding;
         config.minComboWidth = fontSize * 6.f;
         m_prompt.setConfig(config);
+        // The picker swaps its combos for a hint line plus a full width setup action while nothing
+        // is selectable, so it needs one toolbar row more than the combos would.
+        m_prompt.setExtraToolbarRows(countSelectableModels() == 0u ? 1 : 0);
     }
 
     AgentPanels::FooterMetrics AgentPanels::measureFooter()
@@ -137,15 +140,22 @@ namespace gladius::ui
         metrics.userDecisionHeight = m_userDecisions.peek() ? userDecisionHeight() : 0.f;
         metrics.limitBannerHeight = measureLimitBanner();
 
-        // The workflow keeps a minimum height; whatever is left belongs to the composer.
-        constexpr float workflowMinHeight = 120.f;
+        // The workflow keeps a preferred minimum height; whatever is left belongs to the composer.
+        // When even that minimum would push the card past its floor, the scroll area shrinks: a
+        // clipped composer hides an action, a short workflow list only hides scrollable content.
+        constexpr float workflowPreferredFloor = 120.f;
         float const overhead = metrics.statusLineHeight + metrics.controlRowsHeight
                              + metrics.confirmationHeight + metrics.userDecisionHeight
                              + metrics.errorLineHeight + metrics.replyCardHeight
                              + metrics.limitBannerHeight;
-        float const available = std::max(0.f, ImGui::GetContentRegionAvail().y - workflowMinHeight);
-        metrics.composer = m_prompt.measureCard(std::max(0.f, available - overhead),
-                                                m_pendingImages.size());
+        float const contentHeight = std::max(0.f, ImGui::GetContentRegionAvail().y);
+        float const workflowFloor
+          = std::clamp(contentHeight - overhead - m_prompt.minimumCardHeight(),
+                       0.f,
+                       workflowPreferredFloor);
+        metrics.composer
+          = m_prompt.measureCard(std::max(0.f, contentHeight - overhead - workflowFloor),
+                                 m_pendingImages.size());
         metrics.totalHeight = overhead + metrics.composer.cardHeight;
         return metrics;
     }
@@ -589,11 +599,9 @@ namespace gladius::ui
     {
         // Only the model pickers live inside the card; the leading controls of the tool row above
         // are measured through leadingControlsWidth(). PromptInput breaks a wrapped second row onto
-        // its own line, so the combos never need an explicit SameLine.
-        if (row + 1 == layout.rowCount && layout.drawCombos)
-        {
-            renderModelCombos(layout);
-        }
+        // its own line, so the combos never need an explicit SameLine. The picker decides itself
+        // which row it draws on, so its empty state can use the extra declared row.
+        renderModelCombos(layout, row);
     }
 
     void AgentPanels::renderComposer(PromptInput::CardMetrics const & metrics)
