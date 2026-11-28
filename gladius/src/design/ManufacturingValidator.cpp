@@ -460,6 +460,8 @@ namespace gladius::design
         // Check parameter-level wall thickness on decomposed variants if mesh thickness wasn't measured.
         if (!report.hasMeshMetrics)
         {
+            report.warnings.push_back(
+              "Mesh metrics unavailable (0 triangles generated); wall thickness, overhang, and bridge checks were not measured");
             for (auto const & [_vid, var] : graph.variants())
             {
                 if (var.status == DesignStatus::Rejected)

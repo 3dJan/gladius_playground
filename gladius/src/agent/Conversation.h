@@ -62,6 +62,9 @@ namespace gladius::agent
         void append(Message message);
         void appendUserText(std::string text);
         void appendUserImage(std::vector<std::byte> data, std::string mimeType = "image/png");
+        void appendUserLabeledImage(std::string label,
+                                    std::vector<std::byte> data,
+                                    std::string mimeType = "image/png");
         void appendAssistant(std::string text, std::vector<ToolCall> toolCalls = {});
         void appendToolResult(std::string callId, nlohmann::json value);
         void clear();

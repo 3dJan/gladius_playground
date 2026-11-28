@@ -82,6 +82,7 @@ namespace gladius::design
                                 uint32_t modelResourceId,
                                 std::string functionName = "");
         bool setVariantEvaluation(std::string const & variantId, Evaluation eval);
+        bool setConfigurationEvaluation(std::string const & configId, Evaluation eval);
         bool setVariantPreview(std::string const & variantId, std::vector<std::byte> pngBytes);
         bool setConfigurationPreview(std::string const & configId, std::vector<std::byte> pngBytes);
         bool setVariantFeedback(std::string const & variantId, std::string feedback);

@@ -226,7 +226,26 @@ namespace gladius::design
               return checkDomainBounds(context.facts);
 
           case ChecklistKind::Geometry:
-              return checkGeometryPresence(context.facts);
+          {
+              auto res = checkGeometryPresence(context.facts);
+              if (!res.passed)
+              {
+                  return res;
+              }
+              if (context.document != nullptr && context.graph != nullptr)
+              {
+                  auto const report = ManufacturingValidator::analyzeDocument(*context.document, *context.graph);
+                  if (!report.hasMeshMetrics)
+                  {
+                      return GateResult::fail(
+                        "Geometry could not be meshed (0 triangles); cannot verify solid geometry",
+                        {{"measured", false}, {"triangleCount", 0}});
+                  }
+                  res.evidence["triangleCount"] = report.triangleCount;
+                  res.evidence["volumeMm3"] = report.volumeMm3;
+              }
+              return res;
+          }
 
           case ChecklistKind::FlatNodeBudget:
               return context.document != nullptr ? checkFlatNodeBudget(*context.document, context.maxFlatNodes)
@@ -242,6 +261,10 @@ namespace gladius::design
                        ? checkScopedInterfaces(*context.graph, *context.configuration, "")
                        : GateResult::fail("No active configuration to check interfaces against", {{"measured", false}});
 
+          case ChecklistKind::Visual:
+              return GateResult::fail("Visual checklist entries require an active vision judge",
+                                      {{"measured", false}});
+
           case ChecklistKind::Manual:
           case ChecklistKind::User:
               break;
@@ -249,14 +272,23 @@ namespace gladius::design
         return GateResult::fail(std::string("Checklist kind ") + toString(kind) + " is not gate checked");
     }
 
-    TodoStore::GateEvaluator buildChecklistGateEvaluator(DesignGraph const & graph,
-                                                        Configuration const & configuration,
-                                                        Document * document,
-                                                        RenderabilityFacts const & facts,
-                                                        std::size_t maxFlatNodes)
+    TodoStore::GateEvaluator buildChecklistGateEvaluator(
+      DesignGraph const & graph,
+      Configuration const & configuration,
+      Document * document,
+      RenderabilityFacts const & facts,
+      std::size_t maxFlatNodes,
+      std::function<GateResult(ChecklistEntry const &)> visualEvaluator)
     {
         // The caller measured the facts once; every entry reuses them instead of probing the scene again.
-        return [&graph, &configuration, document, maxFlatNodes, facts](ChecklistEntry const & entry) {
+        return [&graph, &configuration, document, maxFlatNodes, facts, visualEvaluator](
+                 ChecklistEntry const & entry) {
+            if (entry.kind == ChecklistKind::Visual && visualEvaluator)
+            {
+                GateResult const result = visualEvaluator(entry);
+                return TodoStore::GateVerdict{
+                  result.passed, result.message, std::move(result.evidence)};
+            }
             GateContext context{facts, document, &graph, &configuration, maxFlatNodes};
             GateResult result = entry.kind == ChecklistKind::Interface
                                   ? checkScopedInterfaces(graph, configuration, entry.scopeNodeId)

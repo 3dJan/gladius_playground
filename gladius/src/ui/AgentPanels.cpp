@@ -3,12 +3,14 @@
 
 #include "ClipboardImageHelper.h"
 #include "AgentDemoState.h"
+#include "OrbitalCamera.h"
 #include "SignalColors.h"
 #include "../ConfigManager.h"
 #include "../Document.h"
 #include "../ExpressionParser.h"
 #include "../ExpressionToGraphConverter.h"
 #include "../ProgramSnippetApplier.h"
+#include "../agent/VisionJudge.h"
 #include "../agent/providers/AnthropicProvider.h"
 #include "../agent/providers/FallbackProvider.h"
 #include "../agent/providers/OpenAiProvider.h"
@@ -113,7 +115,7 @@ namespace gladius::ui
           m_transactions,
           m_checkpoints,
           nullptr,
-          [this](int w, int h, std::string const & /*cam*/) -> std::vector<std::byte> {
+          [this](int w, int h, std::string const & cam) -> std::vector<std::byte> {
               if (!m_document)
               {
                   return {};
@@ -128,7 +130,55 @@ namespace gladius::ui
 #endif
                   auto const clampedW = static_cast<std::uint32_t>(std::clamp(w, 64, 1024));
                   auto const clampedH = static_cast<std::uint32_t>(std::clamp(h, 64, 1024));
-                  auto const png = m_document->createThumbnailPng(clampedW, clampedH);
+
+                  std::optional<compute::RenderCamera> renderCam;
+                  if (!cam.empty() && cam != "default")
+                  {
+                      constexpr float kQuarterPi = 0.7853981633974483f;
+                      std::pair<float, float> pitchYaw{kQuarterPi * 0.8f, -2.0f};
+                      if (cam == "front")
+                          pitchYaw = {0.06f, -1.5707963f};
+                      else if (cam == "back")
+                          pitchYaw = {0.06f, 1.5707963f};
+                      else if (cam == "top")
+                          pitchYaw = {1.35f, -1.5707963f};
+                      else if (cam == "bottom")
+                          pitchYaw = {-1.35f, -1.5707963f};
+                      else if (cam == "side" || cam == "right")
+                          pitchYaw = {0.06f, -3.1415927f};
+                      else if (cam == "left")
+                          pitchYaw = {0.06f, 0.0f};
+
+                      BoundingBox bounds{float4{-40.0f, -40.0f, -40.0f, 0.0f},
+                                         float4{40.0f, 40.0f, 40.0f, 0.0f}};
+                      if (auto const probed = m_document->computeModelBoundsBlocking();
+                          probed && probed->isUsable() && probed->modelBounds.has_value())
+                      {
+                          auto const & b = *probed->modelBounds;
+                          bounds = BoundingBox{float4{b.min[0], b.min[1], b.min[2], 0.0f},
+                                               float4{b.max[0], b.max[1], b.max[2], 0.0f}};
+                      }
+                      OrbitalCamera camera;
+                      camera.setLookAt({(bounds.min.x + bounds.max.x) * 0.5f,
+                                        (bounds.min.y + bounds.max.y) * 0.5f,
+                                        (bounds.min.z + bounds.max.z) * 0.5f});
+                      camera.setAngle(pitchYaw.first, pitchYaw.second);
+                      camera.snapToTarget();
+                      camera.adjustDistanceToTarget(
+                        bounds, static_cast<float>(clampedW), static_cast<float>(clampedH));
+                      camera.zoom(0.6f);
+                      camera.snapToTarget();
+                      auto const eye = camera.getEyePosition();
+                      auto const matrix = camera.computeModelViewPerspectiveMatrix();
+                      renderCam = compute::RenderCamera{
+                        .eyePosition = {eye.x, eye.y, eye.z},
+                        .forwardDirection = {matrix.s8, matrix.s9, matrix.sa},
+                        .rightDirection = {matrix.s0, matrix.s1, matrix.s2},
+                        .upDirection = {matrix.s4, matrix.s5, matrix.s6}};
+                  }
+
+                  auto const png =
+                    m_document->createThumbnailPng(clampedW, clampedH, renderCam, std::nullopt);
                   std::vector<std::byte> out(png.data.size());
                   std::transform(png.data.begin(), png.data.end(), out.begin(), [](unsigned char b) {
                       return static_cast<std::byte>(b);
@@ -1650,7 +1700,47 @@ namespace gladius::ui
               }
 
               agent::FallbackProvider provider(std::move(candidates));
+              agent::AgentLimits runLimits = m_limits;
+              if (!selections.empty())
+              {
+                  auto const & primarySel = selections.front();
+                  auto pit = std::find_if(profilesCopy.begin(),
+                                          profilesCopy.end(),
+                                          [&](agent::ProviderProfile const & p) {
+                                              return p.id == primarySel.profileId;
+                                          });
+                  if (pit != profilesCopy.end() && agent::isOpenRouterEndpoint(pit->endpoint))
+                  {
+                      auto metaIt = pit->modelMetadata.find(primarySel.model);
+                      if (metaIt != pit->modelMetadata.end())
+                      {
+                          runLimits.supportsVision = metaIt->second.supportsVision;
+                      }
+                  }
+              }
               agent::AgentLoop loop;
+              if (m_toolCtx != nullptr)
+              {
+                  if (runLimits.supportsVision)
+                  {
+                      m_toolCtx->visualJudge =
+                        [&provider](
+                          std::string const & goal,
+                          std::vector<std::string> const & requirements,
+                          std::vector<std::string> const & visualChecks,
+                          std::vector<std::pair<std::string, std::vector<std::byte>>> const & views)
+                          -> design::VisualJudgeResult {
+                          agent::VisionJudge judge(provider);
+                          auto const v = judge.judge(goal, requirements, visualChecks, views);
+                          return design::VisualJudgeResult{
+                            v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
+                      };
+                  }
+                  else
+                  {
+                      m_toolCtx->visualJudge = {};
+                  }
+              }
               auto trace = makeSessionTraceRecorder();
               agent::AgentRunResult const runResult = coro::sync_wait(loop.run(
                 m_conversation,
@@ -1660,7 +1750,7 @@ namespace gladius::ui
                 m_contextBuilder,
                 m_policy,
                 m_eventQueue,
-                m_limits,
+                runLimits,
                 m_cancellation,
                 [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
                 [this](tools::ToolDefinition const &,
@@ -1687,6 +1777,10 @@ namespace gladius::ui
                     return std::nullopt;
                 },
                 &m_steering));
+              if (m_toolCtx != nullptr)
+              {
+                  m_toolCtx->visualJudge = {};
+              }
               // Steers the run never reached: hand them to the render thread instead of losing them.
               if (!runResult.leftoverSteers.empty())
               {
@@ -1777,7 +1871,47 @@ namespace gladius::ui
         };
 
         agent::FallbackProvider provider(std::move(candidates));
+        agent::AgentLimits runLimits = m_limits;
+        if (!selections.empty())
+        {
+            auto const & primarySel = selections.front();
+            auto pit = std::find_if(profilesCopy.begin(),
+                                    profilesCopy.end(),
+                                    [&](agent::ProviderProfile const & p) {
+                                        return p.id == primarySel.profileId;
+                                    });
+            if (pit != profilesCopy.end() && agent::isOpenRouterEndpoint(pit->endpoint))
+            {
+                auto metaIt = pit->modelMetadata.find(primarySel.model);
+                if (metaIt != pit->modelMetadata.end())
+                {
+                    runLimits.supportsVision = metaIt->second.supportsVision;
+                }
+            }
+        }
         agent::AgentLoop loop;
+        if (m_toolCtx != nullptr)
+        {
+            if (runLimits.supportsVision)
+            {
+                m_toolCtx->visualJudge =
+                  [&provider](
+                    std::string const & goal,
+                    std::vector<std::string> const & requirements,
+                    std::vector<std::string> const & visualChecks,
+                    std::vector<std::pair<std::string, std::vector<std::byte>>> const & views)
+                    -> design::VisualJudgeResult {
+                    agent::VisionJudge judge(provider);
+                    auto const v = judge.judge(goal, requirements, visualChecks, views);
+                    return design::VisualJudgeResult{
+                      v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
+                };
+            }
+            else
+            {
+                m_toolCtx->visualJudge = {};
+            }
+        }
         agent::AgentRunResult const runResult = co_await loop.run(
           m_conversation,
           provider,
@@ -1786,7 +1920,7 @@ namespace gladius::ui
           m_contextBuilder,
           m_policy,
           m_eventQueue,
-          m_limits,
+          runLimits,
           m_cancellation,
           [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
           [this](tools::ToolDefinition const &, nlohmann::json const &) -> coro::task<bool> {
@@ -1805,6 +1939,10 @@ namespace gladius::ui
               return std::nullopt;
           },
           &m_steering);
+        if (m_toolCtx != nullptr)
+        {
+            m_toolCtx->visualJudge = {};
+        }
         if (!runResult.leftoverSteers.empty())
         {
             std::lock_guard<std::mutex> lock(m_leftoverSteersMutex);

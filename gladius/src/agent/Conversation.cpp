@@ -18,6 +18,20 @@ namespace gladius::agent
           Message{MessageRole::User, {ImageContent{std::move(data), std::move(mimeType)}}});
     }
 
+    void Conversation::appendUserLabeledImage(std::string label,
+                                              std::vector<std::byte> data,
+                                              std::string mimeType)
+    {
+        if (label.empty())
+        {
+            appendUserImage(std::move(data), std::move(mimeType));
+            return;
+        }
+        m_messages.push_back(Message{
+          MessageRole::User,
+          {TextContent{std::move(label)}, ImageContent{std::move(data), std::move(mimeType)}}});
+    }
+
     void Conversation::appendAssistant(std::string text, std::vector<ToolCall> toolCalls)
     {
         Message msg;

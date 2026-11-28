@@ -55,6 +55,7 @@ namespace gladius::design
         Interface,
         DomainBounds,
         FlatNodeBudget,
+        Visual,
         User
     };
 
@@ -76,6 +77,8 @@ namespace gladius::design
             return "domain_bounds";
         case ChecklistKind::FlatNodeBudget:
             return "flat_node_budget";
+        case ChecklistKind::Visual:
+            return "visual";
         case ChecklistKind::User:
             return "user";
         }
@@ -96,6 +99,8 @@ namespace gladius::design
             return ChecklistKind::DomainBounds;
         if (str == "flat_node_budget")
             return ChecklistKind::FlatNodeBudget;
+        if (str == "visual")
+            return ChecklistKind::Visual;
         if (str == "user")
             return ChecklistKind::User;
         return ChecklistKind::Manual;
@@ -105,7 +110,8 @@ namespace gladius::design
     [[nodiscard]] inline std::optional<ChecklistKind> parseChecklistKind(std::string const & str) noexcept
     {
         if (str == "manual" || str == "geometry" || str == "manufacturing" || str == "renderability" ||
-            str == "interface" || str == "domain_bounds" || str == "flat_node_budget" || str == "user")
+            str == "interface" || str == "domain_bounds" || str == "flat_node_budget" ||
+            str == "visual" || str == "user")
         {
             return checklistKindFromString(str);
         }
@@ -182,6 +188,7 @@ namespace gladius::design
                                                    "interface",
                                                    "domain_bounds",
                                                    "flat_node_budget",
+                                                   "visual",
                                                    "user"}}};
             nlohmann::json entry = {{"oneOf", {{{"type", "string"}}, std::move(objectEntry)}}};
             return {{"type", "array"}, {"items", std::move(entry)}};
@@ -257,6 +264,8 @@ namespace gladius::design
         {
             return m_items;
         }
+
+        [[nodiscard]] TodoItem const * findItem(std::string const & id) const;
 
         [[nodiscard]] std::string summarize() const;
         [[nodiscard]] nlohmann::json toJson() const;

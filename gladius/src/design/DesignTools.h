@@ -40,6 +40,24 @@ namespace gladius::design
       agent::ImageGenerationRequest const & request,
       io::CancellationToken const & cancellation)>;
 
+    /// @brief Result of an interactive rubric-based visual inspection
+    struct VisualJudgeResult
+    {
+        bool available = false;
+        bool passes = false;
+        double confidence = 0.0;
+        std::string observed;
+        std::vector<std::string> issues;
+        std::string error;
+    };
+
+    /// @brief Callback that evaluates rendered views against the design goal, requirements, and visual rubric
+    using VisualJudgeCallback = std::function<VisualJudgeResult(
+      std::string const & goal,
+      std::vector<std::string> const & requirements,
+      std::vector<std::string> const & visualChecks,
+      std::vector<std::pair<std::string, std::vector<std::byte>>> const & views)>;
+
     /// @brief How much of the tool surface a host exposes to its model
     /// @details Every tool definition is re-sent on every model turn, so the tool list itself is a
     ///          large part of the prompt. A host that only needs geometry iteration can leave out
@@ -114,6 +132,8 @@ namespace gladius::design
         std::unordered_map<std::string, ComponentReport> componentReports;
         /// @brief Called immediately when a design tool mutates the graph, phase, or todo store
         std::function<void()> onDesignStateChanged{};
+        /// @brief Optional interactive rubric vision judge evaluated during finish_design
+        VisualJudgeCallback visualJudge{};
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

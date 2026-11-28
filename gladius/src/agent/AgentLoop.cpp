@@ -626,6 +626,7 @@ namespace gladius::agent
                 eventQueue.push(ToolCallCompletedEvent{call.id, call.name, toolResult, ok});
 
                 std::optional<ImageContent> attachedImage;
+                std::string imageLabel;
                 if (ok && toolResult.is_object() && toolResult.contains("base64")
                     && toolResult["base64"].is_string())
                 {
@@ -636,7 +637,42 @@ namespace gladius::agent
                     {
                         attachedImage = ImageContent{std::move(bytes), mime};
                         toolResult.erase("base64");
-                        toolResult["imageAttached"] = true;
+                        if (limits.supportsVision)
+                        {
+                            toolResult["imageAttached"] = true;
+                            imageLabel = "Image from " + call.name;
+                            if (toolResult.contains("camera") && toolResult["camera"].is_string())
+                            {
+                                imageLabel += " (camera: " + toolResult["camera"].get<std::string>();
+                                if (toolResult.contains("width") && toolResult.contains("height"))
+                                {
+                                    imageLabel += ", " + std::to_string(toolResult.value("width", 0))
+                                                  + "x" + std::to_string(toolResult.value("height", 0));
+                                }
+                                imageLabel += ")";
+                            }
+                            if (toolResult.contains("nodeId") && toolResult["nodeId"].is_string()
+                                && !toolResult["nodeId"].get<std::string>().empty())
+                            {
+                                imageLabel +=
+                                  " [nodeId: " + toolResult["nodeId"].get<std::string>() + "]";
+                            }
+                            if (toolResult.contains("variantId")
+                                && toolResult["variantId"].is_string()
+                                && !toolResult["variantId"].get<std::string>().empty())
+                            {
+                                imageLabel +=
+                                  " [variantId: " + toolResult["variantId"].get<std::string>() + "]";
+                            }
+                            imageLabel += ". Inspect the geometry directly against the design requirements.";
+                        }
+                        else
+                        {
+                            toolResult["imageAttached"] = false;
+                            toolResult["visionUnsupported"] = true;
+                            toolResult["note"] =
+                              "The active model does not support vision inputs; image was not sent.";
+                        }
                     }
                 }
 
@@ -644,8 +680,12 @@ namespace gladius::agent
                 if (attachedImage.has_value())
                 {
                     eventQueue.push(ImageGeneratedEvent{*attachedImage, call.name});
-                    conversation.appendUserImage(std::move(attachedImage->data),
-                                                 std::move(attachedImage->mimeType));
+                    if (limits.supportsVision)
+                    {
+                        conversation.appendUserLabeledImage(std::move(imageLabel),
+                                                            std::move(attachedImage->data),
+                                                            std::move(attachedImage->mimeType));
+                    }
                 }
 
                 if (becameDesignComplete())

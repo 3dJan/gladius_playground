@@ -143,6 +143,14 @@ namespace gladius::design
         return id;
     }
 
+    TodoItem const * TodoStore::findItem(std::string const & id) const
+    {
+        auto const it = std::find_if(m_items.begin(), m_items.end(), [&](TodoItem const & item) {
+            return item.id == id;
+        });
+        return it == m_items.end() ? nullptr : &(*it);
+    }
+
     bool TodoStore::updateItem(std::string const & id,
                                TodoStatus status,
                                std::string const & description,

@@ -71,6 +71,23 @@ namespace gladius::design::detail
                 return "unknown checklist kind \"" + entry.value("kind", "") + "\" in entry "
                        + std::to_string(i);
             }
+            ChecklistKind const kind = checklistKindFromString(entry.value("kind", "manual"));
+            if (isDeterministic(kind))
+            {
+                if (entry.value("checked", false))
+                {
+                    return "deterministic checklist entry " + std::to_string(i) + " (\""
+                           + entry.value("label", "")
+                           + "\") cannot be marked checked by the model; only validation gates can check it";
+                }
+                if (entry.contains("evidence") && !entry["evidence"].is_null()
+                    && !(entry["evidence"].is_object() && entry["evidence"].empty()))
+                {
+                    return "deterministic checklist entry " + std::to_string(i) + " (\""
+                           + entry.value("label", "")
+                           + "\") cannot carry model-supplied evidence; gates record their own evidence";
+                }
+            }
         }
         return "";
     }

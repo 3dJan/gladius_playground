@@ -111,6 +111,36 @@ namespace gladius::design::detail
                   {
                       return {{"success", false}, {"error", error}};
                   }
+                  if (TodoItem const * existing = ctx.todos->findItem(id))
+                  {
+                      for (auto const & prev : existing->checklist)
+                      {
+                          if (!isDeterministic(prev.kind))
+                          {
+                              continue;
+                          }
+                          auto match = std::find_if(checks.begin(),
+                                                    checks.end(),
+                                                    [&](ChecklistEntry const & next) {
+                                                        return next.kind == prev.kind
+                                                               && next.label == prev.label
+                                                               && next.scopeNodeId == prev.scopeNodeId;
+                                                    });
+                          if (match == checks.end())
+                          {
+                              return {{"success", false},
+                                      {"todoId", id},
+                                      {"error",
+                                       "cannot remove or relabel deterministic checklist entry \""
+                                         + prev.label + "\""}};
+                          }
+                          if (prev.checked)
+                          {
+                              match->checked = true;
+                              match->evidence = prev.evidence;
+                          }
+                      }
+                  }
                   checklist = &checks;
               }
               bool ok = ctx.todos->updateItem(id, st, args.value("description", ""), checklist);

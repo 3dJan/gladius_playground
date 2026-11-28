@@ -36,6 +36,8 @@ namespace gladius::agent
         std::size_t maxViewportReviews = 0;
         /// @brief Wall-clock budget per segment; 0 or less means unlimited
         std::chrono::milliseconds maxWallTime{0};
+        /// @brief False when the active model is known not to support vision/image inputs
+        bool supportsVision = true;
     };
 
     /// @brief Outcome of an AgentLoop execution

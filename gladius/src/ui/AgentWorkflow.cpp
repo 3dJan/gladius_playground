@@ -78,6 +78,13 @@ namespace gladius::ui
         if (isDesignComplete(graph))
         {
             states.fill(PhaseState::Completed);
+            std::size_t passed = 0;
+            std::size_t warnings = 0;
+            countDeterministicResults(graph, passed, warnings);
+            if (warnings > 0 || passed == 0)
+            {
+                states[validateIdx] = PhaseState::Attention;
+            }
             return states;
         }
 

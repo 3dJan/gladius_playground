@@ -1,0 +1,48 @@
+#pragma once
+
+#include "providers/IAiProvider.h"
+
+#include <cstddef>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace gladius::agent
+{
+    /// @brief Rubric-based vision-judge verdict for a rendered 3D model
+    struct VisionVerdict
+    {
+        bool available = false;
+        bool passes = false;
+        double confidence = 0.0;
+        std::string observed;
+        std::vector<std::string> issues;
+        std::string error;
+        TokenUsage usage;
+
+        [[nodiscard]] nlohmann::json toJson() const;
+    };
+
+    /// @brief Evaluates rendered viewport images in a fresh toolless conversation against a rubric
+    class VisionJudge
+    {
+      public:
+        explicit VisionJudge(IAiProvider & provider)
+            : m_provider(provider)
+        {
+        }
+
+        [[nodiscard]] VisionVerdict judge(
+          std::string const & goal,
+          std::vector<std::string> const & requirements,
+          std::vector<std::string> const & visualRubric,
+          std::vector<std::pair<std::string, std::vector<std::byte>>> const & views);
+
+        /// @brief Extracts the first JSON object from a model answer; null json when absent
+        [[nodiscard]] static nlohmann::json extractJson(std::string const & text);
+
+      private:
+        IAiProvider & m_provider;
+    };
+} // namespace gladius::agent

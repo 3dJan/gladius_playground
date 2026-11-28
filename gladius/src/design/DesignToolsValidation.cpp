@@ -307,12 +307,15 @@ namespace gladius::design::detail
     {
         registry.registerSyncTool(
           {"capture_viewport",
-           "Capture the current 3D viewport as a PNG image for visual assessment. Optionally target a variant or node to record its preview.",
+           "Capture the current 3D viewport as a PNG image for visual assessment. Supports camera presets (isometric, front, back, left, right, top, bottom, side) and optional variant/nodeId preview recording.",
            {{"type", "object"},
             {"properties",
              {{"width", {{"type", "integer"}}},
               {"height", {{"type", "integer"}}},
-              {"camera", {{"type", "string"}}},
+              {"camera",
+               {{"type", "string"},
+                {"description",
+                 "Camera preset: isometric, front, back, left, right, top, bottom, or side"}}},
               {"variant", {{"type", "string"}}},
               {"nodeId", {{"type", "string"}}}}}},
            tools::ToolPolicy::ReadOnly},
@@ -368,8 +371,13 @@ namespace gladius::design::detail
               nlohmann::json res = {{"success", true},
                                     {"width", w},
                                     {"height", h},
+                                    {"camera", cam},
                                     {"mimeType", "image/png"},
                                     {"base64", agent::encodeBase64(png)}};
+              if (!targetNodeId.empty())
+              {
+                  res["nodeId"] = targetNodeId;
+              }
               if (!targetVariantId.empty())
               {
                   res["variantId"] = targetVariantId;
@@ -462,8 +470,10 @@ namespace gladius::design::detail
                 ctx.validateModel
                   ? ctx.validateModel(ctx.graph, *active)
                   : defaultEvaluateConfiguration(ctx.graph, ctx.catalogue, *active);
+              ctx.graph.setConfigurationEvaluation(active->id, eval);
               if (!eval.deterministicWarnings.empty())
               {
+                  notifyDesignStateChanged(ctx);
                   return {{"success", false},
                           {"valid", false},
                           {"passed", eval.deterministicPassed},
@@ -473,8 +483,67 @@ namespace gladius::design::detail
               // deterministic gate has proved each one. The model cannot flip those flags itself.
               if (ctx.todos != nullptr)
               {
+                  std::optional<VisualJudgeResult> visualVerdict;
+                  std::function<GateResult(ChecklistEntry const &)> visualEvaluator;
+                  std::vector<std::string> visualLabels;
+                  for (auto const & item : ctx.todos->items())
+                  {
+                      for (auto const & entry : item.checklist)
+                      {
+                          if (entry.kind == ChecklistKind::Visual && !entry.checked)
+                          {
+                              visualLabels.push_back(entry.label);
+                          }
+                      }
+                  }
+                  if (!visualLabels.empty() && ctx.visualJudge && ctx.captureViewport)
+                  {
+                      std::vector<std::string> reqDescriptions;
+                      reqDescriptions.reserve(ctx.graph.requirements().size());
+                      for (auto const & req : ctx.graph.requirements())
+                      {
+                          reqDescriptions.push_back(req.description);
+                      }
+                      std::vector<std::pair<std::string, std::vector<std::byte>>> views;
+                      for (char const * preset : {"isometric", "front", "top", "side"})
+                      {
+                          auto png = ctx.captureViewport(512, 512, preset);
+                          if (!png.empty())
+                          {
+                              views.emplace_back(preset, std::move(png));
+                          }
+                      }
+                      visualVerdict = ctx.visualJudge(
+                        ctx.graph.goal(), reqDescriptions, visualLabels, views);
+                      visualEvaluator = [&visualVerdict](ChecklistEntry const &) -> GateResult {
+                          if (!visualVerdict.has_value() || !visualVerdict->available)
+                          {
+                              std::string const err =
+                                visualVerdict.has_value() && !visualVerdict->error.empty()
+                                  ? visualVerdict->error
+                                  : "Vision judge unavailable";
+                              return GateResult::fail(err, {{"available", false}});
+                          }
+                          nlohmann::json ev = {{"observed", visualVerdict->observed},
+                                               {"confidence", visualVerdict->confidence},
+                                               {"issues", visualVerdict->issues}};
+                          if (visualVerdict->passes)
+                          {
+                              return GateResult::pass(std::move(ev));
+                          }
+                          return GateResult::fail(
+                            "Visual inspection rejected the geometry: " + visualVerdict->observed,
+                            std::move(ev));
+                      };
+                  }
+
                   auto const gaps = ctx.todos->uncheckedDeterministicEntries(
-                    buildChecklistGateEvaluator(ctx.graph, *active, ctx.document, collectFacts()));
+                    buildChecklistGateEvaluator(ctx.graph,
+                                                *active,
+                                                ctx.document,
+                                                collectFacts(),
+                                                kDefaultFlatNodeBudget,
+                                                visualEvaluator));
                   if (!gaps.empty())
                   {
                       nlohmann::json json = nlohmann::json::array();
@@ -486,16 +555,26 @@ namespace gladius::design::detail
                                           {"kind", toString(gap.kind)},
                                           {"scopeNodeId", gap.scopeNodeId}});
                       }
-                      return {{"success", false},
-                              {"valid", false},
-                              {"uncheckedChecklistEntries", std::move(json)},
-                              {"error",
-                               "Deterministic checklist entries are still unproved: "
-                                 + gapsAsText(gaps)},
-                              {"hint",
-                               "Each entry is proved by its own gate on the live model. "
-                               "Fix the geometry it describes, then call finish_design "
-                               "again; passing gates checks the entries automatically."}};
+                      nlohmann::json failure = {
+                        {"success", false},
+                        {"valid", false},
+                        {"uncheckedChecklistEntries", std::move(json)},
+                        {"error",
+                         "Deterministic checklist entries are still unproved: " + gapsAsText(gaps)},
+                        {"hint",
+                         "Each entry is proved by its own gate on the live model. "
+                         "Fix the geometry it describes, then call finish_design "
+                         "again; passing gates checks the entries automatically."}};
+                      if (visualVerdict.has_value())
+                      {
+                          failure["visualVerdict"] = {{"available", visualVerdict->available},
+                                                      {"passes", visualVerdict->passes},
+                                                      {"confidence", visualVerdict->confidence},
+                                                      {"observed", visualVerdict->observed},
+                                                      {"issues", visualVerdict->issues},
+                                                      {"error", visualVerdict->error}};
+                      }
+                      return failure;
                   }
               }
               notifyDesignStateChanged(ctx, DesignPhase::Complete);

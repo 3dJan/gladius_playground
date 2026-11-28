@@ -109,9 +109,11 @@ namespace gladius::design
      * @param facts Renderability facts measured once for the whole gate run (`includeBounds` must be
      *              true, otherwise geometry and domain-bound requirements cannot be proved)
      */
-    [[nodiscard]] TodoStore::GateEvaluator buildChecklistGateEvaluator(DesignGraph const & graph,
-                                                                      Configuration const & configuration,
-                                                                      Document * document,
-                                                                      RenderabilityFacts const & facts,
-                                                                      std::size_t maxFlatNodes = kDefaultFlatNodeBudget);
+    [[nodiscard]] TodoStore::GateEvaluator buildChecklistGateEvaluator(
+      DesignGraph const & graph,
+      Configuration const & configuration,
+      Document * document,
+      RenderabilityFacts const & facts,
+      std::size_t maxFlatNodes = kDefaultFlatNodeBudget,
+      std::function<GateResult(ChecklistEntry const &)> visualEvaluator = {});
 } // namespace gladius::design

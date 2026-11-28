@@ -108,6 +108,15 @@ namespace gladius::ui
         countDeterministicResults(graph, passed, warnings);
         if (isDesignComplete(graph))
         {
+            if (passed + warnings == 0)
+            {
+                return "Design finished - 0 checks measured (unverified)";
+            }
+            if (warnings > 0)
+            {
+                return "Design finished - " + std::to_string(passed) + " ok, "
+                     + std::to_string(warnings) + " warnings";
+            }
             return "Design finished - " + std::to_string(passed) + " checks measured";
         }
         if (passed + warnings == 0)
