@@ -519,6 +519,13 @@ namespace gladius::design::detail
                   {
                       compute::annotatePlaneIntersectionPng(image, resolved);
                   }
+
+                  std::uint32_t const metricW = std::min(resolved.width, 256u);
+                  std::uint32_t const metricH = std::min(resolved.height, 256u);
+                  auto const sdfSamples = ctx.document->sampleSdfPlane(resolved, metricW, metricH);
+                  auto const metrics = compute::computePlaneIntersectionMetrics(
+                    sdfSamples, metricW, metricH, resolved.widthMm, resolved.heightMm);
+
                   std::vector<std::byte> bytes(image.data.size());
                   std::transform(image.data.begin(),
                                  image.data.end(),
@@ -527,7 +534,8 @@ namespace gladius::design::detail
                   return {{"success", true},
                           {"mimeType", "image/png"},
                           {"base64", agent::encodeBase64(bytes)},
-                          {"plane", resolved.toMetadataJson()}};
+                          {"plane", resolved.toMetadataJson()},
+                          {"metrics", metrics.toJson()}};
               }
               catch (std::exception const & ex)
               {

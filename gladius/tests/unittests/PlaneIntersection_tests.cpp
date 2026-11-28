@@ -155,4 +155,31 @@ namespace gladius::compute::tests
         EXPECT_GT(report.overhangRatio, limits.maxUnsupportedOverhangRatio);
         EXPECT_FALSE(report.warnings.empty());
     }
+
+    TEST(PlaneIntersectionTests, ComputePlaneIntersectionMetrics_CircleSdf_MeasuresAreaAndContourLength)
+    {
+        constexpr std::uint32_t kSize = 129u;
+        constexpr float kSpanMm = 20.0f;
+        constexpr float kRadiusMm = 5.0f;
+        std::vector<float> sdf(static_cast<std::size_t>(kSize) * kSize);
+        for (std::uint32_t y = 0u; y < kSize; ++y)
+        {
+            float const wy =
+              (static_cast<float>(y) / static_cast<float>(kSize - 1u) - 0.5f) * kSpanMm;
+            for (std::uint32_t x = 0u; x < kSize; ++x)
+            {
+                float const wx =
+                  (static_cast<float>(x) / static_cast<float>(kSize - 1u) - 0.5f) * kSpanMm;
+                sdf[static_cast<std::size_t>(y) * kSize + x] = std::hypot(wx, wy) - kRadiusMm;
+            }
+        }
+
+        auto const metrics =
+          computePlaneIntersectionMetrics(sdf, kSize, kSize, kSpanMm, kSpanMm);
+
+        EXPECT_TRUE(metrics.available);
+        EXPECT_NEAR(metrics.filledAreaMm2, 3.14159265 * kRadiusMm * kRadiusMm, 0.5);
+        EXPECT_NEAR(metrics.contourLengthMm, 2.0 * 3.14159265 * kRadiusMm, 0.25);
+        EXPECT_NEAR(metrics.perimeterToAreaRatio, 2.0 / kRadiusMm, 0.02);
+    }
 } // namespace gladius::compute::tests

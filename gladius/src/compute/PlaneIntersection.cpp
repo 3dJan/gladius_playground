@@ -220,6 +220,157 @@ namespace gladius::compute
                 {"gridSpacingMm", gridSpacingMm}};
     }
 
+    nlohmann::json PlaneIntersectionMetrics::toJson() const
+    {
+        return {{"available", available},
+                {"filledAreaMm2", filledAreaMm2},
+                {"contourLengthMm", contourLengthMm},
+                {"perimeterToAreaRatio", perimeterToAreaRatio},
+                {"sampleWidth", sampleWidth},
+                {"sampleHeight", sampleHeight}};
+    }
+
+    PlaneIntersectionMetrics computePlaneIntersectionMetrics(
+      std::vector<float> const & sdfValues,
+      std::uint32_t const width,
+      std::uint32_t const height,
+      float const widthMm,
+      float const heightMm)
+    {
+        PlaneIntersectionMetrics metrics;
+        if (width < 2u || height < 2u || widthMm <= 0.0f || heightMm <= 0.0f ||
+            sdfValues.size() != static_cast<std::size_t>(width) * height)
+        {
+            return metrics;
+        }
+
+        double const dx = static_cast<double>(widthMm) / static_cast<double>(width - 1u);
+        double const dy = static_cast<double>(heightMm) / static_cast<double>(height - 1u);
+        double const triArea = 0.5 * dx * dy;
+
+        struct Pt2
+        {
+            double x;
+            double y;
+        };
+
+        auto accumulateTriangle = [&](Pt2 const & p0,
+                                      float const d0,
+                                      Pt2 const & p1,
+                                      float const d1,
+                                      Pt2 const & p2,
+                                      float const d2,
+                                      double & areaAcc,
+                                      double & lengthAcc) {
+            bool const in0 = d0 < 0.0f;
+            bool const in1 = d1 < 0.0f;
+            bool const in2 = d2 < 0.0f;
+            int const insideCount = (in0 ? 1 : 0) + (in1 ? 1 : 0) + (in2 ? 1 : 0);
+            if (insideCount == 0)
+            {
+                return;
+            }
+            if (insideCount == 3)
+            {
+                areaAcc += triArea;
+                return;
+            }
+
+            auto lerpPt = [](Pt2 const & a, float const da, Pt2 const & b, float const db) -> Pt2 {
+                double const denom = static_cast<double>(da) - static_cast<double>(db);
+                double const t =
+                  (std::abs(denom) > 1.0e-12) ? (static_cast<double>(da) / denom) : 0.5;
+                double const tc = std::clamp(t, 0.0, 1.0);
+                return {a.x + tc * (b.x - a.x), a.y + tc * (b.y - a.y)};
+            };
+
+            auto dist = [](Pt2 const & a, Pt2 const & b) -> double {
+                return std::hypot(b.x - a.x, b.y - a.y);
+            };
+
+            if (insideCount == 1)
+            {
+                Pt2 vIn{}, vA{}, vB{};
+                float dIn = 0.0f, dA = 0.0f, dB = 0.0f;
+                if (in0)
+                {
+                    vIn = p0; dIn = d0; vA = p1; dA = d1; vB = p2; dB = d2;
+                }
+                else if (in1)
+                {
+                    vIn = p1; dIn = d1; vA = p2; dA = d2; vB = p0; dB = d0;
+                }
+                else
+                {
+                    vIn = p2; dIn = d2; vA = p0; dA = d0; vB = p1; dB = d1;
+                }
+                Pt2 const qA = lerpPt(vIn, dIn, vA, dA);
+                Pt2 const qB = lerpPt(vIn, dIn, vB, dB);
+                double const subArea =
+                  0.5 * std::abs((qA.x - vIn.x) * (qB.y - vIn.y) - (qB.x - vIn.x) * (qA.y - vIn.y));
+                areaAcc += subArea;
+                lengthAcc += dist(qA, qB);
+            }
+            else
+            {
+                Pt2 vOut{}, vA{}, vB{};
+                float dOut = 0.0f, dA = 0.0f, dB = 0.0f;
+                if (!in0)
+                {
+                    vOut = p0; dOut = d0; vA = p1; dA = d1; vB = p2; dB = d2;
+                }
+                else if (!in1)
+                {
+                    vOut = p1; dOut = d1; vA = p2; dA = d2; vB = p0; dB = d0;
+                }
+                else
+                {
+                    vOut = p2; dOut = d2; vA = p0; dA = d0; vB = p1; dB = d1;
+                }
+                Pt2 const qA = lerpPt(vOut, dOut, vA, dA);
+                Pt2 const qB = lerpPt(vOut, dOut, vB, dB);
+                double const outArea =
+                  0.5 * std::abs((qA.x - vOut.x) * (qB.y - vOut.y) - (qB.x - vOut.x) * (qA.y - vOut.y));
+                areaAcc += std::max(0.0, triArea - outArea);
+                lengthAcc += dist(qA, qB);
+            }
+        };
+
+        double totalArea = 0.0;
+        double totalLength = 0.0;
+        for (std::uint32_t y = 0u; y + 1u < height; ++y)
+        {
+            double const y0 = static_cast<double>(y) * dy;
+            double const y1 = static_cast<double>(y + 1u) * dy;
+            for (std::uint32_t x = 0u; x + 1u < width; ++x)
+            {
+                double const x0 = static_cast<double>(x) * dx;
+                double const x1 = static_cast<double>(x + 1u) * dx;
+
+                std::size_t const i00 = static_cast<std::size_t>(y) * width + x;
+                std::size_t const i10 = i00 + 1u;
+                std::size_t const i01 = static_cast<std::size_t>(y + 1u) * width + x;
+                std::size_t const i11 = i01 + 1u;
+
+                float const d00 = sdfValues[i00];
+                float const d10 = sdfValues[i10];
+                float const d01 = sdfValues[i01];
+                float const d11 = sdfValues[i11];
+
+                accumulateTriangle({x0, y0}, d00, {x1, y0}, d10, {x1, y1}, d11, totalArea, totalLength);
+                accumulateTriangle({x0, y0}, d00, {x1, y1}, d11, {x0, y1}, d01, totalArea, totalLength);
+            }
+        }
+
+        metrics.available = true;
+        metrics.filledAreaMm2 = totalArea;
+        metrics.contourLengthMm = totalLength;
+        metrics.perimeterToAreaRatio = (totalArea > 1.0e-9) ? (totalLength / totalArea) : 0.0;
+        metrics.sampleWidth = width;
+        metrics.sampleHeight = height;
+        return metrics;
+    }
+
     ResolvedPlaneIntersection resolvePlaneIntersection(PlaneIntersectionSpec const & spec,
                                                        RenderBounds const & bounds)
     {

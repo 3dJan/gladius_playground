@@ -25,6 +25,7 @@ namespace gladius::webgpu
 namespace gladius::compute
 {
     class IBackendRuntime;
+    struct ResolvedPlaneIntersection;
 }
 #include "io/3mf/Importer3mf.h"
 #include "io/3mf/ImageStackCreator.h"
@@ -364,6 +365,12 @@ namespace gladius
                                                                     float4 clippingArea,
                                                                     int width = 128,
                                                                     int height = 128);
+
+        /// Evaluates the model SDF on an arbitrary resolved intersection plane for area/contour metrics.
+        [[nodiscard]] std::vector<float> sampleSdfPlane(
+          compute::ResolvedPlaneIntersection const & plane,
+          std::uint32_t sampleWidth = 256u,
+          std::uint32_t sampleHeight = 256u);
 
         /// Runs a blocking analytic bounds probe on the WebGPU backend for the current
         /// flattened assembly. Returns std::nullopt when no WebGPU bounds service is

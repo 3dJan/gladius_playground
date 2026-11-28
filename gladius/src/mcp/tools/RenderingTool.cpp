@@ -687,6 +687,13 @@ namespace gladius
                             compute::annotatePlaneIntersectionPng(image, resolved);
                         }
 
+                        std::uint32_t const metricW = std::min(resolved.width, 256u);
+                        std::uint32_t const metricH = std::min(resolved.height, 256u);
+                        auto const sdfSamples =
+                          document->sampleSdfPlane(resolved, metricW, metricH);
+                        auto const metrics = compute::computePlaneIntersectionMetrics(
+                          sdfSamples, metricW, metricH, resolved.widthMm, resolved.heightMm);
+
                         auto const outputFile = std::filesystem::path(outputPath);
                         if (!outputFile.parent_path().empty())
                         {
@@ -712,7 +719,8 @@ namespace gladius
                                 {"actualWidth", image.width},
                                 {"actualHeight", image.height},
                                 {"format", "png"},
-                                {"plane", resolved.toMetadataJson()}};
+                                {"plane", resolved.toMetadataJson()},
+                                {"metrics", metrics.toJson()}};
                     }
                     catch (const std::exception & e)
                     {
@@ -1405,6 +1413,12 @@ namespace gladius
                     compute::annotatePlaneIntersectionPng(image, resolved);
                 }
 
+                std::uint32_t const metricW = std::min(resolved.width, 256u);
+                std::uint32_t const metricH = std::min(resolved.height, 256u);
+                auto const sdfSamples = document->sampleSdfPlane(resolved, metricW, metricH);
+                auto const metrics = compute::computePlaneIntersectionMetrics(
+                  sdfSamples, metricW, metricH, resolved.widthMm, resolved.heightMm);
+
                 createOutputDirectory(outputPath);
                 std::ofstream output(outputPath, std::ios::binary);
                 if (!output)
@@ -1424,7 +1438,8 @@ namespace gladius
                         {"actualWidth", image.width},
                         {"actualHeight", image.height},
                         {"format", "png"},
-                        {"plane", resolved.toMetadataJson()}};
+                        {"plane", resolved.toMetadataJson()},
+                        {"metrics", metrics.toJson()}};
             }
             catch (const std::exception & e)
             {

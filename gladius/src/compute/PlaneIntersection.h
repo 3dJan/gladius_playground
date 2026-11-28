@@ -67,6 +67,31 @@ namespace gladius::compute
     };
 
     /**
+     * @brief Geometric metrics derived from a 2D plane intersection's signed distance field.
+     */
+    struct PlaneIntersectionMetrics
+    {
+        bool available{false};
+        double filledAreaMm2{0.0};
+        double contourLengthMm{0.0};
+        double perimeterToAreaRatio{0.0};
+        std::uint32_t sampleWidth{0u};
+        std::uint32_t sampleHeight{0u};
+
+        [[nodiscard]] nlohmann::json toJson() const;
+    };
+
+    /**
+     * @brief Compute filled area (mm^2) and contour length (mm) from a 2D SDF grid on the plane.
+     */
+    [[nodiscard]] PlaneIntersectionMetrics computePlaneIntersectionMetrics(
+      std::vector<float> const & sdfValues,
+      std::uint32_t width,
+      std::uint32_t height,
+      float widthMm,
+      float heightMm);
+
+    /**
      * @brief Resolve a @ref PlaneIntersectionSpec against model bounds into camera, settings, and metadata.
      * @throws std::invalid_argument on invalid preset, zero normal, or non-positive dimensions.
      */

@@ -52,7 +52,11 @@
 #include "webgpu/WebGPUSdfEvaluationRequest.h"
 #include "webgpu/WebGPUThumbnailRenderer.h"
 #endif
+#include "compute/PlaneIntersection.h"
 #include "exceptions.h"
+#if defined(GLADIUS_ENABLE_WEBGPU)
+#include "webgpu/WebGPUSdfEvaluator.h"
+#endif
 #include "imguinodeeditor.h"
 #include "io/3mf/BeamLatticeExporter.h"
 #include "io/3mf/ImageExtractor.h"
@@ -3124,6 +3128,70 @@ namespace gladius
         (void) z;
         (void) clippingArea;
         return std::nullopt;
+    }
+
+    std::vector<float> Document::sampleSdfPlane(
+      compute::ResolvedPlaneIntersection const & plane,
+      std::uint32_t const sampleWidth,
+      std::uint32_t const sampleHeight)
+    {
+        if (sampleWidth < 2u || sampleHeight < 2u || plane.widthMm <= 0.0f || plane.heightMm <= 0.0f)
+        {
+            return {};
+        }
+#if defined(GLADIUS_ENABLE_WEBGPU)
+        auto const flatAssembly = getFlatAssembly();
+        if (flatAssembly && flatAssembly->assemblyModel() != nullptr)
+        {
+            webgpu::WebGPUSdfEvaluator evaluator(
+              m_backendRuntime != nullptr ? m_backendRuntime->getWebGPUContext() : nullptr);
+            if (evaluator.isAvailable())
+            {
+                auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
+                  *flatAssembly->assemblyModel(), 1u, getResourceManager());
+                if (snapshot.isValid())
+                {
+                    auto const baseRequest = webgpu::makeSdfEvaluationRequest(snapshot);
+                    std::size_t const totalPoints =
+                      static_cast<std::size_t>(sampleWidth) * sampleHeight;
+                    std::vector<float> values(totalPoints, 0.0f);
+
+                    auto positionSource = [&](std::size_t const offset,
+                                              std::size_t const count,
+                                              std::vector<std::array<float, 3>> & out) {
+                        out.resize(count);
+                        for (std::size_t i = 0; i < count; ++i)
+                        {
+                            std::size_t const idx = offset + i;
+                            std::uint32_t const px = static_cast<std::uint32_t>(idx % sampleWidth);
+                            std::uint32_t const py = static_cast<std::uint32_t>(idx / sampleWidth);
+                            float const u =
+                              (static_cast<float>(px) / static_cast<float>(sampleWidth - 1u) - 0.5f) *
+                              plane.widthMm;
+                            float const v =
+                              (0.5f - static_cast<float>(py) / static_cast<float>(sampleHeight - 1u)) *
+                              plane.heightMm;
+                            out[i] = {
+                              plane.originMm[0] + u * plane.right[0] + v * plane.up[0],
+                              plane.originMm[1] + u * plane.right[1] + v * plane.up[1],
+                              plane.originMm[2] + u * plane.right[2] + v * plane.up[2]};
+                        }
+                    };
+                    auto valueSink = [&](std::size_t const offset, std::vector<float> && batch) {
+                        std::copy(batch.begin(), batch.end(), values.begin() + offset);
+                    };
+
+                    if (evaluator.evaluateGenerated(
+                          baseRequest, totalPoints, positionSource, valueSink))
+                    {
+                        return values;
+                    }
+                }
+            }
+        }
+#endif
+        (void) plane;
+        return {};
     }
 
     std::optional<compute::BoundsResult> Document::computeModelBoundsBlocking()
