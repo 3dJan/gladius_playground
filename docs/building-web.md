@@ -47,6 +47,14 @@ desktop packaging remain excluded. The virtual filesystem is not persistent
 across page reloads, and browser Save As does not provide a custom filename
 picker yet.
 
+Design Agent API keys are deliberately not persisted by the browser build. A
+provider is configured through a real HTML credential form so the browser or its
+password manager can save and refill the key, and the key then lives only in Wasm
+memory for that page load. See [Web API credentials](web-api-credentials.md) for the
+credential model, the security boundary and the manual password-manager test plan.
+Password managers only save and fill on secure contexts, so test this over
+`http://localhost` or `https://`, not from `file://`.
+
 ## Compact / mobile layout
 
 Gladius classifies the surface it is drawn on once per frame. A viewport area of
