@@ -89,7 +89,15 @@ namespace gladius::ui::tests
     TEST(DerivePhaseStates, CompletedDesign_EveryPhaseCompleted)
     {
         design::DesignGraph graph;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Body");
+        auto const variantId = graph.createVariant(nodeId, "V1", "Solid");
+        auto const cfgId = graph.createConfiguration("C1", {{nodeId, variantId}});
+        ASSERT_TRUE(graph.activateConfiguration(cfgId));
+        design::Evaluation eval;
+        eval.deterministicPassed.push_back("Renderable root");
+        ASSERT_TRUE(graph.setConfigurationEvaluation(cfgId, std::move(eval)));
         graph.setPhase(design::DesignPhase::Complete);
+
         auto const states = derivePhaseStates(graph, WorkflowSignals{});
 
         EXPECT_TRUE(isDesignComplete(graph));
@@ -97,6 +105,17 @@ namespace gladius::ui::tests
         {
             EXPECT_EQ(state, PhaseState::Completed);
         }
+    }
+
+    TEST(DerivePhaseStates, CompletedDesignWithZeroChecks_ValidateShowsAttention)
+    {
+        design::DesignGraph graph;
+        graph.setPhase(design::DesignPhase::Complete);
+
+        auto const states = derivePhaseStates(graph, WorkflowSignals{});
+
+        EXPECT_TRUE(isDesignComplete(graph));
+        EXPECT_EQ(states[indexOf(WorkflowPhase::Validate)], PhaseState::Attention);
     }
 
     TEST(DerivePhaseStates, FollowUpRequest_ValidateFallsBackToDevelop)

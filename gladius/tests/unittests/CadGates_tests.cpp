@@ -312,6 +312,21 @@ namespace gladius::design::tests
         EXPECT_FALSE(evaluateGate(ChecklistKind::FlatNodeBudget, context).passed);
         EXPECT_FALSE(evaluateGate(ChecklistKind::Manufacturing, context).passed);
         EXPECT_FALSE(evaluateGate(ChecklistKind::Interface, context).passed);
+        EXPECT_FALSE(evaluateGate(ChecklistKind::Visual, context).passed);
+    }
+
+    TEST(CadGates_EvaluateGate, GeometryWithEmptyDocument_FailsOnMissingMeshMetrics)
+    {
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document doc(logger);
+        DesignGraph graph;
+        auto const facts = factsWithBounds({-10.0, -5.0, -3.0, 10.0, 5.0, 3.0});
+        GateContext context{facts, &doc, &graph};
+
+        auto const result = evaluateGate(ChecklistKind::Geometry, context);
+
+        EXPECT_FALSE(result.passed);
+        EXPECT_NE(result.message.find("could not be meshed"), std::string::npos) << result.message;
     }
 
     TEST(CadGates_EvaluateGate, RenderabilityOfBlockedScene_FailsWithBlockers)

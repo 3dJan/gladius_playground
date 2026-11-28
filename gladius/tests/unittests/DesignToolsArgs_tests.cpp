@@ -406,6 +406,8 @@ namespace gladius::design::tests
         auto const active = harness.graph.activeConfiguration();
         ASSERT_TRUE(active.has_value());
         EXPECT_EQ(active->selectedVariants.size(), harness.graph.nodes().size());
+        EXPECT_FALSE(active->evaluation.deterministicPassed.empty())
+          << "finish_design must persist evaluation on the active configuration";
     }
 
     TEST(FinishDesign_AutoCompleteEnabledWithExistingSelections, ToolCall_KeepsThem)
@@ -423,6 +425,68 @@ namespace gladius::design::tests
         auto const active = harness.graph.activeConfiguration();
         ASSERT_TRUE(active.has_value());
         EXPECT_EQ(active->selectedVariants.at(nodeId), variantId);
+    }
+
+    TEST(FinishDesign_VisualChecklistEntry, RejectsThenPassesWithVisualJudge)
+    {
+        DesignGraph graph;
+        DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        TodoStore todos;
+        DesignToolContext ctx{
+          graph,
+          catalogue,
+          transactions,
+          checkpoints,
+          nullptr,
+          [](int, int, std::string const &) {
+              return std::vector<std::byte>{std::byte{0x89}, std::byte{0x50},
+                                            std::byte{0x4e}, std::byte{0x47}};
+          },
+          nullptr,
+          nullptr,
+          nullptr,
+          &todos,
+          nullptr,
+          true,
+          0};
+        bool shouldPass = false;
+        ctx.visualJudge =
+          [&shouldPass](
+            std::string const &,
+            std::vector<std::string> const &,
+            std::vector<std::string> const &,
+            std::vector<std::pair<std::string, std::vector<std::byte>>> const & views)
+          -> VisualJudgeResult {
+            EXPECT_EQ(views.size(), 4u);
+            if (shouldPass)
+            {
+                return {true, true, 0.95, "Connectors and grooves visible", {}, ""};
+            }
+            return {true, false, 0.9, "Plain ramp", {"Missing end connectors"}, ""};
+        };
+        tools::ToolRegistry registry;
+        registerDesignTools(registry, ctx, DesignToolSurface::Full);
+        tools::ToolExecutor executor(registry);
+        io::CancellationToken cancellation;
+
+        auto const added = executor.executeSync(
+          "add_todo_item",
+          {{"title", "Visual QA"},
+           {"checklist", {{{"label", "Brio connectors visible"}, {"kind", "visual"}}}}},
+          cancellation);
+        ASSERT_TRUE(added.value("success", false)) << added.dump();
+
+        auto const failed = executor.executeSync("finish_design", {}, cancellation);
+        EXPECT_FALSE(failed.value("success", true)) << failed.dump();
+        EXPECT_TRUE(failed.contains("visualVerdict"));
+        EXPECT_FALSE(todos.items()[0].checklist[0].checked);
+
+        shouldPass = true;
+        auto const passed = executor.executeSync("finish_design", {}, cancellation);
+        ASSERT_TRUE(passed.value("success", false)) << passed.dump();
+        EXPECT_TRUE(todos.items()[0].checklist[0].checked);
     }
 
     TEST(CaptureViewport_ReviewBudgetExhausted, ToolCall_FailsWithActionableError)
@@ -490,6 +554,102 @@ namespace gladius::design::tests
         EXPECT_FALSE(result.value("success", true)) << result.dump();
         EXPECT_NE(result.value("error", "").find("only by gates"), std::string::npos) << result.dump();
         EXPECT_FALSE(harness.todos.items()[0].checklist[0].checked);
+    }
+
+    TEST(AddTodoItem_ChecklistWithPreCheckedDeterministicEntry, ToolCall_RefusesSelfCheck)
+    {
+        ToolHarness harness;
+
+        auto const result = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Track"},
+           {"checklist",
+            {{{"label", "Wall >= 1.2 mm"},
+              {"kind", "manufacturing"},
+              {"checked", true},
+              {"evidence", {{"minWallThicknessMm", 1.2}}}}}}},
+          harness.cancellation);
+
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_NE(result.value("error", "").find("only validation gates"), std::string::npos)
+          << result.dump();
+        EXPECT_TRUE(harness.todos.items().empty());
+    }
+
+    TEST(UpdateTodoItem_ChecklistArrayWithCheckedDeterministicEntry, ToolCall_RefusesSelfCheck)
+    {
+        ToolHarness harness;
+        auto const created = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Track"},
+           {"checklist", {{{"label", "Groove 5x3.5 mm"}, {"kind", "geometry"}}}}},
+          harness.cancellation);
+        ASSERT_TRUE(created.value("success", false)) << created.dump();
+        auto const todoId = created.at("todoId").get<std::string>();
+
+        auto const result = harness.executor.executeSync(
+          "update_todo_item",
+          {{"todoId", todoId},
+           {"status", "done"},
+           {"checklist",
+            {{{"label", "Groove 5x3.5 mm"}, {"kind", "geometry"}, {"checked", true}}}}},
+          harness.cancellation);
+
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_FALSE(harness.todos.items()[0].checklist[0].checked);
+    }
+
+    TEST(UpdateTodoItem_ChecklistArrayDropsDeterministicEntry, ToolCall_RefusesRemoval)
+    {
+        ToolHarness harness;
+        auto const created = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Visual"},
+           {"checklist", {{{"label", "Viewport confirmed"}, {"kind", "renderability"}}}}},
+          harness.cancellation);
+        ASSERT_TRUE(created.value("success", false)) << created.dump();
+        auto const todoId = created.at("todoId").get<std::string>();
+
+        auto const result = harness.executor.executeSync(
+          "update_todo_item",
+          {{"todoId", todoId},
+           {"status", "done"},
+           {"checklist", {{{"label", "Self-certified"}, {"kind", "manual"}, {"checked", true}}}}},
+          harness.cancellation);
+
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_NE(result.value("error", "").find("cannot remove or relabel"), std::string::npos)
+          << result.dump();
+        ASSERT_EQ(harness.todos.items()[0].checklist.size(), 1u);
+        EXPECT_EQ(harness.todos.items()[0].checklist[0].kind, ChecklistKind::Renderability);
+    }
+
+    TEST(UpdateTodoItem_ChecklistArrayPreservesGateCheckedEntry, ToolCall_KeepsGateEvidence)
+    {
+        ToolHarness harness;
+        auto const created = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Track"},
+           {"checklist", {{{"label", "Renders"}, {"kind", "renderability"}}}}},
+          harness.cancellation);
+        ASSERT_TRUE(created.value("success", false)) << created.dump();
+        auto const todoId = created.at("todoId").get<std::string>();
+        ASSERT_TRUE(harness.todos.checkByGate(todoId, 0, {{"buildItemCount", 1}}));
+
+        auto const result = harness.executor.executeSync(
+          "update_todo_item",
+          {{"todoId", todoId},
+           {"status", "done"},
+           {"checklist",
+            {{{"label", "Renders"}, {"kind", "renderability"}},
+             {{"label", "Human note"}, {"kind", "manual"}, {"checked", true}}}}},
+          harness.cancellation);
+
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        ASSERT_EQ(harness.todos.items()[0].checklist.size(), 2u);
+        EXPECT_TRUE(harness.todos.items()[0].checklist[0].checked);
+        EXPECT_EQ(harness.todos.items()[0].checklist[0].evidence.value("buildItemCount", 0), 1);
+        EXPECT_TRUE(harness.todos.items()[0].checklist[1].checked);
     }
 
     TEST(ListLibraryItems_MultiWordQuery, ToolCall_MatchesAnyWordAndNotesEmptyResult)
