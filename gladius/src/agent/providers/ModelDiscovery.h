@@ -28,8 +28,10 @@ namespace gladius::agent
       public:
         /// @brief Fetch available model IDs and metadata for the given profile.
         /// When freeOnly is true (or OpenRouter without an API key), returns only free models.
+        /// @param apiKey Credential resolved by the caller; never read from the profile
         [[nodiscard]] static ModelDiscoveryResult fetchModels(
           ProviderProfile const & profile,
+          std::string const & apiKey,
           IHttpTransport & transport,
           io::CancellationToken const & cancellation,
           bool freeOnly = false,
@@ -38,6 +40,7 @@ namespace gladius::agent
         /// @brief Coroutine variant of fetchModels for non-blocking browser execution.
         [[nodiscard]] static coro::task<ModelDiscoveryResult> fetchModelsAsync(
           ProviderProfile const & profile,
+          std::string const & apiKey,
           IHttpTransport & transport,
           io::CancellationToken const & cancellation,
           bool freeOnly = false,

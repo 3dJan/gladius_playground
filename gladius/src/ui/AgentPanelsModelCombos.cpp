@@ -20,7 +20,7 @@ namespace gladius::ui
         {
             for (auto const & mdl : prof.models)
             {
-                if (!prof.isModelAvailable(mdl))
+                if (!isModelUsable(prof, mdl))
                 {
                     continue;
                 }
@@ -139,7 +139,7 @@ namespace gladius::ui
                 std::vector<std::string> availModels;
                 for (auto const & mdl : prof.models)
                 {
-                    if (prof.isModelAvailable(mdl))
+                    if (isModelUsable(prof, mdl))
                     {
                         availModels.push_back(mdl);
                     }
@@ -185,7 +185,7 @@ namespace gladius::ui
                 std::vector<std::string> availModels;
                 for (auto const & mdl : prof.models)
                 {
-                    if (prof.isModelAvailable(mdl))
+                    if (isModelUsable(prof, mdl))
                     {
                         availModels.push_back(mdl);
                     }

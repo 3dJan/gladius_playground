@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -7,6 +8,9 @@
 
 namespace gladius::agent
 {
+    /// @brief Service name every credential (provider profiles, image provider) is stored under
+    inline constexpr char const * kCredentialService = "gladius.design_agent";
+
     /// @brief Interface for storing and retrieving BYOK API keys securely
     class ICredentialStore
     {
@@ -49,6 +53,11 @@ namespace gladius::agent
     class InMemoryCredentialStore final : public ICredentialStore
     {
       public:
+        explicit InMemoryCredentialStore(std::string backendName = "Memory")
+          : m_backendName(std::move(backendName))
+        {
+        }
+
         bool storeSecret(std::string const & service,
                          std::string const & account,
                          std::string const & secret) override;
@@ -60,11 +69,22 @@ namespace gladius::agent
 
         [[nodiscard]] std::string backendName() const override
         {
-            return "Memory";
+            return m_backendName;
         }
 
       private:
         mutable std::mutex m_mutex;
         std::unordered_map<std::string, std::string> m_secrets;
+        std::string m_backendName;
     };
+
+    /**
+     * @brief Create the credential store for the current platform
+     *
+     * Native builds get the OS credential store (Keychain / Credential Manager /
+     * Secret Service). Browser builds get an ephemeral in-memory store: nothing a
+     * browser can reach persists the key, so the browser's own password manager is
+     * responsible for persistence (see docs/web-api-credentials.md).
+     */
+    [[nodiscard]] std::unique_ptr<ICredentialStore> createCredentialStore();
 } // namespace gladius::agent

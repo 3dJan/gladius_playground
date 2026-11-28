@@ -1,7 +1,9 @@
 #include "AgentPanels.h"
 #include "../design/ManufacturingValidator.h"
 
+#include "AgentRequestTuning.h"
 #include "ClipboardImageHelper.h"
+#include "WebCredentialDialog.h"
 #include "AgentDemoState.h"
 #include "OrbitalCamera.h"
 #include "SignalColors.h"
@@ -49,7 +51,17 @@ namespace gladius::ui
 {
     namespace
     {
-        constexpr char const * kCredentialService = "gladius.design_agent";
+        /// @brief Instantiates the provider implementation for an API type
+        std::unique_ptr<agent::IAiProvider> makeProvider(agent::ApiType apiType,
+                                                         agent::ProviderConfig const & config)
+        {
+            if (apiType == agent::ApiType::Anthropic)
+            {
+                return std::make_unique<agent::AnthropicProvider>(config);
+            }
+            return std::make_unique<agent::OpenAiProvider>(config);
+        }
+
         constexpr int kDefaultWallTimeMinutes = 0;
         constexpr int kDefaultMaxModelTurns = 0;
 
@@ -105,6 +117,7 @@ namespace gladius::ui
                          return m_policy.evaluateTool(def, args);
                      })
     {
+        m_credentialStore = agent::createCredentialStore();
         m_knowledge.setStoragePath(agent::KnowledgeStore::defaultStoragePath());
         (void) m_knowledge.load();
         (void) m_catalogue.loadDefaultCatalogue();
@@ -821,11 +834,9 @@ namespace gladius::ui
             "Agent", "requestTimeoutSeconds", kDefaultRequestTimeoutSeconds));
         m_cacheBreakpointMode = m_configManager->getValue<std::string>("Agent", "cacheBreakpoints", "auto");
 
-        std::string const account = (m_providerIndex == 1) ? "anthropic" : "openai";
-        if (auto key = m_credentialStore.loadSecret(kCredentialService, account))
-        {
-            std::snprintf(m_apiKeyBuf, sizeof(m_apiKeyBuf), "%s", key->c_str());
-        }
+        // The legacy single-provider key stays in the credential store; it is only ever read
+        // when a run falls back to the legacy config.
+        std::string const legacyKey = legacyCredential();
 
         m_imageProviderConfig.apiType = static_cast<agent::ImageApiType>(std::clamp(
           m_configManager->getValue<int>("AgentImageProvider", "apiType", 0), 0, 2));
@@ -835,7 +846,7 @@ namespace gladius::ui
           m_configManager->getValue<std::string>("AgentImageProvider", "model", "");
         m_imageProviderConfig.defaultSize =
           m_configManager->getValue<std::string>("AgentImageProvider", "defaultSize", "1024x1024");
-        if (auto imgKey = m_credentialStore.loadSecret(kCredentialService, "image_provider"))
+        if (auto imgKey = m_credentialStore->loadSecret(agent::kCredentialService, "image_provider"))
         {
             m_imageProviderConfig.apiKey = *imgKey;
         }
@@ -854,10 +865,11 @@ namespace gladius::ui
                     auto prof = agent::ProviderProfile::fromJson(pj);
                     if (!prof.id.empty())
                     {
-                        if (auto k = m_credentialStore.loadSecret(
-                              kCredentialService, "profile_" + prof.id))
+                        // The key is looked up on demand; it is never copied into the profile.
+                        if (m_credentialStore->loadSecret(agent::kCredentialService,
+                                                          "profile_" + prof.id))
                         {
-                            prof.apiKey = *k;
+                            m_profilesWithCredential.insert(prof.id);
                         }
                         m_providerProfiles.push_back(std::move(prof));
                     }
@@ -901,7 +913,7 @@ namespace gladius::ui
         }
         if (m_providerProfiles.empty())
         {
-            if (!ep.empty() || !mdl.empty() || m_apiKeyBuf[0] != '\0')
+            if (!ep.empty() || !mdl.empty() || !legacyKey.empty())
             {
                 std::string const migratedName =
                   agent::isLocalEndpoint(ep)
@@ -920,8 +932,12 @@ namespace gladius::ui
                   (m_providerIndex == 1) ? agent::ApiType::Anthropic
                                          : agent::ApiType::OpenAiCompatible,
                   ep,
-                  std::move(migratedModels),
-                  std::string(m_apiKeyBuf)});
+                  std::move(migratedModels)});
+                if (!legacyKey.empty())
+                {
+                    // The migrated profile keeps the legacy credential under its own account name.
+                    setProfileCredential("migrated_default", legacyKey);
+                }
             }
             // No provider is seeded by default: every provider needs an API key anyway, so an empty
             // list is an honest state. The composer offers "Configure providers" to fill it.
@@ -941,7 +957,7 @@ namespace gladius::ui
         {
             for (auto const & m : p.models)
             {
-                if (p.isModelAvailable(m))
+                if (isModelUsable(p, m))
                 {
                     hasAnyAvailableModel = true;
                     if (m_primarySelection.profileId.empty())
@@ -976,46 +992,6 @@ namespace gladius::ui
         }
     }
 
-    namespace
-    {
-        /// @brief Copies the panel's per-request tunables onto a provider config
-        void applyRequestTuning(agent::ProviderConfig & config,
-                                agent::ApiType apiType,
-                                int maxOutputTokens,
-                                int thinkingTokens,
-                                int timeoutSeconds,
-                                std::string const & cacheBreakpointMode)
-        {
-            config.maxTokens = maxOutputTokens;
-            // Anthropic only emits `thinking` while the budget is below the completion limit, so a
-            // higher cap would silently switch reasoning off instead of widening it.
-            config.thinkingBudgetTokens = std::min(thinkingTokens, maxOutputTokens - 1);
-            config.timeoutSeconds = timeoutSeconds;
-            if (cacheBreakpointMode == "all")
-            {
-                config.cacheBreakpoints = agent::CacheBreakpointPlacement::CacheAll;
-            }
-            else if (cacheBreakpointMode == "conversation")
-            {
-                config.cacheBreakpoints = agent::CacheBreakpointPlacement::ConversationEnd;
-            }
-            else if (cacheBreakpointMode == "tools")
-            {
-                config.cacheBreakpoints = agent::CacheBreakpointPlacement::Tools;
-            }
-            else if (cacheBreakpointMode == "none")
-            {
-                config.cacheBreakpoints = agent::CacheBreakpointPlacement::None;
-            }
-            else // "auto": only pay for a breakpoint where the API honours it
-            {
-                config.cacheBreakpoints = apiType == agent::ApiType::Anthropic
-                                            ? agent::CacheBreakpointPlacement::ConversationEnd
-                                            : agent::CacheBreakpointPlacement::None;
-            }
-        }
-    } // namespace
-
     void AgentPanels::saveSettings()
     {
         if (m_configManager != nullptr)
@@ -1039,26 +1015,34 @@ namespace gladius::ui
             m_configManager->setValue<std::string>(
               "Agent", "cacheBreakpoints", m_cacheBreakpointMode);
 
+            // ProviderProfile::toJson never carries a key. Credentials live only in the credential
+            // store: the OS keychain on desktop, WASM memory for the browser session.
             nlohmann::json profilesArr = nlohmann::json::array();
-            m_credentialWarning.clear();
             for (auto const & prof : m_providerProfiles)
             {
                 profilesArr.push_back(prof.toJson());
-                if (!prof.apiKey.empty())
+            }
+            std::vector<std::string> orphaned;
+            for (auto const & profileId : m_profilesWithCredential)
+            {
+                // The setup wizard reserves its profile id before the profile exists, so a key can
+                // already be configured for it.
+                bool const stillExists = profileId == m_wizardDraftProfileId
+                  || std::any_of(m_providerProfiles.begin(),
+                                 m_providerProfiles.end(),
+                                 [&](agent::ProviderProfile const & p) {
+                                     return p.id == profileId;
+                                 });
+                if (!stillExists)
                 {
-                    if (!m_credentialStore.storeSecret(
-                          kCredentialService, "profile_" + prof.id, prof.apiKey))
-                    {
-                        m_credentialWarning =
-                          "Warning: OS credential store (" + m_credentialStore.backendName()
-                          + ") failed to persist key for " + prof.name;
-                    }
+                    orphaned.push_back(profileId);
                 }
-                else
-                {
-                    (void) m_credentialStore.deleteSecret(
-                      kCredentialService, "profile_" + prof.id);
-                }
+            }
+            for (auto const & profileId : orphaned)
+            {
+                (void) m_credentialStore->deleteSecret(agent::kCredentialService,
+                                                       "profile_" + profileId);
+                m_profilesWithCredential.erase(profileId);
             }
             m_configManager->setValue<std::string>(
               "Agent", "providerProfiles", profilesArr.dump());
@@ -1089,20 +1073,16 @@ namespace gladius::ui
               "AgentImageProvider", "defaultSize", m_imageProviderConfig.defaultSize);
             if (!m_imageProviderConfig.apiKey.empty())
             {
-                (void) m_credentialStore.storeSecret(
-                  kCredentialService, "image_provider", m_imageProviderConfig.apiKey);
+                (void) m_credentialStore->storeSecret(
+                  agent::kCredentialService, "image_provider", m_imageProviderConfig.apiKey);
             }
             else
             {
-                (void) m_credentialStore.deleteSecret(kCredentialService, "image_provider");
+                (void) m_credentialStore->deleteSecret(agent::kCredentialService,
+                                                        "image_provider");
             }
 
             m_configManager->save();
-        }
-        std::string const account = (m_providerIndex == 1) ? "anthropic" : "openai";
-        if (m_apiKeyBuf[0] != '\0')
-        {
-            m_credentialStore.storeSecret(kCredentialService, account, m_apiKeyBuf);
         }
     }
 
@@ -1130,16 +1110,20 @@ namespace gladius::ui
         m_webModelFetchTask.reset();
 #endif
         agent::ProviderProfile profileCopy = *pit;
+        // Resolved on the UI thread: the fetch never reads a settings object for the key.
+        std::string const apiKey = profileCredential(profileCopy.id);
         m_modelFetchStatus = "Fetching models for " + profileCopy.name + "...";
         m_modelFetchRunning.store(true);
 #ifdef __EMSCRIPTEN__
-        m_webModelFetchTask = runModelFetchWeb(std::move(profileCopy), freeOnly, autoAddToProfile);
+        m_webModelFetchTask = runModelFetchWeb(
+          std::move(profileCopy), std::move(apiKey), freeOnly, autoAddToProfile);
         m_webModelFetchTask->resume();
 #else
-        m_modelFetchThread = std::thread([this, profileCopy, freeOnly, autoAddToProfile]() {
+        m_modelFetchThread = std::thread([this, profileCopy, apiKey, freeOnly, autoAddToProfile]() {
             agent::CurlHttpTransport transport;
             io::CancellationToken cancel;
-            auto res = agent::ModelDiscovery::fetchModels(profileCopy, transport, cancel, freeOnly);
+            auto res = agent::ModelDiscovery::fetchModels(
+              profileCopy, apiKey, transport, cancel, freeOnly);
             {
                 std::lock_guard<std::mutex> lock(m_modelFetchMutex);
                 m_modelFetchProfileId = profileCopy.id;
@@ -1154,13 +1138,14 @@ namespace gladius::ui
 
 #ifdef __EMSCRIPTEN__
     coro::task<void> AgentPanels::runModelFetchWeb(agent::ProviderProfile profileCopy,
+                                                   std::string apiKey,
                                                    bool freeOnly,
                                                    bool autoAddToProfile)
     {
         agent::CurlHttpTransport transport;
         io::CancellationToken cancel;
         auto res = co_await agent::ModelDiscovery::fetchModelsAsync(
-          profileCopy, transport, cancel, freeOnly);
+          profileCopy, apiKey, transport, cancel, freeOnly);
         {
             std::lock_guard<std::mutex> lock(m_modelFetchMutex);
             m_modelFetchProfileId = profileCopy.id;
@@ -1227,7 +1212,7 @@ namespace gladius::ui
                     {
                         for (auto const & m : pit->models)
                         {
-                            if (pit->isModelAvailable(m))
+                            if (isModelUsable(*pit, m))
                             {
                                 m_primarySelection = agent::ModelSelection{pit->id, m};
                                 break;
@@ -1315,6 +1300,7 @@ namespace gladius::ui
     void AgentPanels::drainEvents()
     {
         pollModelFetch();
+        pollCredentialDialog();
         consumePublishedUiSnapshot();
         if (!m_running.load() && m_steeringClosed)
         {
@@ -1503,7 +1489,7 @@ namespace gladius::ui
         {
             for (auto const & model : prof.models)
             {
-                if (prof.isModelAvailable(model))
+                if (isModelUsable(prof, model))
                 {
                     return true;
                 }
@@ -1606,7 +1592,8 @@ namespace gladius::ui
         m_steeringClosed = true;
         m_running.store(true);
 
-        // Build ordered list of provider candidates: primary first, then fallbacks
+        // The ordered selection list (primary first, then fallbacks) also drives the vision
+        // capability lookup below, so it is kept alongside the resolved candidates.
         std::vector<agent::ModelSelection> selections;
         if (!m_primarySelection.profileId.empty() && !m_primarySelection.model.empty())
         {
@@ -1620,36 +1607,30 @@ namespace gladius::ui
             }
         }
 
+        // Candidates, credentials included, are resolved once here on the UI thread. The run
+        // thread and the browser coroutine both get the finished list and never look a key up
+        // from a settings object.
+        auto const resolvedCandidates = buildRunCandidates();
         auto const profilesCopy = m_providerProfiles;
         int const legacyProviderIdx = m_providerIndex;
-        // Snapshot the tunables: the worker thread must not read panel fields the UI can still change.
-        int const maxOutputTokens = m_maxOutputTokens;
-        int const thinkingTokens = m_thinkingTokens;
-        int const requestTimeoutSeconds = m_requestTimeoutSeconds;
-        std::string const cacheBreakpointMode = m_cacheBreakpointMode;
-        auto tune = [maxOutputTokens,
-                     thinkingTokens,
-                     requestTimeoutSeconds,
-                     cacheBreakpointMode](agent::ProviderConfig & config, agent::ApiType apiType) {
-            applyRequestTuning(config,
-                               apiType,
-                               maxOutputTokens,
-                               thinkingTokens,
-                               requestTimeoutSeconds,
-                               cacheBreakpointMode);
-        };
         agent::ProviderConfig legacyCfg;
         legacyCfg.endpoint = m_endpointBuf;
         legacyCfg.model = m_modelBuf;
-        legacyCfg.apiKey = m_apiKeyBuf;
+        legacyCfg.apiKey = legacyCredential();
         legacyCfg.stream = true;
-        tune(legacyCfg, legacyProviderIdx == 1 ? agent::ApiType::Anthropic
-                                               : agent::ApiType::OpenAiCompatible);
+        applyRequestTuning(legacyCfg,
+                           legacyProviderIdx == 1 ? agent::ApiType::Anthropic
+                                                  : agent::ApiType::OpenAiCompatible,
+                           m_maxOutputTokens,
+                           m_thinkingTokens,
+                           m_requestTimeoutSeconds,
+                           m_cacheBreakpointMode);
         std::string const promptForKnowledge = userPrompt;
 
 #ifdef __EMSCRIPTEN__
         m_webRunTask = runAgentWeb(std::move(selections),
                                    std::move(profilesCopy),
+                                   std::move(resolvedCandidates),
                                    std::move(legacyCfg),
                                    legacyProviderIdx,
                                    promptForKnowledge,
@@ -1660,36 +1641,13 @@ namespace gladius::ui
         m_webRunTask->resume();
 #else
         m_workerThread = std::thread(
-          [this, selections, profilesCopy, legacyCfg, legacyProviderIdx, promptForKnowledge, tune]() {
-              auto makeProvider = [](agent::ApiType apiType, agent::ProviderConfig const & c)
-                -> std::unique_ptr<agent::IAiProvider> {
-                  if (apiType == agent::ApiType::Anthropic)
-                  {
-                      return std::make_unique<agent::AnthropicProvider>(c);
-                  }
-                  return std::make_unique<agent::OpenAiProvider>(c);
-              };
-
+          [this, selections, profilesCopy, resolvedCandidates, legacyCfg, legacyProviderIdx,
+           promptForKnowledge]() {
               std::vector<agent::FallbackProvider::Candidate> candidates;
-              for (auto const & sel : selections)
+              for (auto const & rc : resolvedCandidates)
               {
-                  auto pit = std::find_if(profilesCopy.begin(),
-                                          profilesCopy.end(),
-                                          [&](agent::ProviderProfile const & p) {
-                                              return p.id == sel.profileId;
-                                          });
-                  if (pit == profilesCopy.end() || !pit->isModelAvailable(sel.model))
-                  {
-                      continue;
-                  }
-                  agent::ProviderConfig cfg;
-                  cfg.endpoint = pit->endpoint;
-                  cfg.apiKey = pit->apiKey;
-                  cfg.model = sel.model;
-                  cfg.stream = true;
-                  tune(cfg, pit->apiType);
                   candidates.push_back(agent::FallbackProvider::Candidate{
-                    pit->name + "/" + sel.model, makeProvider(pit->apiType, cfg)});
+                    rc.label, makeProvider(rc.apiType, rc.config)});
               }
               if (candidates.empty())
               {
@@ -1800,6 +1758,7 @@ namespace gladius::ui
 #ifdef __EMSCRIPTEN__
     coro::task<void> AgentPanels::runAgentWeb(std::vector<agent::ModelSelection> selections,
                                               std::vector<agent::ProviderProfile> profilesCopy,
+                                              std::vector<RunCandidate> candidates,
                                               agent::ProviderConfig legacyCfg,
                                               int legacyProviderIdx,
                                               std::string promptForKnowledge,
@@ -1808,42 +1767,21 @@ namespace gladius::ui
                                               int requestTimeoutSeconds,
                                               std::string cacheBreakpointMode)
     {
-        auto makeProvider = [](agent::ApiType apiType, agent::ProviderConfig const & c)
-          -> std::unique_ptr<agent::IAiProvider> {
-            if (apiType == agent::ApiType::Anthropic)
-            {
-                return std::make_unique<agent::AnthropicProvider>(c);
-            }
-            return std::make_unique<agent::OpenAiProvider>(c);
-        };
-
-        std::vector<agent::FallbackProvider::Candidate> candidates;
-        for (auto const & sel : selections)
+        (void) maxOutputTokens;
+        (void) thinkingTokens;
+        (void) requestTimeoutSeconds;
+        (void) cacheBreakpointMode;
+        std::vector<agent::FallbackProvider::Candidate> providerCandidates;
+        for (auto const & rc : candidates)
         {
-            auto pit = std::find_if(profilesCopy.begin(),
-                                    profilesCopy.end(),
-                                    [&](agent::ProviderProfile const & p) {
-                                        return p.id == sel.profileId;
-                                    });
-            if (pit == profilesCopy.end() || !pit->isModelAvailable(sel.model))
-            {
-                continue;
-            }
-            agent::ProviderConfig cfg;
-            cfg.endpoint = pit->endpoint;
-            cfg.apiKey = pit->apiKey;
-            cfg.model = sel.model;
-            cfg.stream = true;
-            applyRequestTuning(cfg, pit->apiType, maxOutputTokens, thinkingTokens,
-                               requestTimeoutSeconds, cacheBreakpointMode);
-            candidates.push_back(agent::FallbackProvider::Candidate{
-              pit->name + "/" + sel.model, makeProvider(pit->apiType, cfg)});
+            providerCandidates.push_back(
+              agent::FallbackProvider::Candidate{rc.label, makeProvider(rc.apiType, rc.config)});
         }
-        if (candidates.empty())
+        if (providerCandidates.empty())
         {
             auto apiType = (legacyProviderIdx == 1) ? agent::ApiType::Anthropic
                                                     : agent::ApiType::OpenAiCompatible;
-            candidates.push_back(agent::FallbackProvider::Candidate{
+            providerCandidates.push_back(agent::FallbackProvider::Candidate{
               legacyCfg.model, makeProvider(apiType, legacyCfg)});
         }
 
@@ -1870,7 +1808,7 @@ namespace gladius::ui
             }
         };
 
-        agent::FallbackProvider provider(std::move(candidates));
+        agent::FallbackProvider provider(std::move(providerCandidates));
         agent::AgentLimits runLimits = m_limits;
         if (!selections.empty())
         {
@@ -2131,6 +2069,7 @@ namespace gladius::ui
         m_wizardStep = 0;
         m_wizardPresetIndex = 0;
         m_wizardProfileId.clear();
+        m_wizardDraftProfileId.clear();
         std::snprintf(m_wizardNameBuf, sizeof(m_wizardNameBuf), "OpenRouter");
         std::snprintf(m_wizardEndpointBuf, sizeof(m_wizardEndpointBuf), "https://openrouter.ai/api/v1");
         m_wizardApiKeyBuf[0] = '\0';
@@ -2185,6 +2124,19 @@ namespace gladius::ui
                 std::snprintf(m_wizardEndpointBuf, sizeof(m_wizardEndpointBuf), "%s", p.endpoint);
                 m_wizardApiType = static_cast<int>(p.apiType);
                 m_wizardApiKeyBuf[0] = '\0';
+                // Reserve the id the wizard will use, so the browser credential form can be
+                // opened for a profile that does not exist yet.
+                std::string const idPrefix(p.idPrefix);
+                m_wizardDraftProfileId = idPrefix;
+                int suffix = 2;
+                while (std::any_of(m_providerProfiles.begin(),
+                                   m_providerProfiles.end(),
+                                   [&](agent::ProviderProfile const & prof) {
+                                       return prof.id == m_wizardDraftProfileId;
+                                   }))
+                {
+                    m_wizardDraftProfileId = idPrefix + "_" + std::to_string(suffix++);
+                }
                 m_wizardStep = 1;
             }
         }
@@ -2195,10 +2147,16 @@ namespace gladius::ui
             ImGui::InputText("Endpoint URL", m_wizardEndpointBuf, sizeof(m_wizardEndpointBuf));
             char const * apiTypes[] = {"OpenAI-compatible", "Anthropic Messages"};
             ImGui::Combo("API Type", &m_wizardApiType, apiTypes, 2);
+#ifdef __EMSCRIPTEN__
+            renderWebCredentialRow(m_wizardDraftProfileId,
+                                   std::string(p.name) + " API key",
+                                   p.keyOptional);
+#else
             ImGui::InputText(p.keyOptional ? "API Key (optional)" : "API Key",
                              m_wizardApiKeyBuf,
                              sizeof(m_wizardApiKeyBuf),
                              ImGuiInputTextFlags_Password);
+#endif
             ImGui::Spacing();
             if (ImGui::Button("< Back"))
             {
@@ -2225,12 +2183,20 @@ namespace gladius::ui
                 prof.name = m_wizardNameBuf[0] != '\0' ? m_wizardNameBuf : p.name;
                 prof.apiType = static_cast<agent::ApiType>(m_wizardApiType);
                 prof.endpoint = m_wizardEndpointBuf;
-                prof.apiKey = m_wizardApiKeyBuf;
                 m_providerProfiles.push_back(std::move(prof));
                 m_editingProfileIndex = static_cast<int>(m_providerProfiles.size()) - 1;
                 m_wizardProfileId = newId;
+                m_wizardDraftProfileId = newId;
                 saveSettings();
-                bool const freeOnly = (m_wizardPresetIndex == 0 && m_wizardApiKeyBuf[0] == '\0');
+#ifndef __EMSCRIPTEN__
+                if (m_wizardApiKeyBuf[0] != '\0')
+                {
+                    setProfileCredential(newId, m_wizardApiKeyBuf);
+                    m_wizardApiKeyBuf[0] = '\0';
+                }
+#endif
+                bool const freeOnly =
+                  (m_wizardPresetIndex == 0 && !hasProfileCredential(newId));
                 startModelFetch(m_wizardProfileId, freeOnly, false);
                 m_wizardStep = 2;
             }
@@ -2294,7 +2260,7 @@ namespace gladius::ui
                         if (inProfile && mit == pit->models.end())
                         {
                             pit->models.push_back(qm.id);
-                            if (m_primarySelection.profileId.empty() && pit->isModelAvailable(qm.id))
+                            if (m_primarySelection.profileId.empty() && isModelUsable(*pit, qm.id))
                             {
                                 m_primarySelection = agent::ModelSelection{pit->id, qm.id};
                                 applyModelContextLimit();
@@ -2322,7 +2288,7 @@ namespace gladius::ui
                 {
                     for (auto const & m : pit->models)
                     {
-                        if (pit->isModelAvailable(m))
+                        if (isModelUsable(*pit, m))
                         {
                             m_primarySelection = agent::ModelSelection{pit->id, m};
                             break;
@@ -2335,6 +2301,13 @@ namespace gladius::ui
             }
         }
         ImGui::End();
+
+        // Covers both "Finish" and closing the window: a key configured for a profile that was
+        // never created must not linger in the credential store.
+        if (!m_showSetupWizard)
+        {
+            discardWizardDraft();
+        }
     }
 
     void AgentPanels::renderProviderSettingsPanel()
@@ -2350,6 +2323,17 @@ namespace gladius::ui
             openProviderSetupWizard();
         }
         ImGui::Separator();
+
+        if (m_providerProfiles.empty())
+        {
+            // Empty is a valid state, but it must never be a dead end: the wizard and a blank
+            // profile are both one click away.
+            ImGui::TextDisabled("No provider configured yet.");
+            if (ImGui::SmallButton("+ Profile"))
+            {
+                addProviderProfile();
+            }
+        }
 
         if (!m_providerProfiles.empty())
         {
@@ -2373,16 +2357,7 @@ namespace gladius::ui
             ImGui::SameLine();
             if (ImGui::SmallButton("+ Profile"))
             {
-                std::string const newId =
-                  "custom_" + std::to_string(m_providerProfiles.size() + 1);
-                m_providerProfiles.push_back(agent::ProviderProfile{
-                  newId,
-                  "Local / Custom " + std::to_string(m_providerProfiles.size() + 1),
-                  agent::ApiType::OpenAiCompatible,
-                  "http://localhost:11434/v1",
-                  {},
-                  ""});
-                m_editingProfileIndex = static_cast<int>(m_providerProfiles.size()) - 1;
+                addProviderProfile();
             }
             if (m_providerProfiles.size() > 1)
             {
@@ -2416,15 +2391,7 @@ namespace gladius::ui
                 prof.endpoint = epBuf;
             }
 
-            char keyBuf[512];
-            std::snprintf(keyBuf, sizeof(keyBuf), "%s", prof.apiKey.c_str());
-            if (ImGui::InputText(
-                  "API Key", keyBuf, sizeof(keyBuf), ImGuiInputTextFlags_Password))
-            {
-                prof.apiKey = keyBuf;
-            }
-            ImGui::TextDisabled("Credential storage: %s (never written to settings.json)",
-                                m_credentialStore.backendName().c_str());
+            renderCredentialEditor(prof.id);
             if (!m_credentialWarning.empty())
             {
                 ImGui::TextColored(colorWarn(), "%s", m_credentialWarning.c_str());
@@ -2640,12 +2607,41 @@ namespace gladius::ui
             m_imageProviderConfig.endpoint = imgEpBuf;
         }
 
+#ifdef __EMSCRIPTEN__
+        // Same rule as the LLM providers: the key is typed into the DOM form so the browser's
+        // password manager owns it, and it lives only in this session's memory.
+        if (m_imageProviderConfig.apiKey.empty())
+        {
+            ImGui::TextDisabled("Image credential: not configured");
+        }
+        else
+        {
+            ImGui::TextDisabled("Image credential: available for this session");
+        }
+        if (ImGui::Button(ICON_FA_KEY " Configure image credential..."))
+        {
+            requestImageCredential();
+        }
+        if (!m_imageProviderConfig.apiKey.empty())
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Forget image key"))
+            {
+                m_imageProviderConfig.apiKey.clear();
+                (void) m_credentialStore->deleteSecret(agent::kCredentialService, "image_provider");
+                saveSettings();
+            }
+        }
+#else
         char imgKeyBuf[512];
         std::snprintf(imgKeyBuf, sizeof(imgKeyBuf), "%s", m_imageProviderConfig.apiKey.c_str());
+        ImGui::PushID("imageApiKey");
         if (ImGui::InputText("Image API Key", imgKeyBuf, sizeof(imgKeyBuf), ImGuiInputTextFlags_Password))
         {
             m_imageProviderConfig.apiKey = imgKeyBuf;
         }
+        ImGui::PopID();
+#endif
 
         char imgMdlBuf[256];
         std::snprintf(imgMdlBuf, sizeof(imgMdlBuf), "%s", m_imageProviderConfig.model.c_str());

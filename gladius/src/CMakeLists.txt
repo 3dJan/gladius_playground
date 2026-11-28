@@ -124,6 +124,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
         "-sASSERTIONS=2"
         "-sENVIRONMENT=web"
         "-sFORCE_FILESYSTEM=1"
+        # The HTML shell and the clipboard bridge copy data into WASM memory by hand
+        # (API keys from the credential form, PNG bytes from the clipboard), so the
+        # allocator and the heap view have to be reachable from JavaScript.
+        "-sEXPORTED_FUNCTIONS=_main,_malloc,_free"
+        "-sEXPORTED_RUNTIME_METHODS=HEAPU8"
         "-sNO_EXIT_RUNTIME=1"
         "-sSINGLE_FILE=1"
         # The Emscripten default is only 64 KiB, which is insufficient for loading some valid 3MFs.
