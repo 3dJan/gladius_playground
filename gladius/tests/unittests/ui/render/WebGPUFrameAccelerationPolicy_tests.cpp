@@ -21,11 +21,13 @@ namespace gladius::ui::async_rendering::tests
                   kBoundsGuards | kPreviewFlags);
     }
 
-    TEST(WebGPUFrameAccelerationPolicy, ApplySettings_PreviewCapsStepsAndDisablesExpensiveShading)
+    TEST(WebGPUFrameAccelerationPolicy,
+         ApplySettings_PreviewUsesPreviewRayBudgetAndDisablesExpensiveShading)
     {
         compute::RenderSettingsSnapshot base{};
         base.flags = kDisplayFlags;
         base.maxRaySteps = 2000u;
+        base.previewMaxRaySteps = 640u;
         base.normalOffset = 0.0001f;
         base.quality = 1.0f;
 
@@ -37,7 +39,8 @@ namespace gladius::ui::async_rendering::tests
         EXPECT_EQ(preview.flags & RF_ENABLE_TRANSLUCENCY, 0u);
         EXPECT_EQ(preview.flags & (RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM),
                   RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM);
-        EXPECT_LE(preview.maxRaySteps, 300u);
+        EXPECT_EQ(preview.maxRaySteps, 640u);
+        EXPECT_EQ(preview.previewMaxRaySteps, 640u);
         EXPECT_GE(preview.normalOffset, 0.0015f);
         EXPECT_LE(preview.quality, 0.5f);
 
@@ -45,8 +48,21 @@ namespace gladius::ui::async_rendering::tests
           applyFrameAccelerationSettings(base, RenderTaskType::ProgressiveHighQualityChunk);
         EXPECT_EQ(hq.flags, kDisplayFlags | kBoundsGuards);
         EXPECT_EQ(hq.maxRaySteps, 2000u);
+        EXPECT_EQ(hq.previewMaxRaySteps, 640u);
         EXPECT_FLOAT_EQ(hq.normalOffset, 0.0001f);
         EXPECT_FLOAT_EQ(hq.quality, 1.0f);
+    }
+
+    TEST(WebGPUFrameAccelerationPolicy, ApplySettings_PreviewBudgetNeverExceedsHighQualityBudget)
+    {
+        compute::RenderSettingsSnapshot base{};
+        base.maxRaySteps = 256u;
+        base.previewMaxRaySteps = compute::DEFAULT_PREVIEW_RAY_STEPS;
+
+        auto const preview =
+          applyFrameAccelerationSettings(base, RenderTaskType::LowResolutionPreview);
+        EXPECT_EQ(preview.maxRaySteps, 256u);
+        EXPECT_EQ(preview.previewMaxRaySteps, 256u);
     }
 
     TEST(WebGPUFrameAccelerationPolicy, HighQualityTasks_KeepExactShading)

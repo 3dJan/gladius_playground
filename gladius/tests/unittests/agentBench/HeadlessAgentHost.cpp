@@ -605,8 +605,14 @@ namespace gladius::agent::bench
 
         try
         {
+            auto cam = frameCamera(view, size, bounds);
+            cam.projection = compute::ProjectionMode::Orthographic;
+            compute::RenderSettingsSnapshot renderSettings{};
+            renderSettings.flags = compute::RENDER_FLAG_DISABLE_AO |
+                                   compute::RENDER_FLAG_DISABLE_SHADOWS |
+                                   compute::RENDER_FLAG_ENABLE_TRANSLUCENCY;
             auto const image = m_document->createThumbnailPng(
-              size, size, frameCamera(view, size, bounds), std::nullopt);
+              size, size, cam, renderSettings);
             std::vector<std::byte> out(image.data.size());
             std::transform(image.data.begin(), image.data.end(), out.begin(), [](unsigned char b) {
                 return static_cast<std::byte>(b);

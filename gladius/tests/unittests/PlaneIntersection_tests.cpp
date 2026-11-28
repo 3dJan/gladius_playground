@@ -1,0 +1,158 @@
+#include "compute/PlaneIntersection.h"
+#include "design/ManufacturingValidator.h"
+
+#include <algorithm>
+#include <cmath>
+#include <gtest/gtest.h>
+#include <stdexcept>
+#include <vector>
+
+namespace gladius::compute::tests
+{
+    namespace
+    {
+        [[nodiscard]] slicer::SdfGrid makeBoxSlice(float minX,
+                                                   float minY,
+                                                   float maxX,
+                                                   float maxY,
+                                                   float4 clippingArea,
+                                                   int width,
+                                                   int height)
+        {
+            slicer::SdfGrid grid;
+            grid.width = width;
+            grid.height = height;
+            grid.clippingArea = clippingArea;
+            grid.values.resize(static_cast<std::size_t>(width) * height);
+
+            float const cx = 0.5f * (minX + maxX);
+            float const cy = 0.5f * (minY + maxY);
+            float const hx = 0.5f * (maxX - minX);
+            float const hy = 0.5f * (maxY - minY);
+            float const dx = grid.cellSizeX();
+            float const dy = grid.cellSizeY();
+
+            for (int y = 0; y < height; ++y)
+            {
+                float const wy = clippingArea.y + static_cast<float>(y) * dy;
+                for (int x = 0; x < width; ++x)
+                {
+                    float const wx = clippingArea.x + static_cast<float>(x) * dx;
+                    float const qx = std::abs(wx - cx) - hx;
+                    float const qy = std::abs(wy - cy) - hy;
+                    float const outside = std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f));
+                    float const inside = std::min(std::max(qx, qy), 0.0f);
+                    grid.values[static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)] =
+                      outside + inside;
+                }
+            }
+            return grid;
+        }
+    } // namespace
+
+    TEST(PlaneIntersectionTests, ResolvePlaneIntersection_AxisPresets_ProduceOrthonormalBasisAndScaleMetadata)
+    {
+        RenderBounds const bounds{.min = {-10.0f, -20.0f, 0.0f}, .max = {10.0f, 20.0f, 30.0f}};
+
+        PlaneIntersectionSpec spec;
+        spec.preset = "xz";
+        spec.offsetMm = 5.0f;
+        spec.mode = PlaneIntersectionMode::DistanceField;
+        spec.width = 512u;
+        spec.height = 512u;
+
+        auto const resolved = resolvePlaneIntersection(spec, bounds);
+
+        EXPECT_EQ(resolved.camera.projection, ProjectionMode::Orthographic);
+        EXPECT_NE(resolved.settings.flags & RENDER_FLAG_DISABLE_AO, 0u);
+        EXPECT_NE(resolved.settings.flags & RENDER_FLAG_DISABLE_SHADOWS, 0u);
+        EXPECT_EQ(resolved.settings.planeIntersectionMode, 2u);
+        EXPECT_FLOAT_EQ(resolved.originMm[1], 5.0f);
+        EXPECT_FLOAT_EQ(resolved.normal[1], -1.0f);
+        EXPECT_GT(resolved.widthMm, 0.0f);
+        EXPECT_GT(resolved.mmPerPixel, 0.0f);
+
+        auto const meta = resolved.toMetadataJson();
+        EXPECT_EQ(meta["mode"], "distance_field");
+        EXPECT_NEAR(meta["mmPerPixel"].get<float>(), resolved.widthMm / 512.0f, 1.0e-5f);
+    }
+
+    TEST(PlaneIntersectionTests, ResolvePlaneIntersection_ArbitraryPlane_NormalizesBasisAndFitsBounds)
+    {
+        RenderBounds const bounds{.min = {0.0f, 0.0f, 0.0f}, .max = {20.0f, 20.0f, 20.0f}};
+
+        PlaneIntersectionSpec spec;
+        spec.originMm = {10.0f, 10.0f, 10.0f};
+        spec.normal = {1.0f, 1.0f, 0.0f};
+        spec.mode = PlaneIntersectionMode::Shaded;
+
+        auto const resolved = resolvePlaneIntersection(spec, bounds);
+
+        float const normalLen = std::sqrt(resolved.normal[0] * resolved.normal[0] +
+                                          resolved.normal[1] * resolved.normal[1] +
+                                          resolved.normal[2] * resolved.normal[2]);
+        EXPECT_NEAR(normalLen, 1.0f, 1.0e-5f);
+        EXPECT_EQ(resolved.settings.planeIntersectionMode, 1u);
+        EXPECT_GE(resolved.widthMm, 20.0f);
+    }
+
+    TEST(PlaneIntersectionTests, ResolvePlaneIntersection_InvalidPresetOrZeroNormal_ThrowsInvalidArgument)
+    {
+        RenderBounds const bounds{.min = {0.0f, 0.0f, 0.0f}, .max = {10.0f, 10.0f, 10.0f}};
+
+        PlaneIntersectionSpec badPreset;
+        badPreset.preset = "diag";
+        EXPECT_THROW((void) resolvePlaneIntersection(badPreset, bounds), std::invalid_argument);
+
+        PlaneIntersectionSpec zeroNormal;
+        zeroNormal.normal = {0.0f, 0.0f, 0.0f};
+        EXPECT_THROW((void) resolvePlaneIntersection(zeroNormal, bounds), std::invalid_argument);
+    }
+
+    TEST(PlaneIntersectionTests, AnalyzeSdfSlices_ThinBoxWall_MeasuresThicknessAndVolume)
+    {
+        float4 const clip{-12.0f, -12.0f, 12.0f, 12.0f};
+        std::vector<slicer::SdfGrid> slices;
+        std::vector<float> heights;
+        for (int i = 0; i < 6; ++i)
+        {
+            slices.push_back(makeBoxSlice(-1.0f, -8.0f, 1.0f, 8.0f, clip, 97, 97));
+            heights.push_back(static_cast<float>(i) * 2.0f);
+        }
+
+        design::PrintabilityLimits limits;
+        limits.minWallThicknessMm = 1.2;
+
+        auto const report = design::ManufacturingValidator::analyzeSdfSlices(
+          slices, heights, {-1.0, -8.0, 0.0}, {1.0, 8.0, 10.0}, limits);
+
+        EXPECT_TRUE(report.hasSdfPlaneMetrics);
+        EXPECT_EQ(report.sliceCount, 6u);
+        EXPECT_GT(report.volumeMm3, 0.0);
+        EXPECT_NEAR(report.minWallThicknessMm, 2.0, 0.35);
+        EXPECT_DOUBLE_EQ(report.overhangRatio, 0.0);
+        EXPECT_TRUE(report.warnings.empty());
+    }
+
+    TEST(PlaneIntersectionTests, AnalyzeSdfSlices_UnsupportedOverhang_FlagsWarning)
+    {
+        float4 const clip{-15.0f, -15.0f, 15.0f, 15.0f};
+        std::vector<slicer::SdfGrid> slices;
+        std::vector<float> heights{0.0f, 2.0f, 4.0f};
+
+        slices.push_back(makeBoxSlice(-2.0f, -2.0f, 2.0f, 2.0f, clip, 61, 61));
+        slices.push_back(makeBoxSlice(-2.0f, -2.0f, 2.0f, 2.0f, clip, 61, 61));
+        slices.push_back(makeBoxSlice(-10.0f, -2.0f, 10.0f, 2.0f, clip, 61, 61));
+
+        design::PrintabilityLimits limits;
+        limits.maxUnsupportedOverhangRatio = 0.1;
+
+        auto const report = design::ManufacturingValidator::analyzeSdfSlices(
+          slices, heights, {-10.0, -2.0, 0.0}, {10.0, 2.0, 4.0}, limits);
+
+        EXPECT_TRUE(report.hasSdfPlaneMetrics);
+        EXPECT_GT(report.unsupportedOverhangAreaMm2, 0.0);
+        EXPECT_GT(report.overhangRatio, limits.maxUnsupportedOverhangRatio);
+        EXPECT_FALSE(report.warnings.empty());
+    }
+} // namespace gladius::compute::tests

@@ -99,8 +99,9 @@ namespace gladius::tests::bench
                          renderFlagsFromEnvironment(),
                 .workgroupShape = workgroupShapeFromEnvironment(),
                 .normalOffset = 0.0001f,
-                .maxRaySteps = 2000u,
-                .maxTravelDistance = 100000.0f};
+                .maxRaySteps = compute::DEFAULT_RAY_STEPS,
+                .previewMaxRaySteps = compute::DEFAULT_PREVIEW_RAY_STEPS,
+                .maxTravelDistance = compute::DEFAULT_TRAVEL_DISTANCE_MM};
     }
 
     /// @brief Low-quality settings matching the LQ gate (preview-like path).
@@ -112,6 +113,7 @@ namespace gladius::tests::bench
         auto settings = createHqSettings();
         settings.flags |= RF_FAST_SHADOW | RF_FAST_AO | RF_COARSE_REFINEMENT;
         settings.maxRaySteps = 300u;
+        settings.previewMaxRaySteps = 300u;
         settings.normalOffset = 0.0005f;
         settings.quality = 0.5f;
         settings.translucencyInteriorStepSize = 4.0f;

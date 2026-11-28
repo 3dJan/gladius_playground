@@ -251,8 +251,17 @@ empty space above/around the model) the potential is much larger.
 
 - **Preview profile (`applyFrameAccelerationSettings`):** `LowResolutionPreview` now disables
   shadows, AO, and translucency (`RF_DISABLE_SHADOWS | RF_DISABLE_AO`, `~RF_ENABLE_TRANSLUCENCY`),
-  caps `maxRaySteps` at `192`, and uses `normalOffset >= 0.0015` so parameter/camera edits
-  stay fast on complex models and weaker GPUs.
+  swaps `maxRaySteps` to the configured interactive-preview ray-march budget (see below), and uses
+  `normalOffset >= 0.0015` so parameter/camera edits stay fast on complex models and weaker GPUs.
+- **Ray-march budgets are a setting (`compute::RayMarchConfig`):** the step budget and maximum ray
+  travel distance were hardcoded per backend (OpenCL `2000` steps / `100000 mm`, WebGPU preview
+  clamped to `300`), which clipped deep and grazing rays. `maxRaySteps` now defaults to `4096`,
+  the separate `previewMaxRaySteps` to `800` (`0.35` of the high-quality budget when unset), and
+  both are clamped to `[MIN_RAY_STEPS, MAX_RAY_STEPS] = [64, 8192]`; `MAX_FRAME_RAY_STEPS` in
+  `WebGPUComputeBackend` follows the same ceiling. The budgets are exposed as viewport menu widgets,
+  persisted under `rendering/settings`, and accepted by MCP as `max_ray_steps`,
+  `preview_max_ray_steps` and `max_travel_distance_mm`. Measured timings below were taken with the
+  old budgets.
 - **Adaptive progressive HQ (`NeutralRenderScheduler`):** replaced the fixed 2048-pixel chunk
   cap with duration-driven chunk sizing (2K–256K pixels/chunk, 20 ms target), wired
   `recordStaticProgressiveSample` / `recordStaticFullFrameSample` / `recordInteractiveRealtimeSample`

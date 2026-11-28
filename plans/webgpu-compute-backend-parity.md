@@ -73,7 +73,8 @@ The repository contains useful neutral scaffolding, but it is not yet production
     production limit negotiation, error scopes, device-loss recovery, and a capability manifest are
     incomplete.
 - `WebGPUComputeBackend` has analytic frame and slice dispatch/readback paths. The previous silent
-    frame-size-based `maxRaySteps` clamp has been replaced by an explicit supported-limit failure,
+    frame-size-based `maxRaySteps` clamp has been replaced by an explicit supported-limit failure
+    (`compute::MAX_RAY_STEPS = 8192`, shared with the configurable ray-march budget setting),
     but production device-limit negotiation, tiling policy, and structured limit diagnostics are
     still incomplete. Cancellation currently marks state but cannot cancel already submitted GPU
     work.
