@@ -49,6 +49,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #if defined(GLADIUS_UI_BACKEND_WEBGPU)
@@ -135,6 +136,18 @@ namespace gladius::ui
             std::string previewKey;
         };
 
+        /**
+         * @brief One ready-to-call provider: the (profile, model) selection plus its resolved credential
+         * @details Built on the UI thread before a run starts, so the run thread and the browser
+         *          coroutine share one candidate list and never read settings for the secret.
+         */
+        struct RunCandidate
+        {
+            std::string label;
+            agent::ApiType apiType = agent::ApiType::OpenAiCompatible;
+            agent::ProviderConfig config;
+        };
+
         struct CachedTexture
         {
             unsigned int glTextureId = 0;
@@ -181,6 +194,39 @@ namespace gladius::ui
         void applyPendingGoalEdit();
         void loadSettings();
         void saveSettings();
+        /// @brief Credential currently held for a provider profile (empty when none is configured)
+        [[nodiscard]] std::string profileCredential(std::string const & profileId) const;
+        /// @brief True when a credential is available for the profile (no secret is read out)
+        [[nodiscard]] bool hasProfileCredential(std::string const & profileId) const;
+        /// @brief Stores or clears the credential of a provider profile
+        void setProfileCredential(std::string const & profileId, std::string const & apiKey);
+        /// @brief True when the profile/model pair can be called with the credentials on hand
+        [[nodiscard]] bool isModelUsable(agent::ProviderProfile const & profile,
+                                         std::string const & model) const;
+        /// @brief Provider configs (with credentials) for the current selection, in fallback order
+        [[nodiscard]] std::vector<RunCandidate> buildRunCandidates() const;
+        /// @brief Picks up the credential the browser form submitted (browser builds)
+        void pollCredentialDialog();
+        /// @brief Opens the credential dialog for one profile (browser builds)
+        void requestCredential(std::string const & profileId, std::string const & title);
+        /// @brief Opens the credential dialog for the image provider (browser builds)
+        void requestImageCredential();
+        /// @brief Drops the credential held for a profile
+        void forgetCredential(std::string const & profileId);
+        /// @brief Credential of the legacy single-provider config
+        [[nodiscard]] std::string legacyCredential() const;
+        /// @brief Adds an empty provider profile with a fresh id
+        void addProviderProfile();
+        /**
+         * @brief Credential row of the browser settings/wizard: state plus configure/forget buttons
+         * @details Browser builds never edit a key inside ImGui, so the browser's password manager
+         *          can own the credential through the DOM form.
+         */
+        void renderWebCredentialRow(std::string const & profileId,
+                                    std::string const & label,
+                                    bool keyOptional);
+        /// @brief Credential row of the desktop provider settings (password field + OS store)
+        void renderCredentialEditor(std::string const & profileId);
         void releaseTextures();
         std::uintptr_t getOrCreatePreviewTexture(std::string const & key,
                                                  std::vector<std::byte> const & pngBytes,
@@ -267,6 +313,9 @@ namespace gladius::ui
         void renderProviderSettingsPanel();
         void renderProviderSetupWizard();
         void openProviderSetupWizard();
+        /// @brief Clears wizard draft state (and a credential configured for a profile that was
+        ///        never created) once the wizard is closed
+        void discardWizardDraft();
         void applyModelContextLimit();
         void startModelFetch(std::string const & profileId,
                              bool freeOnly = false,
@@ -274,10 +323,12 @@ namespace gladius::ui
         void pollModelFetch();
 #ifdef __EMSCRIPTEN__
         coro::task<void> runModelFetchWeb(agent::ProviderProfile profileCopy,
+                                          std::string apiKey,
                                           bool freeOnly,
                                           bool autoAddToProfile);
         coro::task<void> runAgentWeb(std::vector<agent::ModelSelection> selections,
                                      std::vector<agent::ProviderProfile> profilesCopy,
+                                     std::vector<RunCandidate> candidates,
                                      agent::ProviderConfig legacyCfg,
                                      int legacyProviderIdx,
                                      std::string promptForKnowledge,
@@ -293,9 +344,16 @@ namespace gladius::ui
         int m_wizardStep = 0;
         int m_wizardPresetIndex = 0;
         std::string m_wizardProfileId;
+        /// @brief Id the wizard reserved for the profile it is creating
+        std::string m_wizardDraftProfileId;
         char m_wizardNameBuf[128] = "";
         char m_wizardEndpointBuf[512] = "";
+        /// @brief Key typed in the desktop wizard; browser builds use the DOM credential form
         char m_wizardApiKeyBuf[512] = "";
+        /// @brief Desktop edit of one profile's key, committed to the credential store on focus loss
+        char m_profileKeyBuf[512] = "";
+        std::string m_profileKeyBufProfileId;
+        bool m_profileKeyEditing = false;
         int m_wizardApiType = 0;
         bool m_showDeveloperTrace = false;
         Document * m_document = nullptr;
@@ -332,7 +390,10 @@ namespace gladius::ui
         agent::PermissionPolicy m_policy;
         agent::AgentEventQueue m_eventQueue;
         agent::AgentLimits m_limits;
-        agent::OsCredentialStore m_credentialStore;
+        std::unique_ptr<agent::ICredentialStore> m_credentialStore;
+        /// @brief Profiles that currently have a credential. A cache of availability only: it never
+        ///        holds the secret, and it keeps the model combos off the OS keychain every frame.
+        std::unordered_set<std::string> m_profilesWithCredential;
         agent::KnowledgeStore m_knowledge;
         agent::SkillLoader m_skills;
         io::CancellationToken m_cancellation;
@@ -366,7 +427,6 @@ namespace gladius::ui
         int m_providerIndex = 0; // legacy fallback
         char m_endpointBuf[512] = "";
         char m_modelBuf[256] = "";
-        char m_apiKeyBuf[512] = "";
 
         /// @brief Per-request provider knobs shared by every profile of a run
         /// @details `m_cacheBreakpointMode == "auto"` caches the tool block only on Anthropic's own
@@ -388,6 +448,8 @@ namespace gladius::ui
         std::vector<agent::ModelMetadata> m_queriedModels;
         char m_modelFilterBuf[128] = "";
         std::string m_credentialWarning;
+        /// @brief Profile id (or kImageCredentialRequest) the open browser credential form belongs to
+        std::string m_credentialRequestId;
         PromptInput m_prompt;
         std::size_t m_nextAttachmentId = 1;
 

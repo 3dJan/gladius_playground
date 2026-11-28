@@ -322,11 +322,11 @@ namespace gladius::agent::tests
           false};
 
         ProviderProfile prof{
-          "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}, ""};
+          "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}};
         io::CancellationToken cancel;
 
         // Act
-        auto const res = ModelDiscovery::fetchModels(prof, mock, cancel);
+        auto const res = ModelDiscovery::fetchModels(prof, {}, mock, cancel);
 
         // Assert
         EXPECT_TRUE(res.success);
@@ -353,17 +353,12 @@ namespace gladius::agent::tests
           false};
 
         ProviderProfile prof{
-          "or",
-          "OpenRouter",
-          ApiType::OpenAiCompatible,
-          "https://openrouter.ai/api/v1",
-          {},
-          "sk-or-test"};
+          "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}};
         io::CancellationToken cancel;
 
-        // Act
-        auto const freeRes = ModelDiscovery::fetchModels(prof, mock, cancel, true);
-        auto const allRes = ModelDiscovery::fetchModels(prof, mock, cancel, false);
+        // Act: the credential is an argument, not part of the settings object
+        auto const freeRes = ModelDiscovery::fetchModels(prof, "sk-or-test", mock, cancel, true);
+        auto const allRes = ModelDiscovery::fetchModels(prof, "sk-or-test", mock, cancel, false);
 
         // Assert
         ASSERT_TRUE(freeRes.success);
@@ -388,11 +383,11 @@ namespace gladius::agent::tests
           401, R"({"error":{"message":"No valid provider available for the requested model"}})", "", false};
 
         ProviderProfile prof{
-          "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}, ""};
+          "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}};
         io::CancellationToken cancel;
 
         // Act
-        auto const res = ModelDiscovery::fetchModels(prof, mock, cancel);
+        auto const res = ModelDiscovery::fetchModels(prof, {}, mock, cancel);
 
         // Assert: the raw body stays for diagnostics, the user gets an actionable line
         EXPECT_FALSE(res.success);
@@ -405,11 +400,11 @@ namespace gladius::agent::tests
     {
         // Arrange
         MockHttpTransport mock;
-        ProviderProfile prof{"p", "Local", ApiType::OpenAiCompatible, "", {}, ""};
+        ProviderProfile prof{"p", "Local", ApiType::OpenAiCompatible, "", {}};
         io::CancellationToken cancel;
 
         // Act
-        auto const res = ModelDiscovery::fetchModels(prof, mock, cancel);
+        auto const res = ModelDiscovery::fetchModels(prof, {}, mock, cancel);
 
         // Assert
         EXPECT_FALSE(res.success);
@@ -460,17 +455,18 @@ namespace gladius::agent::tests
     {
         // Arrange
         ProviderProfile local{
-          "loc", "Local", ApiType::OpenAiCompatible, "http://localhost:11434/v1", {"qwen2.5"}, ""};
+          "loc", "Local", ApiType::OpenAiCompatible, "http://localhost:11434/v1", {"qwen2.5"}};
         ProviderProfile remoteNoKey{
-          "rem", "Remote", ApiType::OpenAiCompatible, "https://api.openai.com/v1", {"gpt-4o"}, ""};
+          "rem", "Remote", ApiType::OpenAiCompatible, "https://api.openai.com/v1", {"gpt-4o"}};
         ProviderProfile orNoKey{
-          "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}, ""};
+          "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}};
 
         // Assert
-        EXPECT_TRUE(local.isModelAvailable("qwen2.5"));
-        EXPECT_FALSE(remoteNoKey.isModelAvailable("gpt-4o"));
-        EXPECT_TRUE(orNoKey.isModelAvailable("google/gemma-3-27b-it:free"));
-        EXPECT_FALSE(orNoKey.isModelAvailable("openai/gpt-4o"));
+        EXPECT_TRUE(local.isModelAvailable("qwen2.5", false));
+        EXPECT_FALSE(remoteNoKey.isModelAvailable("gpt-4o", false));
+        EXPECT_TRUE(remoteNoKey.isModelAvailable("gpt-4o", true));
+        EXPECT_TRUE(orNoKey.isModelAvailable("google/gemma-3-27b-it:free", false));
+        EXPECT_FALSE(orNoKey.isModelAvailable("openai/gpt-4o", false));
     }
 
     TEST(OsCredentialStore, StoreLoadDelete_RoundTripsSecret)

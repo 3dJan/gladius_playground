@@ -572,4 +572,15 @@ namespace gladius::agent
         return false;
 #endif
     }
+
+    std::unique_ptr<ICredentialStore> createCredentialStore()
+    {
+#if defined(__EMSCRIPTEN__)
+        // Browser builds keep credentials in WASM memory only. Persistence is delegated to
+        // the browser's password manager through the DOM credential form.
+        return std::make_unique<InMemoryCredentialStore>("Browser session (not saved)");
+#else
+        return std::make_unique<OsCredentialStore>();
+#endif
+    }
 } // namespace gladius::agent

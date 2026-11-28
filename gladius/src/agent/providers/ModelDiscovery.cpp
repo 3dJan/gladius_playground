@@ -113,6 +113,7 @@ namespace gladius::agent
     namespace
     {
         bool buildModelsRequest(ProviderProfile const & profile,
+                                std::string const & apiKey,
                                 HttpRequest & outReq,
                                 std::string & outBase,
                                 std::string & outError)
@@ -129,13 +130,13 @@ namespace gladius::agent
 
             if (profile.apiType == ApiType::Anthropic)
             {
-                if (profile.apiKey.empty())
+                if (apiKey.empty())
                 {
                     outError = "API key is required to query Anthropic models";
                     return false;
                 }
                 outReq.url = outBase + "/v1/models";
-                outReq.headers.emplace_back("x-api-key: " + profile.apiKey);
+                outReq.headers.emplace_back("x-api-key: " + apiKey);
                 outReq.headers.emplace_back("anthropic-version: 2023-06-01");
             }
             else
@@ -148,9 +149,9 @@ namespace gladius::agent
                 {
                     outReq.url = outBase + "/models";
                 }
-                if (!profile.apiKey.empty())
+                if (!apiKey.empty())
                 {
-                    outReq.headers.emplace_back("Authorization: Bearer " + profile.apiKey);
+                    outReq.headers.emplace_back("Authorization: Bearer " + apiKey);
                 }
                 if (isOpenRouterEndpoint(outBase))
                 {
@@ -163,6 +164,7 @@ namespace gladius::agent
 
         ModelDiscoveryResult parseModelsResponse(ProviderProfile const & profile,
                                                  std::string const & base,
+                                                 std::string const & apiKey,
                                                  HttpResponse const & httpRes,
                                                  bool freeOnly,
                                                  std::size_t maxFreeModels)
@@ -173,7 +175,7 @@ namespace gladius::agent
                 result.errorInfo = std::move(info);
                 return result;
             };
-            bool const keyMissing = profile.apiKey.empty();
+            bool const keyMissing = apiKey.empty();
             if (httpRes.cancelled)
             {
                 return fail("Cancelled",
@@ -212,7 +214,7 @@ namespace gladius::agent
 
             bool const localEndpoint = isLocalEndpoint(base);
             bool const filterFreeOnly =
-              freeOnly || (isOpenRouterEndpoint(base) && profile.apiKey.empty());
+              freeOnly || (isOpenRouterEndpoint(base) && apiKey.empty());
             for (auto const & entry : parsed["data"])
             {
                 if (!entry.is_object())
@@ -242,6 +244,7 @@ namespace gladius::agent
     } // namespace
 
     ModelDiscoveryResult ModelDiscovery::fetchModels(ProviderProfile const & profile,
+                                                     std::string const & apiKey,
                                                      IHttpTransport & transport,
                                                      io::CancellationToken const & cancellation,
                                                      bool freeOnly,
@@ -250,20 +253,21 @@ namespace gladius::agent
         HttpRequest req;
         std::string base;
         std::string err;
-        if (!buildModelsRequest(profile, req, base, err))
+        if (!buildModelsRequest(profile, apiKey, req, base, err))
         {
             ModelDiscoveryResult result;
             result.error = std::move(err);
             result.errorInfo
-              = classifyErrorText(result.error, profile.apiKey.empty(), false, profile.name);
+              = classifyErrorText(result.error, apiKey.empty(), false, profile.name);
             return result;
         }
         HttpResponse const httpRes = transport.getJson(req, cancellation);
-        return parseModelsResponse(profile, base, httpRes, freeOnly, maxFreeModels);
+        return parseModelsResponse(profile, base, apiKey, httpRes, freeOnly, maxFreeModels);
     }
 
     coro::task<ModelDiscoveryResult> ModelDiscovery::fetchModelsAsync(
       ProviderProfile const & profile,
+      std::string const & apiKey,
       IHttpTransport & transport,
       io::CancellationToken const & cancellation,
       bool freeOnly,
@@ -272,15 +276,15 @@ namespace gladius::agent
         HttpRequest req;
         std::string base;
         std::string err;
-        if (!buildModelsRequest(profile, req, base, err))
+        if (!buildModelsRequest(profile, apiKey, req, base, err))
         {
             ModelDiscoveryResult result;
             result.error = std::move(err);
             result.errorInfo
-              = classifyErrorText(result.error, profile.apiKey.empty(), false, profile.name);
+              = classifyErrorText(result.error, apiKey.empty(), false, profile.name);
             co_return result;
         }
         HttpResponse const httpRes = co_await transport.getJsonAsync(req, cancellation);
-        co_return parseModelsResponse(profile, base, httpRes, freeOnly, maxFreeModels);
+        co_return parseModelsResponse(profile, base, apiKey, httpRes, freeOnly, maxFreeModels);
     }
 } // namespace gladius::agent

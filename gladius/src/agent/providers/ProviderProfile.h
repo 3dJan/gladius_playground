@@ -52,6 +52,25 @@ namespace gladius::agent
         return endpoint.find("openrouter.ai") != std::string::npos;
     }
 
+    /**
+     * @brief Credential account name for a provider profile
+     *
+     * Derived only from the stable profile id, so it stays the same across sessions,
+     * renames and versions, and never contains anything secret. It is what the user
+     * sees in the browser password manager (e.g. "gladius-openai").
+     */
+    [[nodiscard]] inline std::string credentialUsername(std::string const & profileId)
+    {
+        std::string result = "gladius-";
+        for (char c : profileId)
+        {
+            bool const allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                                 || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            result += allowed ? c : '-';
+        }
+        return result;
+    }
+
     /// @brief Metadata for a discovered or configured LLM model
     struct ModelMetadata
     {
@@ -116,17 +135,21 @@ namespace gladius::agent
         ApiType apiType = ApiType::OpenAiCompatible;
         std::string endpoint;
         std::vector<std::string> models;
-        std::string apiKey;
         std::unordered_map<std::string, ModelMetadata> modelMetadata;
 
-        /// @brief True if this provider/model can be used right now (has API key, is local, or is OpenRouter free)
-        [[nodiscard]] bool isModelAvailable(std::string const & model) const
+        /**
+         * @brief True if this provider/model can be used right now (has a credential, is local, or is OpenRouter free)
+         * @param hasCredential Whether a credential is currently available for this profile
+         * @details The credential is passed in rather than stored here: ProviderProfile is a
+         *          persisted settings object and must never contain the API key.
+         */
+        [[nodiscard]] bool isModelAvailable(std::string const & model, bool hasCredential) const
         {
             if (model.empty())
             {
                 return false;
             }
-            if (!apiKey.empty() || isLocalEndpoint(endpoint))
+            if (hasCredential || isLocalEndpoint(endpoint))
             {
                 return true;
             }
