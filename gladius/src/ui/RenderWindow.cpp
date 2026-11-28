@@ -1673,6 +1673,49 @@ namespace gladius::ui
 
         if (ImGui::BeginMenuBar())
         {
+            if (ImGui::BeginMenu("Views"))
+            {
+                if (ImGui::MenuItem("Front"))
+                {
+                    setFrontView();
+                }
+                if (ImGui::MenuItem("Back"))
+                {
+                    setBackView();
+                }
+                if (ImGui::MenuItem("Left"))
+                {
+                    setLeftView();
+                }
+                if (ImGui::MenuItem("Right"))
+                {
+                    setRightView();
+                }
+                if (ImGui::MenuItem("Top"))
+                {
+                    setTopView();
+                }
+                if (ImGui::MenuItem("Bottom"))
+                {
+                    setBottomView();
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Isometric"))
+                {
+                    setIsometricView();
+                }
+                ImGui::EndMenu();
+            }
+
+            auto const projectionLabel =
+              m_camera.getProjectionMode() == compute::ProjectionMode::Perspective
+                ? "Projection: Perspective"
+                : "Projection: Orthographic";
+            if (ImGui::MenuItem(projectionLabel))
+            {
+                togglePerspective();
+            }
+
             OverflowMenuBar overflow;
             overflow.begin("RenderWindowBar");
 
@@ -2517,8 +2560,8 @@ namespace gladius::ui
 
     void RenderWindow::setIsometricView()
     {
-        // Isometric view: pitch = -35.26°, yaw = 45° (standard CAD isometric)
-        float const pitch = -std::atan(1.0f / std::sqrt(2.0f)); // ~-35.26 degrees
+        // Positive pitch places the camera above the model for the standard CAD isometric view.
+        float const pitch = std::atan(1.0f / std::sqrt(2.0f));
         float const yaw = CL_M_PI_F / 4.0f;                     // 45 degrees
         m_camera.setAngle(pitch, yaw);
         onCameraManuallyMoved();

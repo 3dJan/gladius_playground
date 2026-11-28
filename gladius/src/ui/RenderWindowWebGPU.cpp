@@ -1295,7 +1295,7 @@ namespace gladius::ui
 
     void RenderWindow::setIsometricView()
     {
-        float const pitch = -std::atan(1.0f / std::sqrt(2.0f));
+        float const pitch = std::atan(1.0f / std::sqrt(2.0f));
         float const yaw = std::numbers::pi_v<float> / 4.0f;
         m_camera.setAngle(pitch, yaw);
         onCameraManuallyMoved();
