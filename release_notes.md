@@ -42,6 +42,16 @@
   profile. The interactive defaults were raised to 8192 output tokens, a 1024 token thinking cap and a
   600 s request timeout — matching what the design-agent benchmark runs with — replacing the old
   4096 / uncapped reasoning / 120 s combination that produced truncated and empty answers on local models.
+- **API keys for the browser build via the password manager**: Gladius Web can now use an AI provider
+  without storing its API key anywhere. The key is entered into a real HTML username/password form
+  layered over the canvas, so browsers and password managers recognise it and can save and autofill
+  it, while Gladius keeps it in Wasm memory only and loses it on reload. Each provider profile has a
+  stable credential identity (`gladius-<profile>`), shown in the settings row, and an API key is now
+  structurally incapable of entering `settings.json`, the agent session, a 3MF sidecar or a log line:
+  the persistent provider profile no longer has a key field at all. Desktop credential handling is
+  unchanged (OS keychain, edited in the settings field). Setup is no longer a dead end with zero
+  providers configured - the setup wizard and "+ Profile" are always reachable. See
+  `docs/web-api-credentials.md`.
 
 ### Improvements
 
