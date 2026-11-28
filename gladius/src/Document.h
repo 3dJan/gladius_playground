@@ -163,6 +163,12 @@ namespace gladius
             return m_backendRuntime;
         }
 
+        /// @brief Stores serialized Design Agent session state to embed in saved .3mf archives.
+        void setAgentSessionJson(std::string json);
+
+        /// @brief Returns serialized Design Agent session state loaded from or staged for .3mf.
+        [[nodiscard]] std::string getAgentSessionJson() const;
+
         /// Blocks until any in-flight asynchronous file-load / model-refresh worker
         /// has finished before member teardown begins. Without this, the implicit
         /// std::future destructors join the workers only after members declared after
@@ -649,6 +655,8 @@ namespace gladius
 
         std::filesystem::path m_modelFileName;
         std::optional<std::filesystem::path> m_currentAssemblyFileName;
+        std::string m_agentSessionJson;
+        mutable std::mutex m_agentSessionMutex;
         std::shared_ptr<ComputeCore> m_core;
         compute::IBackendRuntime * m_backendRuntime{nullptr};
         std::atomic<std::uint64_t> m_webGpuExportSceneGeneration{std::uint64_t{1} << 63u};

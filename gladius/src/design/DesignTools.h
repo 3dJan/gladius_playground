@@ -112,6 +112,8 @@ namespace gladius::design
         std::size_t userQuestionsAsked = 0;
         /// @brief Component self-reports keyed by `nodeId` (missing report ⇒ work incomplete)
         std::unordered_map<std::string, ComponentReport> componentReports;
+        /// @brief Called immediately when a design tool mutates the graph, phase, or todo store
+        std::function<void()> onDesignStateChanged{};
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

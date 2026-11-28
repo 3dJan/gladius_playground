@@ -1,0 +1,250 @@
+#include "DesignToolsInternal.h"
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+namespace gladius::design::detail
+{
+    void registerDesignPlanningTools(tools::ToolRegistry & registry, DesignToolContext & ctx)
+    {
+        registry.registerSyncTool(
+          {"create_todo_list",
+           "Replace or initialize the planning todo list with structured items and optional checklists.",
+           {{"type", "object"},
+            {"required", {"items"}},
+            {"properties",
+             {{"items",
+               {{"type", "array"},
+                {"items",
+                 {{"type", "object"},
+                  {"required", {"title"}},
+                  {"properties",
+                   {{"title", {{"type", "string"}}},
+                    {"description", {{"type", "string"}}},
+                    {"checklist", TodoStore::checklistSchema()}}}}}}}}}},
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.todos)
+              {
+                  return {{"success", false}, {"error", "TodoStore unavailable"}};
+              }
+              ctx.todos->clear();
+              nlohmann::json created = nlohmann::json::array();
+              if (args.contains("items") && args["items"].is_array())
+              {
+                  for (auto const & item : args["items"])
+                  {
+                      std::vector<ChecklistEntry> checks;
+                      std::string error;
+                      if (!parseChecklistEntries(
+                            item.value("checklist", nlohmann::json{}), checks, error))
+                      {
+                          return {{"success", false}, {"error", error}};
+                      }
+                      std::string const id = ctx.todos->addItem(
+                        item.value("title", ""), item.value("description", ""), std::move(checks));
+                      created.push_back(id);
+                  }
+              }
+              notifyDesignStateChanged(ctx);
+              return {{"success", true}, {"todoIds", std::move(created)}};
+          });
+
+        registry.registerSyncTool(
+          {"add_todo_item",
+           "Add a single planning todo item with optional checklist steps.",
+           {{"type", "object"},
+            {"required", {"title"}},
+            {"properties",
+             {{"title", {{"type", "string"}}},
+              {"description", {{"type", "string"}}},
+              {"checklist", TodoStore::checklistSchema()}}}},
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.todos)
+              {
+                  return {{"success", false}, {"error", "TodoStore unavailable"}};
+              }
+              std::vector<ChecklistEntry> checks;
+              std::string error;
+              if (!parseChecklistEntries(args.value("checklist", nlohmann::json{}), checks, error))
+              {
+                  return {{"success", false}, {"error", error}};
+              }
+              std::string const id = ctx.todos->addItem(
+                args.value("title", ""), args.value("description", ""), std::move(checks));
+              notifyDesignStateChanged(ctx);
+              return {{"success", true}, {"todoId", id}};
+          });
+
+        registry.registerSyncTool(
+          {"update_todo_item",
+           "Update a planning todo item's status or checklist step completion.",
+           {{"type", "object"},
+            {"required", {"todoId", "status"}},
+            {"properties",
+             {{"todoId", {{"type", "string"}}},
+              {"status",
+               {{"type", "string"}, {"enum", {"pending", "in_progress", "done", "blocked"}}}},
+              {"description", {{"type", "string"}}},
+              {"checklist", TodoStore::checklistSchema()},
+              {"checkIndex", {{"type", "integer"}}},
+              {"checked", {{"type", "boolean"}}}}}},
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.todos)
+              {
+                  return {{"success", false}, {"error", "TodoStore unavailable"}};
+              }
+              std::string const id = args.value("todoId", "");
+              TodoStatus const st = todoStatusFromString(args.value("status", "pending"));
+              std::vector<ChecklistEntry> checks;
+              std::vector<ChecklistEntry> const * checklist = nullptr;
+              if (args.contains("checklist"))
+              {
+                  std::string error;
+                  if (!parseChecklistEntries(args["checklist"], checks, error))
+                  {
+                      return {{"success", false}, {"error", error}};
+                  }
+                  checklist = &checks;
+              }
+              bool ok = ctx.todos->updateItem(id, st, args.value("description", ""), checklist);
+              if (ok && args.contains("checkIndex"))
+              {
+                  ok = ctx.todos->toggleChecklistEntry(
+                    id, args.value("checkIndex", 0u), args.value("checked", true));
+                  if (!ok)
+                  {
+                      return {{"success", false},
+                              {"todoId", id},
+                              {"error",
+                               "deterministic checklist entries are checked only by gates, not by you"}};
+                  }
+              }
+              if (ok)
+              {
+                  notifyDesignStateChanged(ctx);
+              }
+              return {{"success", ok}, {"todoId", id}};
+          });
+
+        registry.registerSyncTool(
+          {"list_todos",
+           "List all planning todos and their checklist items.",
+           {{"type", "object"}, {"properties", nlohmann::json::object()}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const &) -> nlohmann::json
+          {
+              if (!ctx.todos)
+              {
+                  return {{"success", false}, {"error", "TodoStore unavailable"}};
+              }
+              nlohmann::json res = ctx.todos->toJson();
+              res["success"] = true;
+              return res;
+          });
+
+        registry.registerSyncTool(
+          {"store_knowledge",
+           "Store a concise, reusable engineering learning or pattern in persistent cross-platform knowledge storage.",
+           {{"type", "object"},
+            {"required", {"title", "summary"}},
+            {"properties",
+             {{"title", {{"type", "string"}}},
+              {"category", {{"type", "string"}}},
+              {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+              {"summary", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.knowledge)
+              {
+                  return {{"success", false}, {"error", "KnowledgeStore unavailable"}};
+              }
+              std::string const id = ctx.knowledge->store(args.value("title", ""),
+                                                          args.value("category", "general"),
+                                                          readStringArray(args, "tags"),
+                                                          args.value("summary", ""));
+              return {{"success", true}, {"knowledgeId", id}};
+          });
+
+        registry.registerSyncTool(
+          {"search_knowledge",
+           "Search persistent agent knowledge and past learnings by keyword or category.",
+           {{"type", "object"},
+            {"properties",
+             {{"query", {{"type", "string"}}},
+              {"category", {{"type", "string"}}},
+              {"limit", {{"type", "integer"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.knowledge)
+              {
+                  return {{"success", false}, {"error", "KnowledgeStore unavailable"}};
+              }
+              auto const hits = ctx.knowledge->search(
+                args.value("query", ""),
+                args.value("category", ""),
+                static_cast<std::size_t>(std::max(1, args.value("limit", 8))));
+              nlohmann::json arr = nlohmann::json::array();
+              for (auto const & e : hits)
+              {
+                  arr.push_back({{"id", e.id},
+                                 {"title", e.title},
+                                 {"category", e.category},
+                                 {"tags", e.tags},
+                                 {"summary", e.summary},
+                                 {"useCount", e.useCount}});
+              }
+              return {{"success", true}, {"count", arr.size()}, {"entries", std::move(arr)}};
+          });
+
+        registry.registerSyncTool(
+          {"update_knowledge",
+           "Update an existing persistent knowledge entry.",
+           {{"type", "object"},
+            {"required", {"id"}},
+            {"properties",
+             {{"id", {{"type", "string"}}},
+              {"title", {{"type", "string"}}},
+              {"category", {{"type", "string"}}},
+              {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+              {"summary", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.knowledge)
+              {
+                  return {{"success", false}, {"error", "KnowledgeStore unavailable"}};
+              }
+              bool const ok = ctx.knowledge->update(args.value("id", ""),
+                                                    args.value("title", ""),
+                                                    args.value("category", ""),
+                                                    readStringArray(args, "tags"),
+                                                    args.value("summary", ""));
+              return {{"success", ok}};
+          });
+
+        registry.registerSyncTool(
+          {"delete_knowledge",
+           "Delete an outdated or incorrect knowledge entry by ID.",
+           {{"type", "object"},
+            {"required", {"id"}},
+            {"properties", {{"id", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.knowledge)
+              {
+                  return {{"success", false}, {"error", "KnowledgeStore unavailable"}};
+              }
+              return {{"success", ctx.knowledge->remove(args.value("id", ""))}};
+          });
+    }
+} // namespace gladius::design::detail

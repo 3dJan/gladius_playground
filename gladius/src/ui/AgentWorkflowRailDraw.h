@@ -36,10 +36,14 @@ namespace gladius::ui
      * @brief Draws one phase node over the progress line.
      * @param pulse 0..1 completion pulse of the previous transition
      * @param breath 0..1 slow breathing cycle of the active node
+     * @param nowSeconds monotonic clock in seconds for continuous spinner/ripple motion
+     * @param running true while the agent is actively executing a turn or tool call
      */
     void drawRailCircle(ImDrawList & drawList,
                         RailCircle const & circle,
                         PhaseState state,
                         float pulse,
-                        float breath);
+                        float breath,
+                        float nowSeconds = 0.f,
+                        bool running = false);
 } // namespace gladius::ui

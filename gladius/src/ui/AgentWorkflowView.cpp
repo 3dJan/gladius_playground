@@ -107,7 +107,8 @@ namespace gladius::ui
       std::array<std::string, kWorkflowPhaseCount> const & summaries,
       std::array<bool, kWorkflowPhaseCount> & expanded,
       std::array<ArtifactRenderer, kWorkflowPhaseCount> const & renderers,
-      AgentWorkflowAnimationState & animation)
+      AgentWorkflowAnimationState & animation,
+      bool running)
     {
         using namespace agentMetrics;
         ImGuiStyle const & style = ImGui::GetStyle();
@@ -251,7 +252,9 @@ namespace gladius::ui
                            RailCircle{rows[i].center, rows[i].radius},
                            states[i],
                            animation.completionPulse(i, nowSeconds),
-                           states[i] == PhaseState::Active ? animation.activeBreath(nowSeconds) : 0.f);
+                           states[i] == PhaseState::Active ? animation.activeBreath(nowSeconds) : 0.f,
+                           nowSeconds,
+                           states[i] == PhaseState::Active && running);
         }
     }
 

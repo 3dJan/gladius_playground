@@ -129,6 +129,10 @@ namespace gladius::ui
         {
             renderProviderSettingsPanel();
         }
+        if (m_showSetupWizard)
+        {
+            renderProviderSetupWizard();
+        }
     }
 
     void AgentPanels::renderWorkflowPanel()
@@ -216,7 +220,7 @@ namespace gladius::ui
         float const footerHeight = measureFooter().totalHeight;
         ImGui::BeginChild("WorkflowScroll", ImVec2(0.f, -footerHeight), true);
         m_workflowView.render(states, activeIndex, summaries, m_phaseExpanded, renderers,
-                              m_workflowAnimation);
+                              m_workflowAnimation, running);
         ImGui::Spacing();
         ImGui::Separator();
         renderConversationSection();
@@ -255,8 +259,17 @@ namespace gladius::ui
 
     void AgentPanels::renderDiagnosticsSection()
     {
-        std::string const activityLabel = "Activity log (" + std::to_string(m_activityLog.size())
-                                        + " steps)";
+        std::size_t const failedSteps = static_cast<std::size_t>(std::count_if(
+          m_activityLog.begin(), m_activityLog.end(), [](ActivityEntry const & e) {
+              return !e.success;
+          }));
+        std::string activityLabel = "Activity log (" + std::to_string(m_activityLog.size())
+                                  + " steps";
+        if (failedSteps > 0)
+        {
+            activityLabel += ", " + std::to_string(failedSteps) + " failed";
+        }
+        activityLabel += ")";
         if (!m_activityLog.empty()
             && agentWidgets::toggleRow("##activityLogSection",
                                        ICON_FA_HISTORY,
@@ -276,7 +289,7 @@ namespace gladius::ui
                     std::string const text = entry.label + "\n" + entry.detail;
                     ImGui::SetClipboardText(text.c_str());
                 }
-                if (m_showDeveloperTrace && !entry.detail.empty())
+                if ((!entry.success || m_showDeveloperTrace) && !entry.detail.empty())
                 {
                     std::string detail = entry.detail;
                     ImGui::PushID("detail");

@@ -84,7 +84,9 @@ namespace gladius::ui
                         RailCircle const & circle,
                         PhaseState state,
                         float pulse,
-                        float breath)
+                        float breath,
+                        float nowSeconds,
+                        bool running)
     {
         using namespace agentMetrics;
         ImVec2 const c = circle.center;
@@ -125,22 +127,48 @@ namespace gladius::ui
             }
             break;
         case PhaseState::Attention:
+        {
+            float const warnPulse = 0.5f + 0.5f * std::sin(nowSeconds * 4.0f);
+            drawList.AddCircleFilled(c, r + (1.5f + 2.5f * warnPulse) * unit,
+                                     toU32(colorWarn(), 0.14f + 0.10f * warnPulse), 36);
+            drawList.AddCircleFilled(c, r, backdrop, 40);
             drawList.AddCircle(c, r, ImGui::GetColorU32(colorWarn()), 36, 2.0f * unit);
-            {
-                ImU32 const ink = ImGui::GetColorU32(colorWarn());
-                drawList.AddLine(ImVec2(c.x, c.y - r * 0.48f),
-                                 ImVec2(c.x, c.y + r * 0.14f), ink, 1.8f * unit);
-                drawList.AddCircleFilled(ImVec2(c.x, c.y + r * 0.46f), 1.5f * unit, ink);
-            }
+            ImU32 const ink = ImGui::GetColorU32(colorWarn());
+            drawList.AddLine(ImVec2(c.x, c.y - r * 0.48f),
+                             ImVec2(c.x, c.y + r * 0.14f), ink, 1.8f * unit);
+            drawList.AddCircleFilled(ImVec2(c.x, c.y + r * 0.46f), 1.5f * unit, ink);
             break;
+        }
         case PhaseState::Active:
-            // Soft outer glow, accent ring and a bright inner ring: the one live node.
-            float const glowRadius = r + glowRingRadius * fontSize;
-            drawList.AddCircleFilled(c, glowRadius, toU32(accent, 0.14f + 0.10f * breath), 48);
+        {
+            // Pulsating concentric aura + soft outer glow + optional rotating activity arc.
+            float const glowRadius = r + glowRingRadius * fontSize * (0.85f + 0.35f * breath);
+            drawList.AddCircleFilled(c, glowRadius, toU32(accent, 0.14f + 0.14f * breath), 48);
+
+            // Expanding ripple ring that fades out smoothly over the cycle.
+            float const ripplePhase = std::fmod(std::max(0.f, nowSeconds) * (running ? 0.85f : 0.45f), 1.0f);
+            float const rippleRadius = r + ripplePhase * glowRingRadius * fontSize * 1.45f;
+            float const rippleAlpha = (1.0f - ripplePhase) * (running ? 0.55f : 0.30f);
+            drawList.AddCircle(c, rippleRadius, toU32(accent, rippleAlpha), 40, 1.3f * unit);
+
             drawList.AddCircleFilled(c, r, backdrop, 40);
             drawList.AddCircle(c, r, toU32(accent, 0.95f), 40, 2.2f * unit);
-            drawList.AddCircle(c, r * 0.62f, ImGui::GetColorU32(ImGuiCol_Text), 32, 1.7f * unit);
+
+            if (running)
+            {
+                // Rotating orbital arc indicating active computation/tool execution.
+                float const startAngle = nowSeconds * 4.2f;
+                float const arcSpan = 1.65f;
+                drawList.PathClear();
+                drawList.PathArcTo(c, r + 2.2f * unit, startAngle, startAngle + arcSpan, 24);
+                drawList.PathStroke(toU32(ImVec4(1.f, 1.f, 1.f, 0.9f), 0.85f), 0, 1.8f * unit);
+            }
+
+            float const innerScale = 0.54f + 0.14f * breath;
+            drawList.AddCircleFilled(c, r * innerScale * 0.45f, toU32(accent, 0.75f + 0.25f * breath), 24);
+            drawList.AddCircle(c, r * innerScale, ImGui::GetColorU32(ImGuiCol_Text), 32, 1.6f * unit);
             break;
+        }
         }
     }
 } // namespace gladius::ui

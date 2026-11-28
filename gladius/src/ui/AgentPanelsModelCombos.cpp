@@ -37,10 +37,10 @@ namespace gladius::ui
                                 anyProfile ? "No model added to the configured providers"
                                            : "No provider configured yet");
             if (ImGui::Button(reinterpret_cast<char const *>(ICON_FA_EXCLAMATION_TRIANGLE
-                                                            " Configure providers"),
+                                                            " Setup Provider Wizard"),
                               ImVec2(layout.hostWidth, layout.rowHeight)))
             {
-                m_showSettings = true;
+                openProviderSetupWizard();
             }
             if (ImGui::IsItemHovered())
             {
@@ -134,19 +134,39 @@ namespace gladius::ui
         ImGui::SetNextItemWidth(layout.comboWidth);
         if (ImGui::BeginCombo("##PrimaryModel", primaryLabel.c_str()))
         {
-            for (std::size_t i = 0; i < allChoices.size(); ++i)
+            for (auto const & prof : m_providerProfiles)
             {
-                bool const selected = allChoices[i] == m_primarySelection;
-                if (ImGui::Selectable(allLabels[i].c_str(), selected))
+                std::vector<std::string> availModels;
+                for (auto const & mdl : prof.models)
                 {
-                    m_primarySelection = allChoices[i];
-                    saveSettings();
+                    if (prof.isModelAvailable(mdl))
+                    {
+                        availModels.push_back(mdl);
+                    }
                 }
-                showModelTooltip(allChoices[i]);
-                if (selected)
+                if (availModels.empty())
                 {
-                    ImGui::SetItemDefaultFocus();
+                    continue;
                 }
+                ImGui::PushID(prof.id.c_str());
+                ImGui::SeparatorText(prof.name.c_str());
+                for (auto const & mdl : availModels)
+                {
+                    agent::ModelSelection const sel{prof.id, mdl};
+                    bool const selected = sel == m_primarySelection;
+                    if (ImGui::Selectable(mdl.c_str(), selected))
+                    {
+                        m_primarySelection = sel;
+                        applyModelContextLimit();
+                        saveSettings();
+                    }
+                    showModelTooltip(sel);
+                    if (selected)
+                    {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                }
+                ImGui::PopID();
             }
             ImGui::EndCombo();
         }
@@ -160,24 +180,43 @@ namespace gladius::ui
         ImGui::SetNextItemWidth(layout.comboWidth);
         if (ImGui::BeginCombo("##FallbackModels", fbPreview.c_str()))
         {
-            for (std::size_t i = 0; i < allChoices.size(); ++i)
+            for (auto const & prof : m_providerProfiles)
             {
-                auto it = std::find(
-                  m_fallbackSelections.begin(), m_fallbackSelections.end(), allChoices[i]);
-                bool checked = it != m_fallbackSelections.end();
-                if (ImGui::Checkbox(allLabels[i].c_str(), &checked))
+                std::vector<std::string> availModels;
+                for (auto const & mdl : prof.models)
                 {
-                    if (checked && it == m_fallbackSelections.end())
+                    if (prof.isModelAvailable(mdl))
                     {
-                        m_fallbackSelections.push_back(allChoices[i]);
+                        availModels.push_back(mdl);
                     }
-                    else if (!checked && it != m_fallbackSelections.end())
-                    {
-                        m_fallbackSelections.erase(it);
-                    }
-                    saveSettings();
                 }
-                showModelTooltip(allChoices[i]);
+                if (availModels.empty())
+                {
+                    continue;
+                }
+                ImGui::PushID(prof.id.c_str());
+                ImGui::SeparatorText(prof.name.c_str());
+                for (auto const & mdl : availModels)
+                {
+                    agent::ModelSelection const sel{prof.id, mdl};
+                    auto it = std::find(
+                      m_fallbackSelections.begin(), m_fallbackSelections.end(), sel);
+                    bool checked = it != m_fallbackSelections.end();
+                    if (ImGui::Checkbox(mdl.c_str(), &checked))
+                    {
+                        if (checked && it == m_fallbackSelections.end())
+                        {
+                            m_fallbackSelections.push_back(sel);
+                        }
+                        else if (!checked && it != m_fallbackSelections.end())
+                        {
+                            m_fallbackSelections.erase(it);
+                        }
+                        saveSettings();
+                    }
+                    showModelTooltip(sel);
+                }
+                ImGui::PopID();
             }
             ImGui::EndCombo();
         }

@@ -74,12 +74,17 @@ namespace gladius::agent
             if (!geometryToolSurface)
             {
                 prompt +=
-                  "7. For non-trivial tasks, plan with create_todo_list / add_todo_item and track progress with update_todo_item.\n"
-                  "8. Inventory required parts with add_function, explore solution principles (create_variant) and\n"
+                  "7. Capture quantified requirements with add_requirement: extract numerical values, units, and\n"
+                  "   tolerances from natural language (e.g. capacity -> required surface area, flow rate, wall\n"
+                  "   thickness, envelope) with explicit engineering assumptions.\n"
+                  "8. For non-trivial tasks, plan with create_todo_list / add_todo_item and track progress with update_todo_item.\n"
+                  "9. Inventory required parts with add_function (only use parentNodeId for true containment under a\n"
+                  "   system/function_group; siblings in an assembly share the same parentNodeId — never chain\n"
+                  "   each component as a child of the previous one). Explore solution principles (create_variant) and\n"
                   "   form configurations (create_configuration, activate_configuration, hybridize_configurations).\n"
-                  "9. When a reusable component is finished, score it (score_component_reusability); at >= 0.75 export\n"
-                  "   it with export_library_item (non-destructive to the main document).\n"
-                  "10. Store concise reusable learnings with store_knowledge (search_knowledge when needed).\n";
+                  "10. When a reusable component is finished, score it (score_component_reusability); at >= 0.75 export\n"
+                  "    it with export_library_item (non-destructive to the main document).\n"
+                  "11. Store concise reusable learnings with store_knowledge (search_knowledge when needed).\n";
             }
             return prompt;
         }
@@ -126,25 +131,31 @@ namespace gladius::agent
         case AgentRole::Requirements:
             out +=
               "ROLE - REQUIREMENT ENGINEER:\n"
-              "Turn the user's wish into an explicit, verifiable requirement set and one acceptance checklist.\n"
+              "Turn the user's wish into an explicit, quantified, verifiable requirement set and one acceptance checklist.\n"
               "- add_requirement per atomic requirement (functional / aesthetic / manufacturing), mandatory only where the\n"
               "  user actually insisted; it is the only write you need besides create_todo_list.\n"
+              "- Extract every numerical value, unit, and tolerance from natural language (e.g. capacity in kW/W, flow\n"
+              "  rate in L/min, pressure in bar/kPa, load in N/kN, span in mm) and derive the implied geometric and\n"
+              "  physical requirements (required heat-transfer surface area in mm^2, hydraulic channel cross-section,\n"
+              "  minimum wall thickness, envelope bounds, port diameters) with explicit engineering assumptions.\n"
               "- Every requirement must be checkable on an implicit field: a dimension, a tolerance, a topology property,\n"
-              "  or a look. Vague wishes become assumptions you state explicitly.\n"
+              "  or a look. Vague wishes become quantified assumptions you state explicitly.\n"
               "- Then create_todo_list with one checklist item per acceptance criterion, naming the concrete measurement\n"
-              "  (span in mm, wall thickness, void volume, surface pattern) instead of \"looks right\".\n"
+              "  (span in mm, surface area in mm^2, wall thickness, void volume, surface pattern) instead of \"looks right\".\n"
               "- Do not design geometry, do not write snippets, do not decompose. Report and stop.\n";
             break;
         case AgentRole::Decomposition:
             out +=
               "ROLE - DECOMPOSITION AGENT:\n"
-              "Split the requirement set into a recursion tree of components small enough to model in one step.\n"
-              "- add_function creates one design node per component (type System / Assembly / Component / Function);\n"
-              "  pass parentNodeId so nesting matches reality, and addressedRequirements to record coverage.\n"
-              "- Split deeper while a child would still need more than one independent shape; stop at leaves a single\n"
+              "Split the requirement set into a true topological/containment tree of components small enough to model in one step.\n"
+              "- add_function creates one design node per component (type system / function_group / function / component / feature).\n"
+              "- CRITICAL: Only use parentNodeId for true containment under a system or function_group! Sibling components\n"
+              "  in the same assembly MUST share the same parentNodeId — NEVER pass the previously created component as parentNodeId.\n"
+              "  Pass addressedRequirements to record requirement coverage.\n"
+              "- Split deeper only when a sub-assembly truly contains multiple independent parts; stop at leaves a single\n"
               "  signed-distance function can express. Implicit-CAD limits decide the leaf: repetition has no loops, so\n"
               "  a periodic or lattice pattern is ONE leaf, never N copies.\n"
-              "- define_interface on every variant that touches another component: state the mating specification as\n"
+              "- define_interface on every variant that touches another component: state the mating/topological specification as\n"
               "  numbers (axis/frame, envelope box in mm, bore or stud dimensions, sign discipline), because the\n"
               "  orchestrator checks compatibility against exactly those values.\n"
               "- Where several solution principles are legitimately possible (combustion vs electric engine, spokes vs\n"
@@ -414,6 +425,56 @@ namespace gladius::agent
             // The opening message is the design request itself: it is cheap, and losing it makes the
             // model forget the task, so it survives every prune.
             firstSent = alignToPruneBoundary(messages, requested);
+        }
+
+        if (m_policy.maxContextTokens > 0 && messages.size() > 1)
+        {
+            auto estimateMessageTokens = [](Message const & msg) -> std::size_t {
+                std::size_t chars = 16;
+                std::size_t imageTokens = 0;
+                for (auto const & part : msg.parts)
+                {
+                    if (auto const * t = std::get_if<TextContent>(&part))
+                    {
+                        chars += t->text.size();
+                    }
+                    else if (auto const * tc = std::get_if<ToolCall>(&part))
+                    {
+                        chars += tc->name.size() + tc->arguments.dump().size();
+                    }
+                    else if (auto const * tr = std::get_if<ToolResult>(&part))
+                    {
+                        chars += tr->value.dump().size();
+                    }
+                    else if (std::holds_alternative<ImageContent>(part))
+                    {
+                        imageTokens += 1024;
+                    }
+                }
+                return (chars + 3) / 4 + imageTokens;
+            };
+
+            std::size_t totalTokens = 0;
+            for (std::size_t i = firstSent; i < messages.size(); ++i)
+            {
+                totalTokens += estimateMessageTokens(messages[i]);
+            }
+            while (totalTokens > m_policy.maxContextTokens && firstSent + 1 < messages.size())
+            {
+                std::size_t const step = std::max<std::size_t>(1, m_policy.pruneChunkMessages / 2);
+                std::size_t nextFirst =
+                  alignToPruneBoundary(messages, std::min(messages.size() - 1, firstSent + step));
+                if (nextFirst <= firstSent)
+                {
+                    break;
+                }
+                for (std::size_t i = firstSent; i < nextFirst; ++i)
+                {
+                    std::size_t const t = estimateMessageTokens(messages[i]);
+                    totalTokens = (totalTokens > t) ? (totalTokens - t) : 0;
+                }
+                firstSent = nextFirst;
+            }
         }
 
         std::vector<Message> filtered;

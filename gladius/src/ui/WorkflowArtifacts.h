@@ -34,10 +34,10 @@ namespace gladius::ui
       public:
         /// @brief Textures are owned by the host; this resolves a cache key to a GPU texture id
         using PreviewTextureResolver =
-          std::function<unsigned int(std::string const & key,
-                                     std::vector<std::byte> const & pngBytes,
-                                     int & outWidth,
-                                     int & outHeight)>;
+          std::function<std::uintptr_t(std::string const & key,
+                                       std::vector<std::byte> const & pngBytes,
+                                       int & outWidth,
+                                       int & outHeight)>;
 
         void bind(design::DesignGraph & graph,
                   design::TodoStore & todos,

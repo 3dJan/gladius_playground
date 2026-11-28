@@ -83,6 +83,8 @@ namespace gladius::agent
         std::size_t maxHistoryMessages = 96;
         /// @brief Messages dropped at once once the budget is exceeded
         std::size_t pruneChunkMessages = 32;
+        /// @brief Estimated history token cap derived from the active model's contextLength; 0 is unlimited
+        std::size_t maxContextTokens = 0;
     };
 
     /// @brief What a build() kept or dropped, so the caller can put it in the trace

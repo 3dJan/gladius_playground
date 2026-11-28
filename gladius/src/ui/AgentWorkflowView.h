@@ -41,7 +41,8 @@ namespace gladius::ui
                     std::array<std::string, kWorkflowPhaseCount> const & summaries,
                     std::array<bool, kWorkflowPhaseCount> & expanded,
                     std::array<ArtifactRenderer, kWorkflowPhaseCount> const & renderers,
-                    AgentWorkflowAnimationState & animation);
+                    AgentWorkflowAnimationState & animation,
+                    bool running = false);
 
         /// @brief Horizontal space the rail occupies before artifact content starts
         [[nodiscard]] static float contentIndent() noexcept;

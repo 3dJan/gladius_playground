@@ -1,0 +1,174 @@
+#pragma once
+
+#include "CadGates.h"
+#include "DesignTools.h"
+#include "TodoStore.h"
+
+#include <lib3mf_implicit.hpp>
+#include <nlohmann/json.hpp>
+
+#include <array>
+#include <cstddef>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace gladius::nodes
+{
+    class Assembly;
+}
+
+namespace gladius::design::detail
+{
+    /// @brief Bytes a program listing may occupy; a tool result is re-prefilled every later turn
+    inline constexpr std::size_t kMaxSnippetChars = 12000;
+
+    /// @brief Half edge length of the default evaluation domain, in mm
+    inline constexpr float kDefaultDomainHalfExtent = static_cast<float>(kDomainHalfExtentMm);
+
+    /**
+     * @brief Error text for an unresolvable graph id, listing the ids that do exist.
+     * @details A bare "Unknown configurationId" costs a whole extra model turn: the model has to
+     *          re-read the design summary before it can retry. The ids are a handful of short
+     *          strings, so returning them makes the retry land on the first try.
+     */
+    template <typename Entry>
+    [[nodiscard]] std::string unknownIdError(char const * field,
+                                             std::string const & given,
+                                             std::map<std::string, Entry> const & entries,
+                                             auto const & nameOf)
+    {
+        std::vector<std::string> options;
+        for (auto const & [id, entry] : entries)
+        {
+            options.push_back(nameOf(entry) + " (" + id + ")");
+        }
+
+        std::ostringstream out;
+        out << "Unknown " << field << ": " << given << ". Existing " << field << "s (pass the id "
+            << "in parentheses, not the name): "
+            << (options.empty() ? std::string("none - create one first")
+                                : [&]
+                                {
+                                    std::string joined;
+                                    for (auto const & option : options)
+                                    {
+                                        if (!joined.empty())
+                                        {
+                                            joined += ", ";
+                                        }
+                                        joined += option;
+                                    }
+                                    return joined;
+                                }())
+            << '.';
+        return out.str();
+    }
+
+    /**
+     * @brief Reads a string array argument, tolerating a single string.
+     * @details Models frequently emit "tags": "gyroid" where an array is declared, which makes
+     *          nlohmann throw a type error and the tool call fail. A lone string is a valid
+     *          one-element list, so accept it instead.
+     */
+    [[nodiscard]] std::vector<std::string> readStringArray(nlohmann::json const & value);
+
+    /// @brief Overload that reads the array stored under `key`
+    [[nodiscard]] std::vector<std::string> readStringArray(nlohmann::json const & args,
+                                                           char const * key);
+
+    /**
+     * @brief Validates a checklist argument before it reaches the TodoStore.
+     * @details The model may write entries as plain labels or as objects with a gate `kind`.
+     *          An unknown kind would silently degrade to a self-certifiable entry, so reject it.
+     * @return Empty string when valid, otherwise a message naming the offending entry
+     */
+    [[nodiscard]] std::string validateChecklist(nlohmann::json const & checklist);
+
+    /// @brief Validates and converts a checklist JSON value into ChecklistEntry items
+    [[nodiscard]] bool parseChecklistEntries(nlohmann::json const & checklist,
+                                             std::vector<ChecklistEntry> & out,
+                                             std::string & errorOut);
+
+    /**
+     * @brief Reads a numeric argument, tolerating a numeric string.
+     * @details A model that writes "qualityScore": "0.8" instead of 0.8 makes nlohmann throw a
+     *          type error, so the whole tool call fails. The value is unambiguous either way.
+     */
+    [[nodiscard]] double readNumber(nlohmann::json const & args, char const * key, double fallback);
+
+    /// @brief Default deterministic evaluation of a configuration against graph and catalogue rules
+    [[nodiscard]] Evaluation defaultEvaluateConfiguration(DesignGraph const & graph,
+                                                        DesignCatalogue const & catalogue,
+                                                        Configuration const & cfg);
+
+    /**
+     * @brief True when any word of the query occurs in the haystack.
+     * @details A multi word query such as "lego brick" is how a caller naturally searches; the
+     *          items are named "brick_stud" or "building_brick_nm", so requiring the whole
+     *          phrase to occur returns nothing and the caller falls back to hand written math.
+     */
+    [[nodiscard]] bool anyTokenMatches(std::string const & haystack, std::string const & query);
+
+    /// @brief Unproved checklist gaps as one line per entry, for the finish_design error
+    [[nodiscard]] std::string gapsAsText(std::vector<ChecklistGap> const & gaps);
+
+    /// @brief True when finish_design can validate without inventing graph structure
+    [[nodiscard]] bool isGraphFinishReady(DesignGraph const & graph);
+
+    /**
+     * @brief Fills in the design-graph bookkeeping finish_design validates against.
+     * @details finish_design needs an active configuration whose selectedVariants cover every
+     *          design node. Getting there by hand is four tool calls spread over two to four
+     *          model turns, each of which re-prefills the whole conversation. When the host
+     *          asked for it, derive the missing node/variant/configuration from the document so
+     *          the same validated end state costs no turns at all.
+     */
+    void autoCompleteDesignGraph(DesignToolContext & ctx);
+
+    /**
+     * @brief True when the Gladius function exposes a scalar shape output.
+     * @details The builder fails with an opaque message when the sampled function returns only a
+     *          colour, and it fails after the output chain resources have already been written,
+     *          leaving a level set that points at unusable geometry.
+     */
+    [[nodiscard]] bool functionReturnsShape(nodes::Assembly & assembly, int functionId);
+
+    /**
+     * @brief Picks the function an output chain should evaluate when the caller names none.
+     * @details A function is invisible until a level set samples it, which is exactly the state an
+     *          agent-produced document ends up in. Only named functions count: the flattened
+     *          assembly itself is serialized as an unnamed implicit function, and wiring a level
+     *          set to it would sample the sink instead of the geometry.
+     */
+    [[nodiscard]] int pickOutputChainFunction(Lib3MF::PModel const & model);
+
+    /**
+     * @brief Reads an optional [x,y,z] corner of the evaluation domain.
+     * @return False when the field is present but not an array of three numbers.
+     */
+    [[nodiscard]] bool readDomainPoint(nlohmann::json const & args,
+                                       char const * field,
+                                       std::array<float, 3> & out);
+
+    /// @brief Advances DesignGraph::phase() if appropriate and notifies the UI immediately.
+    void notifyDesignStateChanged(DesignToolContext & ctx,
+                                                std::optional<DesignPhase> targetPhase = std::nullopt);
+
+    /// @brief Register design graph and component structure tools
+    void registerDesignGraphTools(tools::ToolRegistry & registry, DesignToolContext & ctx);
+
+    /// @brief Register document, transaction, checkpoint, and program snippet tools
+    void registerDesignModelTools(tools::ToolRegistry & registry, DesignToolContext & ctx);
+
+    /// @brief Register skill, library, and engineering catalogue tools
+    void registerDesignLibraryTools(tools::ToolRegistry & registry, DesignToolContext & ctx);
+
+    /// @brief Register todo planning and persistent knowledge tools
+    void registerDesignPlanningTools(tools::ToolRegistry & registry, DesignToolContext & ctx);
+
+    /// @brief Register viewport, printability, validation, comparison, and decision tools
+    void registerDesignValidationTools(tools::ToolRegistry & registry, DesignToolContext & ctx);
+} // namespace gladius::design::detail

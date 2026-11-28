@@ -102,12 +102,12 @@ namespace gladius::ui
             }
             int w = 0;
             int h = 0;
-            unsigned int const texId = getOrCreatePreviewTexture(att.previewKey, att.bytes, w, h);
+            std::uintptr_t const texId = getOrCreatePreviewTexture(att.previewKey, att.bytes, w, h);
             float const thumb = m_prompt.config().attachmentThumbSize;
             if (texId != 0u)
             {
                 if (ImGui::ImageButton("##thumb",
-                                       static_cast<ImTextureID>(static_cast<std::uintptr_t>(texId)),
+                                       static_cast<ImTextureID>(texId),
                                        ImVec2(thumb, thumb)))
                 {
                     m_inspectedImageIndex = static_cast<int>(i);
@@ -153,13 +153,13 @@ namespace gladius::ui
                             att.mimeType.c_str());
                 int w = 0;
                 int h = 0;
-                unsigned int const texId = getOrCreatePreviewTexture(att.previewKey, att.bytes, w, h);
+                std::uintptr_t const texId = getOrCreatePreviewTexture(att.previewKey, att.bytes, w, h);
                 if (texId != 0u && w > 0 && h > 0)
                 {
                     float const maxDim = 280.f;
                     float const scale = std::min(maxDim / static_cast<float>(w),
                                                  maxDim / static_cast<float>(h));
-                    ImGui::Image(static_cast<ImTextureID>(static_cast<std::uintptr_t>(texId)),
+                    ImGui::Image(static_cast<ImTextureID>(texId),
                                  ImVec2(static_cast<float>(w) * scale,
                                         static_cast<float>(h) * scale));
                 }

@@ -2661,6 +2661,32 @@ namespace gladius::io
 
         logWarnings(filename, reader);
 
+        try
+        {
+            auto metaGroup = model->GetMetaDataGroup();
+            if (metaGroup)
+            {
+                auto const metaCount = metaGroup->GetMetaDataCount();
+                for (Lib3MF_uint32 i = 0; i < metaCount; ++i)
+                {
+                    auto meta = metaGroup->GetMetaData(i);
+                    if (meta && meta->GetNameSpace() == "gladius"
+                        && meta->GetName() == "agent-session")
+                    {
+                        std::string val = meta->GetValue();
+                        if (!val.empty())
+                        {
+                            doc.setAgentSessionJson(std::move(val));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        catch (...)
+        {
+        }
+
         // The loaded resources become graph nodes, so the import must be serialised
         // against concurrent traversal or mutation of the assembly.
         {

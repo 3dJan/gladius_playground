@@ -1,0 +1,763 @@
+#include "DesignToolsInternal.h"
+
+#include "CadGates.h"
+#include "ManufacturingValidator.h"
+#include "Renderability.h"
+#include "../Document.h"
+#include "../agent/Conversation.h"
+#include "../agent/UserDecision.h"
+#include "../nodes/Assembly.h"
+
+#include <algorithm>
+#include <cctype>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace gladius::design::detail
+{
+    namespace
+    {
+        class GenerateReferenceImageTool final : public tools::ITool
+        {
+          public:
+            explicit GenerateReferenceImageTool(DesignToolContext & context)
+                : m_ctx(context)
+            {
+            }
+
+            [[nodiscard]] tools::ToolDefinition definition() const override
+            {
+                return {"generate_reference_image",
+                        "Generate a visual concept reference image using the configured image generator and store it in the design graph.",
+                        {{"type", "object"},
+                         {"required", {"prompt"}},
+                         {"properties",
+                          {{"prompt", {{"type", "string"}}},
+                           {"size", {{"type", "string"}}},
+                           {"caption", {{"type", "string"}}},
+                           {"nodeId", {{"type", "string"}}},
+                           {"variantId", {{"type", "string"}}}}}},
+                        tools::ToolPolicy::DesignGraphModification};
+            }
+
+            [[nodiscard]] coro::task<nlohmann::json>
+            execute(nlohmann::json const & args, io::CancellationToken const & cancellation) override
+            {
+                if (!m_ctx.generateImage)
+                {
+                    co_return nlohmann::json{{"success", false},
+                                             {"error", "No image generator is configured"}};
+                }
+                std::string const prompt = args.value("prompt", "");
+                if (prompt.empty())
+                {
+                    co_return nlohmann::json{{"success", false}, {"error", "prompt is required"}};
+                }
+                agent::ImageGenerationRequest req;
+                req.prompt = prompt;
+                req.size = args.value("size", "1024x1024");
+                auto const resp = co_await m_ctx.generateImage(req, cancellation);
+                if (!resp.success || resp.image.data.empty())
+                {
+                    co_return nlohmann::json{
+                      {"success", false},
+                      {"error", resp.error.empty() ? "Image generation failed" : resp.error}};
+                }
+                std::string const caption = args.value("caption", prompt);
+                std::string const nodeId = args.value("nodeId", "");
+                std::string const variantId = args.value("variantId", "");
+                std::string const refId = m_ctx.graph.addReferenceImage(
+                  prompt, caption, resp.image.data, resp.image.mimeType, nodeId, variantId);
+                co_return nlohmann::json{{"success", true},
+                                         {"referenceId", refId},
+                                         {"mimeType", resp.image.mimeType},
+                                         {"base64", agent::encodeBase64(resp.image.data)},
+                                         {"linkedNodeId", nodeId},
+                                         {"linkedVariantId", variantId}};
+            }
+
+          private:
+            DesignToolContext & m_ctx;
+        };
+
+        class AskUserTool final : public tools::ITool
+        {
+          public:
+            explicit AskUserTool(DesignToolContext & context)
+                : m_ctx(context)
+            {
+            }
+
+            [[nodiscard]] tools::ToolDefinition definition() const override
+            {
+                return {"ask_user",
+                        "Ask the user to choose between alternatives and apply the answer to the design graph. "
+                        "Use it where several designs are legitimately different, for example a combustion or an "
+                        "electric engine: list the options, mark the one you recommend, name the node and, when "
+                        "the options are existing variants, their variantIds so the choice is applied.",
+                        {{"type", "object"},
+                         {"required", {"question"}},
+                         {"properties",
+                          {{"question", {{"type", "string"}}},
+                           {"options", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                           {"optionVariantIds", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                           {"recommended", {{"type", "integer"}}},
+                           {"reason", {{"type", "string"}}},
+                           {"nodeId", {{"type", "string"}}},
+                           {"todoId", {{"type", "string"}}},
+                           {"checkIndex", {{"type", "integer"}}}}}},
+                        tools::ToolPolicy::ReadOnly};
+            }
+
+            [[nodiscard]] coro::task<nlohmann::json>
+            execute(nlohmann::json const & args, io::CancellationToken const & cancellation) override
+            {
+                if (!m_ctx.askUser)
+                {
+                    co_return nlohmann::json{{"success", false},
+                                             {"error", "This host cannot ask the user; decide yourself"}};
+                }
+                std::string const questionText = args.value("question", "");
+                if (questionText.empty())
+                {
+                    co_return nlohmann::json{{"success", false}, {"error", "question is required"}};
+                }
+                if (m_ctx.userQuestionsAsked >= agent::kMaxUserQuestions)
+                {
+                    co_return nlohmann::json{{"success", false},
+                                             {"error", "Question budget reached; decide yourself"}};
+                }
+
+                agent::UserQuestion question;
+                question.id = "q_" + std::to_string(m_ctx.userQuestionsAsked + 1);
+                question.question = questionText;
+                question.reason = args.value("reason", "");
+                question.nodeId = args.value("nodeId", "");
+                if (args.contains("options") && args["options"].is_array())
+                {
+                    for (auto const & option : args["options"])
+                    {
+                        if (option.is_string())
+                        {
+                            question.options.push_back(option.get<std::string>());
+                        }
+                    }
+                }
+                std::vector<std::string> variantIds;
+                if (args.contains("optionVariantIds") && args["optionVariantIds"].is_array())
+                {
+                    for (auto const & id : args["optionVariantIds"])
+                    {
+                        variantIds.push_back(id.is_string() ? id.get<std::string>() : "");
+                    }
+                }
+                int recommended = args.value("recommended", -1);
+                if (recommended < 0 || static_cast<std::size_t>(recommended) >= question.options.size())
+                {
+                    recommended = -1;
+                }
+                question.recommended = recommended;
+
+                ++m_ctx.userQuestionsAsked;
+                agent::UserDecisionResult const result =
+                  co_await m_ctx.askUser(question, cancellation);
+                if (result.cancelled)
+                {
+                    co_return nlohmann::json{
+                      {"success", false},
+                      {"error", result.error.empty() ? "The user did not answer" : result.error}};
+                }
+                if (!result.answered && !result.answer.assumed)
+                {
+                    co_return nlohmann::json{
+                      {"success", false},
+                      {"error", result.error.empty() ? "No answer received" : result.error}};
+                }
+
+                std::string choice = result.answer.choice;
+                bool freeText = false;
+                if (choice.empty() && !result.answer.customText.empty())
+                {
+                    auto const match =
+                      std::find_if(question.options.begin(),
+                                   question.options.end(),
+                                   [&](std::string const & option)
+                                   {
+                                       return option.size() == result.answer.customText.size()
+                                              && std::equal(option.begin(),
+                                                            option.end(),
+                                                            result.answer.customText.begin(),
+                                                            [](char a, char b)
+                                                            { return std::tolower(a) == std::tolower(b); });
+                                   });
+                    if (match != question.options.end())
+                    {
+                        choice = *match;
+                    }
+                    else
+                    {
+                        choice = result.answer.customText;
+                        freeText = true;
+                    }
+                }
+                std::size_t const choiceIndex = static_cast<std::size_t>(
+                  std::distance(question.options.begin(),
+                                std::find(question.options.begin(), question.options.end(), choice)));
+
+                nlohmann::json response{{"success", true},
+                                        {"questionId", question.id},
+                                        {"choice", choice},
+                                        {"freeText", freeText},
+                                        {"assumed", result.answer.assumed}};
+
+                std::string const variantId =
+                  !freeText && choiceIndex < variantIds.size() ? variantIds[choiceIndex] : "";
+                if (!variantId.empty())
+                {
+                    std::string error;
+                    if (applyDecisionVariant(m_ctx, question.nodeId, variantId, error))
+                    {
+                        response["appliedVariantId"] = variantId;
+                        if (m_ctx.onDocumentModified)
+                        {
+                            m_ctx.onDocumentModified();
+                        }
+                    }
+                    else
+                    {
+                        response["success"] = false;
+                        response["error"] = "Answer cannot be applied: " + error;
+                    }
+                }
+
+                if (args.contains("todoId"))
+                {
+                    std::string const todoId = args.value("todoId", "");
+                    auto const checkIndex = args.value("checkIndex", -1);
+                    std::string reason;
+                    bool recorded = false;
+                    if (m_ctx.todos != nullptr && checkIndex >= 0)
+                    {
+                        nlohmann::json evidence{{"question", question.question},
+                                                {"choice", choice},
+                                                {"questionId", question.id}};
+                        if (result.answer.assumed)
+                        {
+                            evidence["assumed"] = true;
+                        }
+                        recorded = m_ctx.todos->checkByUser(todoId,
+                                                            static_cast<std::size_t>(checkIndex),
+                                                            std::move(evidence),
+                                                            result.answer.assumed,
+                                                            &reason);
+                    }
+                    response["checklistRecorded"] = recorded;
+                    if (!recorded)
+                    {
+                        response["checklistError"] =
+                          reason.empty() ? "todoId and checkIndex required" : reason;
+                    }
+                }
+                co_return response;
+            }
+
+          private:
+            /**
+             * @brief Selects a variant for a node as the outcome of a user decision.
+             * @details Reuses `substituteVariant` so an answer that violates a frozen node or an
+             *          interface contract is refused by the same gate a model-authored switch faces.
+             */
+            static bool applyDecisionVariant(DesignToolContext & ctx,
+                                             std::string const & nodeId,
+                                             std::string const & variantId,
+                                             std::string & errorOut)
+            {
+                if (ctx.graph.findNode(nodeId) == nullptr)
+                {
+                    errorOut = "Unknown nodeId: " + nodeId;
+                    return false;
+                }
+                auto const * variant = ctx.graph.findVariant(variantId);
+                if (variant == nullptr)
+                {
+                    errorOut = "Unknown variantId: " + variantId;
+                    return false;
+                }
+                if (auto const active = ctx.graph.activeConfiguration())
+                {
+                    return ctx.graph.substituteVariant(active->id, nodeId, variantId, errorOut);
+                }
+                std::string const cfgId =
+                  ctx.graph.createConfiguration("Decision " + variant->name, {{nodeId, variantId}});
+                if (!ctx.graph.activateConfiguration(cfgId))
+                {
+                    errorOut = "Could not activate configuration " + cfgId;
+                    return false;
+                }
+                return true;
+            }
+
+            DesignToolContext & m_ctx;
+        };
+    } // namespace
+
+    void registerDesignValidationTools(tools::ToolRegistry & registry, DesignToolContext & ctx)
+    {
+        registry.registerSyncTool(
+          {"capture_viewport",
+           "Capture the current 3D viewport as a PNG image for visual assessment. Optionally target a variant or node to record its preview.",
+           {{"type", "object"},
+            {"properties",
+             {{"width", {{"type", "integer"}}},
+              {"height", {{"type", "integer"}}},
+              {"camera", {{"type", "string"}}},
+              {"variant", {{"type", "string"}}},
+              {"nodeId", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.captureViewport)
+              {
+                  return {{"success", false}, {"error", "Viewport capture is not attached"}};
+              }
+              if (ctx.maxViewportReviews != 0 && ctx.viewportReviewsUsed >= ctx.maxViewportReviews)
+              {
+                  return {{"success", false},
+                          {"error",
+                           "Viewport review budget exhausted. Continue with set_program_snippet "
+                           "and call finish_design; the geometry is already what you described."}};
+              }
+              std::string targetVariantId = args.value("variant", "");
+              std::string const targetNodeId = args.value("nodeId", "");
+              if (targetVariantId.empty() && !targetNodeId.empty())
+              {
+                  if (auto const active = ctx.graph.activeConfiguration())
+                  {
+                      auto selIt = active->selectedVariants.find(targetNodeId);
+                      if (selIt != active->selectedVariants.end())
+                      {
+                          targetVariantId = selIt->second;
+                      }
+                  }
+              }
+              if (!targetVariantId.empty() && ctx.graph.findVariant(targetVariantId) == nullptr)
+              {
+                  return {{"success", false},
+                          {"error",
+                           unknownIdError("variant",
+                                          targetVariantId,
+                                          ctx.graph.variants(),
+                                          [](DesignVariant const & v) { return v.name; })}};
+              }
+
+              int const w = args.value("width", 512);
+              int const h = args.value("height", 512);
+              std::string const cam = args.value("camera", "isometric");
+              auto const png = ctx.captureViewport(w, h, cam);
+              if (png.empty())
+              {
+                  return {{"success", false}, {"error", "Viewport capture returned empty image"}};
+              }
+              ++ctx.viewportReviewsUsed;
+              if (!targetVariantId.empty())
+              {
+                  ctx.graph.setVariantPreview(targetVariantId, png);
+              }
+              nlohmann::json res = {{"success", true},
+                                    {"width", w},
+                                    {"height", h},
+                                    {"mimeType", "image/png"},
+                                    {"base64", agent::encodeBase64(png)}};
+              if (!targetVariantId.empty())
+              {
+                  res["variantId"] = targetVariantId;
+                  if (auto const * var = ctx.graph.findVariant(targetVariantId))
+                  {
+                      if (!var->functionName.empty())
+                      {
+                          res["functionName"] = var->functionName;
+                      }
+                      if (var->modelResourceId != 0)
+                      {
+                          res["modelResourceId"] = var->modelResourceId;
+                      }
+                  }
+              }
+              // An empty render is otherwise indistinguishable from "the shape looks wrong", and the
+              // model spends its remaining turns polishing geometry that is never sampled.
+              if (ctx.document != nullptr)
+              {
+                  auto const facts = collectRenderabilityFacts(ctx.document);
+                  if (!facts.isRenderable())
+                  {
+                      res["emptySceneNote"] =
+                        "The image shows no geometry: " + facts.blockersAsText();
+                  }
+              }
+              return res;
+          });
+
+        registry.registerSyncTool(
+          {"finish_design",
+           "Run final deterministic validation and mark the design complete if valid.",
+           {{"type", "object"}, {"properties", nlohmann::json::object()}},
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const &) -> nlohmann::json
+          {
+              // The document is the only thing that can prove something was actually built. Graph
+              // bookkeeping and snippet compilation both succeed on a document that renders
+              // nothing, so the scene itself has to be checked before the design may be complete.
+              RenderabilityFacts facts;
+              bool factsCollected = false;
+              auto const collectFacts = [&ctx, &facts, &factsCollected]() -> RenderabilityFacts const &
+              {
+                  if (!factsCollected)
+                  {
+                      // Measuring bounds blocks on the render thread, so the run collects them once
+                      // and shares them with every checklist gate.
+                      facts = collectRenderabilityFacts(ctx.document, true);
+                      factsCollected = true;
+                  }
+                  return facts;
+              };
+
+              if (ctx.document != nullptr)
+              {
+                  auto const & renderFacts = collectFacts();
+                  if (!renderFacts.isRenderable())
+                  {
+                      nlohmann::json blockers = nlohmann::json::array();
+                      for (auto const & blocker : renderFacts.blockers)
+                      {
+                          blockers.push_back({{"code", blocker.code},
+                                              {"message", blocker.message},
+                                              {"fix", blocker.fix}});
+                      }
+                      return {{"success", false},
+                              {"valid", false},
+                              {"error", "The design does not render: " + renderFacts.blockersAsText()},
+                              {"renderabilityBlockers", std::move(blockers)},
+                              {"hint",
+                               "Apply the named fix (ensure_output_chain wires the root "
+                               "function into a level set and build item), verify with "
+                               "get_model_summary, then call finish_design again."}};
+                  }
+              }
+              if (ctx.autoCompleteDesignGraphOnFinish && !isGraphFinishReady(ctx.graph))
+              {
+                  autoCompleteDesignGraph(ctx);
+              }
+              auto const active = ctx.graph.activeConfiguration();
+              if (!active.has_value())
+              {
+                  return {{"success", false},
+                          {"error",
+                           "No active configuration to validate. Create one with "
+                           "create_configuration (a selectedVariants entry for every design node), "
+                           "then call activate_configuration, then finish_design."}};
+              }
+              Evaluation const eval =
+                ctx.validateModel
+                  ? ctx.validateModel(ctx.graph, *active)
+                  : defaultEvaluateConfiguration(ctx.graph, ctx.catalogue, *active);
+              if (!eval.deterministicWarnings.empty())
+              {
+                  return {{"success", false},
+                          {"valid", false},
+                          {"passed", eval.deterministicPassed},
+                          {"warnings", eval.deterministicWarnings}};
+              }
+              // A checklist entry is the definition of done, so completion is only allowed once a
+              // deterministic gate has proved each one. The model cannot flip those flags itself.
+              if (ctx.todos != nullptr)
+              {
+                  auto const gaps = ctx.todos->uncheckedDeterministicEntries(
+                    buildChecklistGateEvaluator(ctx.graph, *active, ctx.document, collectFacts()));
+                  if (!gaps.empty())
+                  {
+                      nlohmann::json json = nlohmann::json::array();
+                      for (auto const & gap : gaps)
+                      {
+                          json.push_back({{"todoId", gap.todoId},
+                                          {"index", gap.index},
+                                          {"label", gap.label},
+                                          {"kind", toString(gap.kind)},
+                                          {"scopeNodeId", gap.scopeNodeId}});
+                      }
+                      return {{"success", false},
+                              {"valid", false},
+                              {"uncheckedChecklistEntries", std::move(json)},
+                              {"error",
+                               "Deterministic checklist entries are still unproved: "
+                                 + gapsAsText(gaps)},
+                              {"hint",
+                               "Each entry is proved by its own gate on the live model. "
+                               "Fix the geometry it describes, then call finish_design "
+                               "again; passing gates checks the entries automatically."}};
+                  }
+              }
+              notifyDesignStateChanged(ctx, DesignPhase::Complete);
+              if (ctx.captureViewport)
+              {
+                  auto png = ctx.captureViewport(256, 256, "isometric");
+                  if (!png.empty())
+                  {
+                      ctx.graph.setConfigurationPreview(active->id, std::move(png));
+                  }
+              }
+              return {{"success", true},
+                      {"valid", true},
+                      {"phase", toString(ctx.graph.phase())},
+                      {"passed", eval.deterministicPassed}};
+          });
+
+        registry.registerSyncTool(
+          {"prune_beam",
+           "Filter incompatible configurations via catalogue rules and prune candidates to the top beamWidth concepts.",
+           {{"type", "object"},
+            {"properties",
+             {{"beamWidth", {{"type", "integer"}}},
+              {"candidateIds", {{"type", "array"}, {"items", {{"type", "string"}}}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              std::size_t const beamWidth =
+                static_cast<std::size_t>(std::max(1, args.value("beamWidth", 3)));
+              std::vector<std::string> requested = readStringArray(args, "candidateIds");
+              std::vector<Configuration> candidates;
+              for (auto const & [cid, cfg] : ctx.graph.configurations())
+              {
+                  if (!requested.empty()
+                      && std::find(requested.begin(), requested.end(), cid) == requested.end())
+                  {
+                      continue;
+                  }
+                  Configuration evaluated = cfg;
+                  if (ctx.validateModel)
+                  {
+                      evaluated.evaluation = ctx.validateModel(ctx.graph, evaluated);
+                  }
+                  else
+                  {
+                      evaluated.evaluation =
+                        defaultEvaluateConfiguration(ctx.graph, ctx.catalogue, evaluated);
+                  }
+                  candidates.push_back(std::move(evaluated));
+              }
+              auto const survivors = ctx.catalogue.pruneBeam(candidates, beamWidth);
+              nlohmann::json kept = nlohmann::json::array();
+              for (auto const & s : survivors)
+              {
+                  kept.push_back({{"configurationId", s.id},
+                                  {"name", s.name},
+                                  {"pruningScore", s.evaluation.pruningScore},
+                                  {"passed", s.evaluation.deterministicPassed},
+                                  {"warnings", s.evaluation.deterministicWarnings}});
+              }
+              return {{"success", true},
+                      {"beamWidth", beamWidth},
+                      {"candidateCount", candidates.size()},
+                      {"survivors", std::move(kept)}};
+          });
+
+        registry.registerSyncTool(
+          {"get_bounding_box",
+           "Return the current model bounding box and overall dimensions in millimetres.",
+           {{"type", "object"}, {"properties", nlohmann::json::object()}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const &) -> nlohmann::json
+          {
+              if (!ctx.document)
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              auto const bbox = ctx.document->computeBoundingBox();
+              bool const valid =
+                bbox.min.x < bbox.max.x && bbox.min.y < bbox.max.y && bbox.min.z < bbox.max.z;
+              if (!valid)
+              {
+                  return {{"success", false}, {"error", "Bounding box is empty or invalid"}};
+              }
+              return {{"success", true},
+                      {"min", {bbox.min.x, bbox.min.y, bbox.min.z}},
+                      {"max", {bbox.max.x, bbox.max.y, bbox.max.z}},
+                      {"dimensionsMm",
+                       {bbox.max.x - bbox.min.x, bbox.max.y - bbox.min.y, bbox.max.z - bbox.min.z}}};
+          });
+
+        registry.registerSyncTool(
+          {"measure_thickness",
+           "Measure deterministic minimum wall thickness on the current model.",
+           {{"type", "object"},
+            {"properties", {{"minWallThicknessMm", {{"type", "number"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document)
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              PrintabilityLimits limits;
+              limits.minWallThicknessMm =
+                args.value("minWallThicknessMm", limits.minWallThicknessMm);
+              auto const report =
+                ManufacturingValidator::analyzeDocument(*ctx.document, ctx.graph, limits);
+              return {{"success", true},
+                      {"hasMeshMetrics", report.hasMeshMetrics},
+                      {"minWallThicknessMm", report.minWallThicknessMm},
+                      {"thresholdMm", limits.minWallThicknessMm},
+                      {"passed",
+                       report.minWallThicknessMm <= 0.0
+                         || report.minWallThicknessMm >= limits.minWallThicknessMm},
+                      {"warnings", report.warnings}};
+          });
+
+        registry.registerSyncTool(
+          {"check_printability",
+           "Run full deterministic manufacturing and printability analysis (3MF validity, bounds, wall thickness, overhangs, bridges, materials).",
+           {{"type", "object"},
+            {"properties",
+             {{"minWallThicknessMm", {{"type", "number"}}},
+              {"maxOverhangAngleDeg", {{"type", "number"}}},
+              {"maxBridgeLengthMm", {{"type", "number"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document)
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              PrintabilityLimits limits;
+              limits.minWallThicknessMm =
+                args.value("minWallThicknessMm", limits.minWallThicknessMm);
+              limits.maxOverhangAngleDeg =
+                args.value("maxOverhangAngleDeg", limits.maxOverhangAngleDeg);
+              limits.maxBridgeLengthMm = args.value("maxBridgeLengthMm", limits.maxBridgeLengthMm);
+              auto const report =
+                ManufacturingValidator::analyzeDocument(*ctx.document, ctx.graph, limits);
+              notifyDesignStateChanged(ctx, DesignPhase::Validate);
+              nlohmann::json res = report.toJson();
+              res["success"] = true;
+              return res;
+          });
+
+        registry.registerSyncTool(
+          {"compare_variants",
+           "Compare two or more variants (or all variants of a nodeId) side by side across parameters, interfaces, and evaluations.",
+           {{"type", "object"},
+            {"properties",
+             {{"nodeId", {{"type", "string"}}},
+              {"variantIds", {{"type", "array"}, {"items", {{"type", "string"}}}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              std::vector<std::string> ids = readStringArray(args, "variantIds");
+              std::string const nid = args.value("nodeId", "");
+              if (ids.empty() && !nid.empty())
+              {
+                  if (auto const * node = ctx.graph.findNode(nid))
+                  {
+                      ids = node->variantIds;
+                  }
+              }
+              if (ids.empty())
+              {
+                  return {{"success", false}, {"error", "Provide variantIds or a nodeId with variants"}};
+              }
+              nlohmann::json compared = nlohmann::json::array();
+              for (auto const & vid : ids)
+              {
+                  auto const * v = ctx.graph.findVariant(vid);
+                  if (!v)
+                  {
+                      continue;
+                  }
+                  compared.push_back({{"id", v->id},
+                                      {"nodeId", v->nodeId},
+                                      {"name", v->name},
+                                      {"status", toString(v->status)},
+                                      {"fidelity", toString(v->fidelity)},
+                                      {"parameters", v->parameters},
+                                      {"functionName", v->functionName},
+                                      {"modelResourceId", v->modelResourceId},
+                                      {"interfaceCount", v->interfaces.size()},
+                                      {"pruningScore", v->evaluation.pruningScore},
+                                      {"passed", v->evaluation.deterministicPassed},
+                                      {"warnings", v->evaluation.deterministicWarnings}});
+              }
+              return {{"success", true}, {"variants", std::move(compared)}};
+          });
+
+        registry.registerSyncTool(
+          {"compare_checkpoint",
+           "Compare a stored checkpoint against the current assembly.",
+           {{"type", "object"},
+            {"required", {"checkpointId"}},
+            {"properties", {{"checkpointId", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              std::string const cid = args.value("checkpointId", "");
+              if (!ctx.checkpoints.hasCheckpoint(cid))
+              {
+                  return {{"success", false}, {"error", "Unknown checkpointId: " + cid}};
+              }
+              if (ctx.document && ctx.document->getAssembly())
+              {
+                  auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                  nlohmann::json diff =
+                    ctx.checkpoints.compareCheckpoint(cid, *ctx.document->getAssembly());
+                  diff["success"] = true;
+                  return diff;
+              }
+              nodes::Assembly emptyAssembly;
+              nlohmann::json diff = ctx.checkpoints.compareCheckpoint(cid, emptyAssembly);
+              diff["success"] = true;
+              return diff;
+          });
+
+        registry.registerSyncTool(
+          {"fork_from_checkpoint",
+           "Restore a checkpoint and fork a new active configuration in the design graph to explore an alternative branch.",
+           {{"type", "object"},
+            {"required", {"checkpointId"}},
+            {"properties",
+             {{"checkpointId", {{"type", "string"}}}, {"name", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ModelModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              std::string const cpId = args.value("checkpointId", "");
+              if (!ctx.checkpoints.hasCheckpoint(cpId))
+              {
+                  return {{"success", false}, {"error", "Unknown checkpointId: " + cpId}};
+              }
+              if (ctx.document && ctx.document->getAssembly())
+              {
+                  auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                  if (!ctx.checkpoints.restoreCheckpoint(cpId, *ctx.document->getAssembly()))
+                  {
+                      return {{"success", false},
+                              {"error", "Failed to restore checkpoint: " + cpId}};
+                  }
+              }
+              std::unordered_map<std::string, std::string> baseSelections;
+              if (auto const active = ctx.graph.activeConfiguration())
+              {
+                  baseSelections = active->selectedVariants;
+              }
+              std::string const forkName = args.value("name", "Fork from " + cpId);
+              std::string const newCfgId =
+                ctx.graph.createConfiguration(forkName, std::move(baseSelections));
+              (void)ctx.graph.activateConfiguration(newCfgId);
+              return {{"success", true},
+                      {"checkpointId", cpId},
+                      {"configurationId", newCfgId},
+                      {"name", forkName}};
+          });
+
+        registry.registerTool(std::make_shared<AskUserTool>(ctx));
+        registry.registerTool(std::make_shared<GenerateReferenceImageTool>(ctx));
+    }
+} // namespace gladius::design::detail

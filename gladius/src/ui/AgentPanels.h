@@ -51,6 +51,10 @@
 #include <unordered_map>
 #include <vector>
 
+#if defined(GLADIUS_UI_BACKEND_WEBGPU)
+#include <webgpu/webgpu_cpp.h>
+#endif
+
 namespace gladius
 {
     class ConfigManager;
@@ -94,6 +98,8 @@ namespace gladius::ui
         /// @brief Save/load agent state associated with the given .3mf document (sidecar/session)
         void saveSessionState();
         void loadSessionState();
+        /// @brief Serializes the current Design Agent session into the bound Document for .3mf saving
+        void syncSessionToDocument();
         /// @brief Fills an empty design graph and transcript with the demo session when requested
         void applyDemoSession();
         /// @brief Clears the design state for a document that was just replaced
@@ -132,6 +138,11 @@ namespace gladius::ui
         struct CachedTexture
         {
             unsigned int glTextureId = 0;
+#if defined(GLADIUS_UI_BACKEND_WEBGPU)
+            wgpu::Texture wgpuTexture;
+            wgpu::TextureView wgpuTextureView;
+#endif
+            std::uintptr_t textureId = 0;
             int width = 0;
             int height = 0;
             std::size_t sourceBytes = 0;
@@ -171,10 +182,10 @@ namespace gladius::ui
         void loadSettings();
         void saveSettings();
         void releaseTextures();
-        unsigned int getOrCreatePreviewTexture(std::string const & key,
-                                               std::vector<std::byte> const & pngBytes,
-                                               int & outW,
-                                               int & outH);
+        std::uintptr_t getOrCreatePreviewTexture(std::string const & key,
+                                                 std::vector<std::byte> const & pngBytes,
+                                                 int & outW,
+                                                 int & outH);
 
         // --- Workflow panel ---
         [[nodiscard]] WorkflowSignals workflowSignals() const;
@@ -254,6 +265,9 @@ namespace gladius::ui
         void renderModelCombos(PromptInput::ToolbarLayout const & layout);
 
         void renderProviderSettingsPanel();
+        void renderProviderSetupWizard();
+        void openProviderSetupWizard();
+        void applyModelContextLimit();
         void startModelFetch(std::string const & profileId,
                              bool freeOnly = false,
                              bool autoAddToProfile = false);
@@ -275,6 +289,14 @@ namespace gladius::ui
 
         bool m_visible = true;
         bool m_showSettings = false;
+        bool m_showSetupWizard = false;
+        int m_wizardStep = 0;
+        int m_wizardPresetIndex = 0;
+        std::string m_wizardProfileId;
+        char m_wizardNameBuf[128] = "";
+        char m_wizardEndpointBuf[512] = "";
+        char m_wizardApiKeyBuf[512] = "";
+        int m_wizardApiType = 0;
         bool m_showDeveloperTrace = false;
         Document * m_document = nullptr;
         ConfigManager * m_configManager = nullptr;
@@ -383,6 +405,8 @@ namespace gladius::ui
         bool m_runWasStopped = false;
         mutable std::mutex m_leftoverSteersMutex;
         std::string m_lastError;
+        std::string m_lastToolError;
+        std::string m_lastToolErrorHint;
         /// @brief Classified m_lastError, shown in the footer with a settings shortcut
         agent::ProviderError m_lastProviderError;
         /// @brief Limit that parked the current run, empty while no limit was hit

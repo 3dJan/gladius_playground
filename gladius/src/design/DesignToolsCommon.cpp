@@ -1,0 +1,356 @@
+#include "DesignToolsInternal.h"
+
+#include "Renderability.h"
+#include "../nodes/Assembly.h"
+
+#include <algorithm>
+#include <exception>
+#include <sstream>
+
+namespace gladius::design::detail
+{
+    std::vector<std::string> readStringArray(nlohmann::json const & value)
+    {
+        if (value.is_null())
+        {
+            return {};
+        }
+        if (value.is_string())
+        {
+            return {value.get<std::string>()};
+        }
+        if (!value.is_array())
+        {
+            return {};
+        }
+        std::vector<std::string> out;
+        out.reserve(value.size());
+        for (auto const & entry : value)
+        {
+            if (entry.is_string())
+            {
+                out.push_back(entry.get<std::string>());
+            }
+            else if (entry.is_number() || entry.is_boolean())
+            {
+                out.push_back(entry.dump());
+            }
+        }
+        return out;
+    }
+
+    std::vector<std::string> readStringArray(nlohmann::json const & args, char const * key)
+    {
+        auto const it = args.find(key);
+        return readStringArray(it == args.end() ? nlohmann::json{} : *it);
+    }
+
+    std::string validateChecklist(nlohmann::json const & checklist)
+    {
+        if (checklist.is_null() || checklist.is_string())
+        {
+            return "";
+        }
+        if (!checklist.is_array())
+        {
+            return "checklist must be an array";
+        }
+        for (std::size_t i = 0; i < checklist.size(); ++i)
+        {
+            auto const & entry = checklist[i];
+            if (entry.is_string())
+            {
+                continue;
+            }
+            if (!entry.is_object() || !entry.contains("label") || !entry["label"].is_string())
+            {
+                return "checklist entry " + std::to_string(i) + " needs a string label";
+            }
+            if (entry.contains("kind") && !parseChecklistKind(entry.value("kind", "")))
+            {
+                return "unknown checklist kind \"" + entry.value("kind", "") + "\" in entry "
+                       + std::to_string(i);
+            }
+        }
+        return "";
+    }
+
+    bool parseChecklistEntries(nlohmann::json const & checklist,
+                               std::vector<ChecklistEntry> & out,
+                               std::string & errorOut)
+    {
+        errorOut = validateChecklist(checklist);
+        if (!errorOut.empty())
+        {
+            return false;
+        }
+        out.clear();
+        if (checklist.is_null())
+        {
+            return true;
+        }
+        for (auto const & entry : checklist)
+        {
+            out.push_back(checklistEntryFromJson(entry));
+        }
+        return true;
+    }
+
+    double readNumber(nlohmann::json const & args, char const * key, double fallback)
+    {
+        auto const it = args.find(key);
+        if (it == args.end())
+        {
+            return fallback;
+        }
+        if (it->is_number())
+        {
+            return it->get<double>();
+        }
+        if (it->is_string())
+        {
+            try
+            {
+                return std::stod(it->get<std::string>());
+            }
+            catch (std::exception const &)
+            {
+                return fallback;
+            }
+        }
+        return fallback;
+    }
+
+    Evaluation defaultEvaluateConfiguration(DesignGraph const & graph,
+                                            DesignCatalogue const & catalogue,
+                                            Configuration const & cfg)
+    {
+        Evaluation eval;
+        std::vector<std::string> violations;
+        if (catalogue.checkCompatibility(cfg.selectedVariants, violations))
+        {
+            eval.deterministicPassed.push_back("All selected variants satisfy compatibility rules");
+        }
+        else
+        {
+            for (auto const & v : violations)
+            {
+                eval.deterministicWarnings.push_back("Compatibility violation: " + v);
+            }
+        }
+
+        if (cfg.selectedVariants.size() >= graph.nodes().size() && !graph.nodes().empty())
+        {
+            eval.deterministicPassed.push_back("All design nodes have an assigned variant");
+        }
+        else if (!graph.nodes().empty())
+        {
+            std::string missing;
+            for (auto const & [nodeId, node] : graph.nodes())
+            {
+                if (cfg.selectedVariants.contains(nodeId))
+                {
+                    continue;
+                }
+                if (!missing.empty())
+                {
+                    missing += ", ";
+                }
+                missing += nodeId + " (" + node.name + ")";
+            }
+            eval.deterministicWarnings.push_back(
+              "Some design nodes lack a selected variant: " + missing
+              + ". Pass a selectedVariants entry for each of them to create_configuration and "
+                "activate the result before calling finish_design again.");
+        }
+
+        eval.pruningScore = static_cast<double>(eval.deterministicPassed.size()) * 10.0
+                            - static_cast<double>(eval.deterministicWarnings.size()) * 15.0;
+        return eval;
+    }
+
+    bool anyTokenMatches(std::string const & haystack, std::string const & query)
+    {
+        std::istringstream stream(query);
+        std::string token;
+        while (stream >> token)
+        {
+            if (!token.empty() && haystack.find(token) != std::string::npos)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::string gapsAsText(std::vector<ChecklistGap> const & gaps)
+    {
+        std::ostringstream out;
+        for (auto const & gap : gaps)
+        {
+            if (!out.str().empty())
+            {
+                out << "; ";
+            }
+            out << gap.todoId << "[" << gap.index << "] " << toString(gap.kind);
+            if (!gap.scopeNodeId.empty())
+            {
+                out << "@" << gap.scopeNodeId;
+            }
+            out << " '" << gap.label << "'";
+        }
+        return out.str();
+    }
+
+    bool isGraphFinishReady(DesignGraph const & graph)
+    {
+        auto const active = graph.activeConfiguration();
+        if (!active.has_value())
+        {
+            return false;
+        }
+        return std::all_of(graph.nodes().begin(),
+                           graph.nodes().end(),
+                           [&active](auto const & node)
+                           { return active->selectedVariants.contains(node.first); });
+    }
+
+    void autoCompleteDesignGraph(DesignToolContext & ctx)
+    {
+        if (ctx.graph.nodes().empty())
+        {
+            ctx.graph.addNode(DesignNodeType::Component, "Model");
+        }
+
+        std::unordered_map<std::string, std::string> selectedVariants;
+        for (auto const & [nodeId, node] : ctx.graph.nodes())
+        {
+            std::string variantId;
+            for (auto const & [id, variant] : ctx.graph.variants())
+            {
+                if (variant.nodeId == nodeId && variant.status != DesignStatus::Rejected)
+                {
+                    variantId = id;
+                    break;
+                }
+            }
+            if (variantId.empty())
+            {
+                variantId = ctx.graph.createVariant(nodeId,
+                                                    node.name,
+                                                    "Derived from the applied program by finish_design.",
+                                                    FidelityLevel::Detailed);
+            }
+            selectedVariants.emplace(nodeId, std::move(variantId));
+        }
+
+        std::string const configurationId =
+          ctx.graph.createConfiguration("Applied program", std::move(selectedVariants));
+        (void)ctx.graph.activateConfiguration(configurationId);
+    }
+
+    bool functionReturnsShape(nodes::Assembly & assembly, int functionId)
+    {
+        auto const model = assembly.findModel(static_cast<ResourceId>(functionId));
+        if (!model)
+        {
+            return false;
+        }
+        auto * endNode = model->getEndNode();
+        if (!endNode)
+        {
+            return false;
+        }
+        // The End node's parameters are the function's outputs.
+        auto const * shape = endNode->getParameter(nodes::FieldNames::Shape);
+        return shape && shape->getTypeIndex() == nodes::ParameterTypeIndex::Float;
+    }
+
+    int pickOutputChainFunction(Lib3MF::PModel const & model)
+    {
+        if (auto const bound = findRootFunctionId(model); bound != 0)
+        {
+            return static_cast<int>(bound);
+        }
+
+        std::vector<int> candidates;
+        try
+        {
+            auto functions = model->GetFunctions();
+            while (functions->MoveNext())
+            {
+                auto const function = functions->GetCurrentFunction();
+                if (!function)
+                {
+                    continue;
+                }
+                auto const displayName = function->GetDisplayName();
+                if (displayName.empty())
+                {
+                    continue;
+                }
+                auto const id = static_cast<int>(function->GetModelResourceID());
+                if (displayName == "main")
+                {
+                    return id;
+                }
+                candidates.push_back(id);
+            }
+        }
+        catch (Lib3MF::ELib3MFException const &)
+        {
+            return 0;
+        }
+
+        return candidates.size() == 1 ? candidates.front() : 0;
+    }
+
+    bool readDomainPoint(nlohmann::json const & args,
+                         char const * field,
+                         std::array<float, 3> & out)
+    {
+        if (!args.contains(field))
+        {
+            return true;
+        }
+        auto const & value = args.at(field);
+        if (!value.is_array() || value.size() != 3)
+        {
+            return false;
+        }
+        for (std::size_t i = 0; i < 3; ++i)
+        {
+            if (!value[i].is_number())
+            {
+                return false;
+            }
+            out[i] = value[i].get<float>();
+        }
+        return true;
+    }
+
+    void notifyDesignStateChanged(DesignToolContext & ctx,
+                                  std::optional<DesignPhase> targetPhase)
+    {
+        if (targetPhase.has_value())
+        {
+            DesignPhase const current = ctx.graph.phase();
+            if (current != DesignPhase::Complete)
+            {
+                if (*targetPhase == DesignPhase::Complete
+                    || static_cast<int>(*targetPhase) > static_cast<int>(current)
+                    || (*targetPhase == DesignPhase::Validate
+                        && current == DesignPhase::DevelopComponents)
+                    || (*targetPhase == DesignPhase::DevelopComponents
+                        && current == DesignPhase::Validate))
+                {
+                    ctx.graph.setPhase(*targetPhase);
+                }
+            }
+        }
+        if (ctx.onDesignStateChanged)
+        {
+            ctx.onDesignStateChanged();
+        }
+    }
+} // namespace gladius::design::detail

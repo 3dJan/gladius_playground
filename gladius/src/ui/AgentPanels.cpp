@@ -30,6 +30,10 @@
 #if defined(GLADIUS_UI_BACKEND_OPENGL)
 #include <glad/glad.h>
 #endif
+#if defined(GLADIUS_UI_BACKEND_WEBGPU)
+#include "../compute/ApplicationComputeRuntime.h"
+#include "../webgpu/WebGPUComputeContext.h"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -164,6 +168,7 @@ namespace gladius::ui
           0});
         m_toolCtx->validateModel =
           design::ManufacturingValidator::makeValidationCallback(m_toolCtx->document, m_catalogue);
+        m_toolCtx->onDesignStateChanged = [this]() { publishUiSnapshot(); };
         design::registerDesignTools(m_registry, *m_toolCtx);
     }
 
@@ -198,10 +203,10 @@ namespace gladius::ui
         m_previewTextures.clear();
     }
 
-    unsigned int AgentPanels::getOrCreatePreviewTexture(std::string const & key,
-                                                        std::vector<std::byte> const & pngBytes,
-                                                        int & outW,
-                                                        int & outH)
+    std::uintptr_t AgentPanels::getOrCreatePreviewTexture(std::string const & key,
+                                                          std::vector<std::byte> const & pngBytes,
+                                                          int & outW,
+                                                          int & outH)
     {
         outW = 0;
         outH = 0;
@@ -216,7 +221,7 @@ namespace gladius::ui
         {
             outW = it->second.width;
             outH = it->second.height;
-            return it->second.glTextureId;
+            return static_cast<std::uintptr_t>(it->second.glTextureId);
         }
 
         std::vector<unsigned char> rgba;
@@ -253,11 +258,95 @@ namespace gladius::ui
                      rgba.data());
         glBindTexture(GL_TEXTURE_2D, 0);
 
-        CachedTexture entry{texId, static_cast<int>(w), static_cast<int>(h), pngBytes.size()};
-        m_previewTextures[key] = entry;
-        outW = entry.width;
-        outH = entry.height;
-        return texId;
+        CachedTexture entry;
+        entry.glTextureId = texId;
+        entry.textureId = static_cast<std::uintptr_t>(texId);
+        entry.width = static_cast<int>(w);
+        entry.height = static_cast<int>(h);
+        entry.sourceBytes = pngBytes.size();
+        m_previewTextures[key] = std::move(entry);
+        outW = static_cast<int>(w);
+        outH = static_cast<int>(h);
+        return static_cast<std::uintptr_t>(texId);
+#elif defined(GLADIUS_UI_BACKEND_WEBGPU)
+        auto it = m_previewTextures.find(key);
+        if (it != m_previewTextures.end() && it->second.sourceBytes == pngBytes.size()
+            && it->second.textureId != 0)
+        {
+            outW = it->second.width;
+            outH = it->second.height;
+            return it->second.textureId;
+        }
+
+        auto * runtime = m_document != nullptr ? m_document->getBackendRuntime() : nullptr;
+        auto webgpuCtx = runtime != nullptr ? runtime->getWebGPUContext() : nullptr;
+        if (!webgpuCtx || !webgpuCtx->isValid())
+        {
+            return 0;
+        }
+
+        std::vector<unsigned char> rgba;
+        unsigned w = 0;
+        unsigned h = 0;
+        unsigned const err = lodepng::decode(
+          rgba, w, h, reinterpret_cast<unsigned char const *>(pngBytes.data()), pngBytes.size());
+        if (err != 0 || w == 0 || h == 0)
+        {
+            return 0;
+        }
+
+        webgpu::WebGPUComputeContext::DeviceLock const deviceLock(*webgpuCtx);
+        wgpu::TextureDescriptor descriptor;
+        descriptor.label = "Gladius Agent Preview Texture";
+        descriptor.usage = wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::TextureBinding;
+        descriptor.dimension = wgpu::TextureDimension::e2D;
+        descriptor.size = {.width = w, .height = h, .depthOrArrayLayers = 1u};
+        descriptor.format = wgpu::TextureFormat::RGBA8Unorm;
+        descriptor.mipLevelCount = 1u;
+        descriptor.sampleCount = 1u;
+
+        auto texture = webgpuCtx->getDevice().CreateTexture(&descriptor);
+        auto textureView = texture ? texture.CreateView() : wgpu::TextureView{};
+        if (!texture || !textureView)
+        {
+            return 0;
+        }
+
+        auto const rowBytes = static_cast<std::size_t>(w) * 4u;
+        auto const alignedBytesPerRow = (rowBytes + 255u) & ~std::size_t{255u};
+        std::vector<unsigned char> uploadData(alignedBytesPerRow * h, 0u);
+        for (unsigned row = 0u; row < h; ++row)
+        {
+            std::copy_n(rgba.data() + row * rowBytes,
+                        rowBytes,
+                        uploadData.data() + row * alignedBytesPerRow);
+        }
+
+        wgpu::TexelCopyTextureInfo destination;
+        destination.texture = texture;
+        wgpu::TexelCopyBufferLayout layout;
+        layout.bytesPerRow = static_cast<std::uint32_t>(alignedBytesPerRow);
+        layout.rowsPerImage = h;
+        wgpu::Extent3D writeSize{.width = w, .height = h, .depthOrArrayLayers = 1u};
+        webgpuCtx->getQueue().WriteTexture(&destination,
+                                           uploadData.data(),
+                                           uploadData.size(),
+                                           &layout,
+                                           &writeSize);
+
+        CachedTexture entry;
+        entry.wgpuTexture = std::move(texture);
+        entry.wgpuTextureView = std::move(textureView);
+        entry.textureId = reinterpret_cast<std::uintptr_t>(entry.wgpuTextureView.Get());
+        entry.width = static_cast<int>(w);
+        entry.height = static_cast<int>(h);
+        entry.sourceBytes = pngBytes.size();
+
+        std::uintptr_t const id = entry.textureId;
+        m_previewTextures[key] = std::move(entry);
+        outW = static_cast<int>(w);
+        outH = static_cast<int>(h);
+        return id;
 #else
         (void) key;
         return 0;
@@ -398,8 +487,29 @@ namespace gladius::ui
         return true;
     }
 
+    void AgentPanels::syncSessionToDocument()
+    {
+        if (m_document == nullptr)
+        {
+            return;
+        }
+        try
+        {
+            nlohmann::json state = {
+              {"version", 1},
+              {"designGraph", uiGraph().toJson()},
+              {"conversation", m_conversation.toJson()},
+              {"todos", uiTodos().toJson()}};
+            m_document->setAgentSessionJson(state.dump());
+        }
+        catch (...)
+        {
+        }
+    }
+
     void AgentPanels::saveSessionState()
     {
+        syncSessionToDocument();
         try
         {
             auto const path = sessionStatePath();
@@ -449,7 +559,10 @@ namespace gladius::ui
         m_awaitingUserReply = false;
         m_replyExpanded = false;
         m_streamingBuffer.clear();
+        m_lastActivePhaseIndex = kWorkflowPhaseCount;
         applyDemoSession();
+        m_uiGraph = m_graph;
+        m_uiTodos = m_todos;
     }
 
     void AgentPanels::loadSessionState()
@@ -516,32 +629,53 @@ namespace gladius::ui
 
     void AgentPanels::onDocumentSaved(std::filesystem::path const & docPath)
     {
+        syncSessionToDocument();
         if (docPath.empty())
         {
             return;
-        }
-        try
-        {
-            nlohmann::json state = {
-              {"version", 1},
-              {"designGraph", uiGraph().toJson()},
-              {"conversation", m_conversation.toJson()},
-              {"todos", uiTodos().toJson()}};
-            std::ofstream out(sidecarStatePath(docPath), std::ios::trunc);
-            if (out)
-            {
-                out << state.dump(2);
-            }
-        }
-        catch (...)
-        {
         }
         saveSessionState();
     }
 
     void AgentPanels::onDocumentOpened(std::filesystem::path const & docPath)
     {
+        std::string const embeddedJson =
+          m_document != nullptr ? m_document->getAgentSessionJson() : std::string{};
         onNewDocument();
+        auto applyState = [this](nlohmann::json const & state) {
+            if (state.contains("designGraph"))
+            {
+                (void) m_graph.fromJson(state["designGraph"]);
+            }
+            if (state.contains("conversation"))
+            {
+                (void) m_conversation.fromJson(state["conversation"]);
+            }
+            if (state.contains("todos"))
+            {
+                (void) m_todos.fromJson(state["todos"]);
+            }
+            m_uiGraph = m_graph;
+            m_uiTodos = m_todos;
+            m_lastActivePhaseIndex = kWorkflowPhaseCount;
+        };
+
+        if (!embeddedJson.empty())
+        {
+            try
+            {
+                nlohmann::json const state = nlohmann::json::parse(embeddedJson);
+                if (state.is_object())
+                {
+                    applyState(state);
+                    return;
+                }
+            }
+            catch (...)
+            {
+            }
+        }
+
         if (docPath.empty())
         {
             return;
@@ -556,18 +690,7 @@ namespace gladius::ui
                 {
                     nlohmann::json state;
                     in >> state;
-                    if (state.contains("designGraph"))
-                    {
-                        (void) m_graph.fromJson(state["designGraph"]);
-                    }
-                    if (state.contains("conversation"))
-                    {
-                        (void) m_conversation.fromJson(state["conversation"]);
-                    }
-                    if (state.contains("todos"))
-                    {
-                        (void) m_todos.fromJson(state["todos"]);
-                    }
+                    applyState(state);
                     return;
                 }
             }
@@ -583,18 +706,7 @@ namespace gladius::ui
                     in >> state;
                     if (state.is_object() && state.value("documentPath", "") == docPath.string())
                     {
-                        if (state.contains("designGraph"))
-                        {
-                            (void) m_graph.fromJson(state["designGraph"]);
-                        }
-                        if (state.contains("conversation"))
-                        {
-                            (void) m_conversation.fromJson(state["conversation"]);
-                        }
-                        if (state.contains("todos"))
-                        {
-                            (void) m_todos.fromJson(state["todos"]);
-                        }
+                        applyState(state);
                     }
                 }
             }
@@ -1073,6 +1185,7 @@ namespace gladius::ui
                         }
                     }
                 }
+                applyModelContextLimit();
                 saveSettings();
                 m_modelFetchStatus = "Queried " + std::to_string(res.metadata.size())
                                      + " models for " + pit->name
@@ -1206,8 +1319,23 @@ namespace gladius::ui
             else if (auto const * tc = std::get_if<agent::ToolCallCompletedEvent>(&ev))
             {
                 m_activeToolName.clear();
-                m_activityLog.push_back(
-                  {(tc->success ? "Completed " : "Failed ") + tc->name, tc->result.dump(), tc->success});
+                std::string label = (tc->success ? "Completed " : "Failed ") + tc->name;
+                if (!tc->success && tc->result.is_object())
+                {
+                    std::string const errMsg = tc->result.value("error", "");
+                    if (!errMsg.empty())
+                    {
+                        label += ": " + errMsg;
+                    }
+                    m_lastToolError = label;
+                    m_lastToolErrorHint = tc->result.value("hint", "");
+                }
+                else if (tc->success)
+                {
+                    m_lastToolError.clear();
+                    m_lastToolErrorHint.clear();
+                }
+                m_activityLog.push_back({std::move(label), tc->result.dump(), tc->success});
             }
             else if (auto const * ig = std::get_if<agent::ImageGeneratedEvent>(&ev))
             {
@@ -1361,7 +1489,10 @@ namespace gladius::ui
         }
 
         m_lastError.clear();
+        m_lastToolError.clear();
+        m_lastToolErrorHint.clear();
         m_lastProviderError = {};
+        m_lastActivePhaseIndex = kWorkflowPhaseCount;
         m_pendingLimitKind.reset();
         m_pendingLimitError.clear();
         m_pendingLimitUsed = 0;
@@ -1421,6 +1552,7 @@ namespace gladius::ui
             std::lock_guard<std::mutex> lock(m_publishedStateMutex);
             m_publishedState.reset();
         }
+        applyModelContextLimit();
         m_steeringClosed = true;
         m_running.store(true);
 
@@ -1826,6 +1958,247 @@ namespace gladius::ui
         m_running.store(false);
     }
 
+    void AgentPanels::applyModelContextLimit()
+    {
+        agent::ContextPolicy policy;
+        int ctxLen = 0;
+        for (auto const & prof : m_providerProfiles)
+        {
+            if (prof.id != m_primarySelection.profileId)
+            {
+                continue;
+            }
+            auto it = prof.modelMetadata.find(m_primarySelection.model);
+            if (it != prof.modelMetadata.end() && it->second.contextLength > 0)
+            {
+                ctxLen = it->second.contextLength;
+            }
+            break;
+        }
+        if (ctxLen > 0)
+        {
+            // Reserve 25% for system prompt, tool definitions, and completion tokens.
+            policy.maxContextTokens = static_cast<std::size_t>((ctxLen * 3) / 4);
+            if (m_maxOutputTokens > ctxLen / 2)
+            {
+                m_maxOutputTokens = std::max(1024, ctxLen / 4);
+            }
+        }
+        m_contextBuilder.setContextPolicy(policy);
+    }
+
+    void AgentPanels::openProviderSetupWizard()
+    {
+        m_showSetupWizard = true;
+        m_wizardStep = 0;
+        m_wizardPresetIndex = 0;
+        m_wizardProfileId.clear();
+        std::snprintf(m_wizardNameBuf, sizeof(m_wizardNameBuf), "OpenRouter");
+        std::snprintf(m_wizardEndpointBuf, sizeof(m_wizardEndpointBuf), "https://openrouter.ai/api/v1");
+        m_wizardApiKeyBuf[0] = '\0';
+        m_wizardApiType = static_cast<int>(agent::ApiType::OpenAiCompatible);
+    }
+
+    void AgentPanels::renderProviderSetupWizard()
+    {
+        ImGui::SetNextWindowSize(ImVec2(520.f, 400.f), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("Provider Setup Wizard", &m_showSetupWizard))
+        {
+            ImGui::End();
+            return;
+        }
+
+        struct Preset
+        {
+            char const * label;
+            char const * idPrefix;
+            char const * name;
+            char const * endpoint;
+            agent::ApiType apiType;
+            bool keyOptional;
+        };
+        static constexpr Preset kPresets[] = {
+          {"OpenRouter (Cloud & Free Models)", "openrouter", "OpenRouter", "https://openrouter.ai/api/v1", agent::ApiType::OpenAiCompatible, true},
+          {"OpenAI", "openai", "OpenAI", "https://api.openai.com/v1", agent::ApiType::OpenAiCompatible, false},
+          {"Anthropic", "anthropic", "Anthropic", "https://api.anthropic.com/v1", agent::ApiType::Anthropic, false},
+          {"Ollama (Local)", "ollama", "Ollama", "http://localhost:11434/v1", agent::ApiType::OpenAiCompatible, true},
+          {"LM Studio (Local)", "lmstudio", "LM Studio", "http://localhost:1234/v1", agent::ApiType::OpenAiCompatible, true},
+          {"Custom Endpoint", "custom", "Custom Provider", "http://localhost:8080/v1", agent::ApiType::OpenAiCompatible, true}};
+
+        ImGui::Text("Step %d of 3", m_wizardStep + 1);
+        ImGui::Separator();
+
+        if (m_wizardStep == 0)
+        {
+            ImGui::TextWrapped("Choose an AI provider preset to configure:");
+            ImGui::Spacing();
+            for (int i = 0; i < 6; ++i)
+            {
+                if (ImGui::RadioButton(kPresets[i].label, m_wizardPresetIndex == i))
+                {
+                    m_wizardPresetIndex = i;
+                }
+            }
+            ImGui::Spacing();
+            if (ImGui::Button("Next >"))
+            {
+                auto const & p = kPresets[m_wizardPresetIndex];
+                std::snprintf(m_wizardNameBuf, sizeof(m_wizardNameBuf), "%s", p.name);
+                std::snprintf(m_wizardEndpointBuf, sizeof(m_wizardEndpointBuf), "%s", p.endpoint);
+                m_wizardApiType = static_cast<int>(p.apiType);
+                m_wizardApiKeyBuf[0] = '\0';
+                m_wizardStep = 1;
+            }
+        }
+        else if (m_wizardStep == 1)
+        {
+            auto const & p = kPresets[m_wizardPresetIndex];
+            ImGui::InputText("Profile Name", m_wizardNameBuf, sizeof(m_wizardNameBuf));
+            ImGui::InputText("Endpoint URL", m_wizardEndpointBuf, sizeof(m_wizardEndpointBuf));
+            char const * apiTypes[] = {"OpenAI-compatible", "Anthropic Messages"};
+            ImGui::Combo("API Type", &m_wizardApiType, apiTypes, 2);
+            ImGui::InputText(p.keyOptional ? "API Key (optional)" : "API Key",
+                             m_wizardApiKeyBuf,
+                             sizeof(m_wizardApiKeyBuf),
+                             ImGuiInputTextFlags_Password);
+            ImGui::Spacing();
+            if (ImGui::Button("< Back"))
+            {
+                m_wizardStep = 0;
+            }
+            ImGui::SameLine();
+            bool const canQuery = m_wizardEndpointBuf[0] != '\0' && !m_modelFetchRunning.load();
+            ImGui::BeginDisabled(!canQuery);
+            if (ImGui::Button("Query Models & Continue >"))
+            {
+                std::string const prefix = p.idPrefix;
+                std::string newId = prefix;
+                int suffix = 2;
+                while (std::any_of(m_providerProfiles.begin(),
+                                   m_providerProfiles.end(),
+                                   [&](agent::ProviderProfile const & prof) {
+                                       return prof.id == newId;
+                                   }))
+                {
+                    newId = prefix + "_" + std::to_string(suffix++);
+                }
+                agent::ProviderProfile prof;
+                prof.id = newId;
+                prof.name = m_wizardNameBuf[0] != '\0' ? m_wizardNameBuf : p.name;
+                prof.apiType = static_cast<agent::ApiType>(m_wizardApiType);
+                prof.endpoint = m_wizardEndpointBuf;
+                prof.apiKey = m_wizardApiKeyBuf;
+                m_providerProfiles.push_back(std::move(prof));
+                m_editingProfileIndex = static_cast<int>(m_providerProfiles.size()) - 1;
+                m_wizardProfileId = newId;
+                saveSettings();
+                bool const freeOnly = (m_wizardPresetIndex == 0 && m_wizardApiKeyBuf[0] == '\0');
+                startModelFetch(m_wizardProfileId, freeOnly, false);
+                m_wizardStep = 2;
+            }
+            ImGui::EndDisabled();
+        }
+        else
+        {
+            auto pit = std::find_if(m_providerProfiles.begin(),
+                                    m_providerProfiles.end(),
+                                    [&](agent::ProviderProfile const & prof) {
+                                        return prof.id == m_wizardProfileId;
+                                    });
+            if (m_modelFetchRunning.load())
+            {
+                ImGui::TextDisabled("Querying available models and context limits...");
+            }
+            else if (!m_modelFetchStatus.empty())
+            {
+                ImGui::TextWrapped("%s", m_modelFetchStatus.c_str());
+            }
+
+            if (pit != m_providerProfiles.end() && m_queriedModelsProfileId == pit->id
+                && !m_queriedModels.empty())
+            {
+                ImGui::InputTextWithHint(
+                  "##WizardModelFilter", "Filter models...", m_modelFilterBuf, sizeof(m_modelFilterBuf));
+                ImGui::BeginChild("WizardModels", ImVec2(0.f, 200.f), true);
+                std::string filterLower(m_modelFilterBuf);
+                std::transform(filterLower.begin(),
+                               filterLower.end(),
+                               filterLower.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                for (auto const & qm : m_queriedModels)
+                {
+                    if (!filterLower.empty())
+                    {
+                        std::string idLow = qm.id;
+                        std::transform(idLow.begin(),
+                                       idLow.end(),
+                                       idLow.begin(),
+                                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                        if (idLow.find(filterLower) == std::string::npos)
+                        {
+                            continue;
+                        }
+                    }
+                    auto mit = std::find(pit->models.begin(), pit->models.end(), qm.id);
+                    bool inProfile = (mit != pit->models.end());
+                    std::string label = qm.id + " [" + qm.formatPriceSummary();
+                    if (qm.contextLength > 0)
+                    {
+                        label += ", " + std::to_string(qm.contextLength / 1000) + "k ctx";
+                    }
+                    if (qm.supportsVision)
+                    {
+                        label += ", Vision";
+                    }
+                    label += "]";
+                    if (ImGui::Checkbox(label.c_str(), &inProfile))
+                    {
+                        if (inProfile && mit == pit->models.end())
+                        {
+                            pit->models.push_back(qm.id);
+                            if (m_primarySelection.profileId.empty() && pit->isModelAvailable(qm.id))
+                            {
+                                m_primarySelection = agent::ModelSelection{pit->id, qm.id};
+                                applyModelContextLimit();
+                            }
+                        }
+                        else if (!inProfile && mit != pit->models.end())
+                        {
+                            pit->models.erase(mit);
+                        }
+                        saveSettings();
+                    }
+                }
+                ImGui::EndChild();
+            }
+
+            ImGui::Spacing();
+            if (ImGui::Button("< Back"))
+            {
+                m_wizardStep = 1;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Finish"))
+            {
+                if (pit != m_providerProfiles.end() && m_primarySelection.profileId.empty())
+                {
+                    for (auto const & m : pit->models)
+                    {
+                        if (pit->isModelAvailable(m))
+                        {
+                            m_primarySelection = agent::ModelSelection{pit->id, m};
+                            break;
+                        }
+                    }
+                }
+                applyModelContextLimit();
+                saveSettings();
+                m_showSetupWizard = false;
+            }
+        }
+        ImGui::End();
+    }
+
     void AgentPanels::renderProviderSettingsPanel()
     {
         if (!ImGui::Begin("Agent Provider Settings", &m_showSettings))
@@ -1833,6 +2206,12 @@ namespace gladius::ui
             ImGui::End();
             return;
         }
+
+        if (ImGui::Button(ICON_FA_MAGIC " Setup Wizard..."))
+        {
+            openProviderSetupWizard();
+        }
+        ImGui::Separator();
 
         if (!m_providerProfiles.empty())
         {

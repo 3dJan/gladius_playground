@@ -534,4 +534,48 @@ namespace gladius::design::tests
         EXPECT_EQ(graph.referenceImages().size(), 1u);
         EXPECT_EQ(graph.referenceImages()[0].caption, "Bracket concept");
     }
+
+    TEST(DesignTools, AddFunction_RejectsChainingComponentUnderComponentAndAdvancesPhase)
+    {
+        DesignGraph graph;
+        DesignCatalogue catalogue;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        int notifications = 0;
+
+        DesignToolContext ctx{graph, catalogue, tx, checkpoints};
+        ctx.onDesignStateChanged = [&]() { ++notifications; };
+
+        tools::ToolRegistry registry;
+        registerDesignTools(registry, ctx, DesignToolSurface::Full);
+        auto addFn = registry.getTool("add_function");
+        ASSERT_NE(addFn, nullptr);
+
+        auto const sysRes = coro::sync_wait(addFn->execute(
+          {{"name", "HeatExchanger"}, {"type", "system"}}, io::CancellationToken{}));
+        ASSERT_TRUE(sysRes["success"].get<bool>());
+        std::string const sysId = sysRes["nodeId"].get<std::string>();
+        EXPECT_EQ(graph.phase(), DesignPhase::DecomposeFunctions);
+        EXPECT_GE(notifications, 1);
+
+        auto const comp1Res = coro::sync_wait(addFn->execute(
+          {{"name", "Core"}, {"type", "component"}, {"parentNodeId", sysId}},
+          io::CancellationToken{}));
+        ASSERT_TRUE(comp1Res["success"].get<bool>());
+        std::string const comp1Id = comp1Res["nodeId"].get<std::string>();
+
+        auto const chainedRes = coro::sync_wait(addFn->execute(
+          {{"name", "Manifold"}, {"type", "component"}, {"parentNodeId", comp1Id}},
+          io::CancellationToken{}));
+        EXPECT_FALSE(chainedRes["success"].get<bool>());
+        EXPECT_NE(chainedRes["error"].get<std::string>().find("Cannot nest"), std::string::npos);
+
+        auto const siblingRes = coro::sync_wait(addFn->execute(
+          {{"name", "Manifold"},
+           {"type", "component"},
+           {"parentNodeId", sysId},
+           {"addressedRequirements", {"req_1"}}},
+          io::CancellationToken{}));
+        EXPECT_TRUE(siblingRes["success"].get<bool>());
+    }
 } // namespace gladius::design::tests

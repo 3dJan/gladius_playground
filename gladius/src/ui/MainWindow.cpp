@@ -1325,6 +1325,8 @@ namespace gladius::ui
                     resetEditorState();
                     m_renderWindow.invalidateViewDuetoModelUpdate();
                     m_renderWindow.centerView();
+                    m_agentPanels.onDocumentOpened(
+                      m_currentAssemblyFileName.value_or(std::filesystem::path{}));
                 }
                 m_asyncLoadState = AsyncLoadState::Idle;
                 // Push persisted mesh-SDF settings (method, β, etc.) into the
@@ -2990,6 +2992,7 @@ namespace gladius::ui
         {
             return saveAs();
         }
+        m_agentPanels.syncSessionToDocument();
         enqueueNativeSave(m_currentAssemblyFileName.value());
         m_agentPanels.onDocumentSaved(m_currentAssemblyFileName.value());
         return true;
@@ -3030,6 +3033,7 @@ namespace gladius::ui
             return false;
         }
 
+        m_agentPanels.syncSessionToDocument();
         auto const sourcePath = m_currentAssemblyFileName.value_or(std::filesystem::path{});
         auto downloadName = sourcePath.empty() ? std::filesystem::path{"gladius-model.3mf"}
                                                : sourcePath.filename();

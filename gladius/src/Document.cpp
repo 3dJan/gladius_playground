@@ -1084,6 +1084,7 @@ namespace gladius
             m_modelFileName.clear();
             m_3mfmodel.reset();
         }
+        setAgentSessionJson("");
         {
             std::lock_guard<std::mutex> lock(m_resourceDependencyGraphMutex);
             m_resourceDependencyGraph.reset();
@@ -1119,6 +1120,7 @@ namespace gladius
             m_modelFileName.clear();
             m_3mfmodel.reset();
         }
+        setAgentSessionJson("");
         {
             std::lock_guard<std::mutex> lock(m_resourceDependencyGraphMutex);
             m_resourceDependencyGraph.reset();
@@ -2608,36 +2610,55 @@ namespace gladius
             bool const webGpuSelected =
               m_backendRuntime != nullptr &&
               m_backendRuntime->getBackendKind() == compute::ComputeBackendKind::WebGPU;
-            if (writeThumbnail && !webGpuSelected && m_core)
+            if (writeThumbnail)
             {
-#if defined(GLADIUS_ENABLE_OPENCL)
+                if (webGpuSelected)
                 {
-                    auto computeToken = m_core->waitForComputeToken();
-
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                    try
                     {
-                        // Refresh the graph for the thumbnail under the assembly token. It is
-                        // released before the GPU work below, which keeps the compute -> assembly
-                        // order and never holds the assembly while the GPU renders.
-                        auto assemblyToken = waitForAssemblyToken();
-                        updateParameterRegistration();
-                        updateParameter();
-                        updateFlatAssembly();
+                        auto const image = createThumbnailPng(256u, 256u);
+                        thumbnailPng.assign(image.data.begin(), image.data.end());
                     }
-
-                    m_core->tryRefreshProgramProtected(getFlatAssembly());
-
-                    if (m_core->prepareImageRendering())
-                    {
-                        thumbnailPng = renderOpenClThumbnailPng(*m_core, std::nullopt).data;
-                    }
-                    else
+                    catch (...)
                     {
                         writeThumbnail = false;
                     }
-                }
 #else
-                writeThumbnail = false;
+                    writeThumbnail = false;
 #endif
+                }
+                else if (m_core)
+                {
+#if defined(GLADIUS_ENABLE_OPENCL)
+                    {
+                        auto computeToken = m_core->waitForComputeToken();
+
+                        {
+                            // Refresh the graph for the thumbnail under the assembly token. It is
+                            // released before the GPU work below, which keeps the compute -> assembly
+                            // order and never holds the assembly while the GPU renders.
+                            auto assemblyToken = waitForAssemblyToken();
+                            updateParameterRegistration();
+                            updateParameter();
+                            updateFlatAssembly();
+                        }
+
+                        m_core->tryRefreshProgramProtected(getFlatAssembly());
+
+                        if (m_core->prepareImageRendering())
+                        {
+                            thumbnailPng = renderOpenClThumbnailPng(*m_core, std::nullopt).data;
+                        }
+                        else
+                        {
+                            writeThumbnail = false;
+                        }
+                    }
+#else
+                    writeThumbnail = false;
+#endif
+                }
             }
 
             // Serialize from an immutable snapshot: the live document stays readable for the UI
@@ -2775,6 +2796,18 @@ namespace gladius
         throw std::runtime_error("Thumbnail generation is unavailable for the selected backend");
     }
 
+    void Document::setAgentSessionJson(std::string json)
+    {
+        std::lock_guard<std::mutex> lock(m_agentSessionMutex);
+        m_agentSessionJson = std::move(json);
+    }
+
+    std::string Document::getAgentSessionJson() const
+    {
+        std::lock_guard<std::mutex> lock(m_agentSessionMutex);
+        return m_agentSessionJson;
+    }
+
     io::SaveSnapshot Document::createSaveSnapshot() const
     {
         auto assemblyToken = waitForAssemblyToken();
@@ -2795,6 +2828,32 @@ namespace gladius
         auto modelCopy = wrapper->CreateModel();
         auto reader = modelCopy->QueryReader("3mf");
         reader->ReadFromBuffer(buffer);
+
+        std::string const agentJson = getAgentSessionJson();
+        if (!agentJson.empty())
+        {
+            auto metaGroup = modelCopy->GetMetaDataGroup();
+            if (metaGroup)
+            {
+                bool updated = false;
+                auto const metaCount = metaGroup->GetMetaDataCount();
+                for (Lib3MF_uint32 i = 0; i < metaCount; ++i)
+                {
+                    auto meta = metaGroup->GetMetaData(i);
+                    if (meta && meta->GetNameSpace() == "gladius"
+                        && meta->GetName() == "agent-session")
+                    {
+                        meta->SetValue(agentJson);
+                        updated = true;
+                        break;
+                    }
+                }
+                if (!updated)
+                {
+                    metaGroup->AddMetaData("gladius", "agent-session", agentJson, "xs:string", true);
+                }
+            }
+        }
 
         io::SaveSnapshot snapshot;
         snapshot.assembly = std::make_shared<nodes::Assembly>(*m_assembly);

@@ -1000,11 +1000,11 @@ namespace gladius::ui
 
             int w = 0;
             int h = 0;
-            unsigned int const texId =
+            std::uintptr_t const texId =
               m_previewTexture ? m_previewTexture(key, ref.pngBytes, w, h) : 0u;
             if (texId != 0)
             {
-                ImGui::Image(static_cast<ImTextureID>(static_cast<intptr_t>(texId)),
+                ImGui::Image(static_cast<ImTextureID>(texId),
                              ImVec2(48.f, 48.f));
                 ImGui::SameLine();
             }
@@ -1051,12 +1051,12 @@ namespace gladius::ui
                     ImGui::TableNextColumn();
                     int rw = 0;
                     int rh = 0;
-                    unsigned int const refTex =
+                    std::uintptr_t const refTex =
                       m_previewTexture ? m_previewTexture("ref_" + ref->id, ref->pngBytes, rw, rh)
                                        : 0u;
                     if (refTex != 0)
                     {
-                        ImGui::Image(static_cast<ImTextureID>(static_cast<intptr_t>(refTex)),
+                        ImGui::Image(static_cast<ImTextureID>(refTex),
                                      ImVec2(140.f, 140.f));
                     }
                     else
@@ -1065,7 +1065,7 @@ namespace gladius::ui
                     }
 
                     ImGui::TableNextColumn();
-                    unsigned int vpTex = 0u;
+                    std::uintptr_t vpTex = 0u;
                     if (auto const active = m_graph->activeConfiguration();
                         active.has_value() && !active->previewPng.empty() && m_previewTexture)
                     {
@@ -1075,7 +1075,7 @@ namespace gladius::ui
                     }
                     if (vpTex != 0)
                     {
-                        ImGui::Image(static_cast<ImTextureID>(static_cast<intptr_t>(vpTex)),
+                        ImGui::Image(static_cast<ImTextureID>(vpTex),
                                      ImVec2(140.f, 140.f));
                     }
                     else

@@ -119,11 +119,12 @@ namespace gladius::ui
             metrics.confirmationHeight = lines * ImGui::GetTextLineHeightWithSpacing()
                                        + ImGui::GetFrameHeight() + style.ItemSpacing.y * 2.f;
         }
-        metrics.errorLineHeight = m_lastError.empty()
+        std::string const activeError = !m_lastError.empty() ? errorSummary() : m_lastToolError;
+        metrics.errorLineHeight = activeError.empty()
                                     ? 0.f
                                     : std::max(
                                         1.f,
-                                        std::ceil(ImGui::CalcTextSize(errorSummary().c_str(),
+                                        std::ceil(ImGui::CalcTextSize(activeError.c_str(),
                                                                       nullptr,
                                                                       true)
                                                     .x
@@ -388,26 +389,42 @@ namespace gladius::ui
 
     void AgentPanels::renderErrorLine()
     {
-        if (m_lastError.empty())
+        if (m_lastError.empty() && m_lastToolError.empty())
         {
             return;
         }
+        bool const isFatal = !m_lastError.empty();
         // Show what the user can act on; the raw provider text stays in Developer diagnostics.
-        std::string const text = errorSummary();
+        std::string const text = isFatal ? errorSummary() : m_lastToolError;
         ImGui::PushTextWrapPos(ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x);
-        ImGui::TextColored(colorError(), "%s", text.c_str());
+        ImGui::TextColored(isFatal ? colorError() : colorWarn(), "%s", text.c_str());
         ImGui::PopTextWrapPos();
         if (ImGui::IsItemHovered())
         {
-            ImGui::SetTooltip("%s", m_lastError.c_str());
+            if (isFatal)
+            {
+                ImGui::SetTooltip("%s", m_lastError.c_str());
+            }
+            else if (!m_lastToolErrorHint.empty())
+            {
+                ImGui::SetTooltip("%s", m_lastToolErrorHint.c_str());
+            }
         }
-        if (m_lastProviderError.isSettingsFixable())
+        if (isFatal && m_lastProviderError.isSettingsFixable())
         {
             ImGui::SameLine();
             if (ImGui::SmallButton("Configure providers"))
             {
                 m_showSettings = true;
             }
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Dismiss##err"))
+        {
+            m_lastError.clear();
+            m_lastToolError.clear();
+            m_lastToolErrorHint.clear();
+            m_lastProviderError = {};
         }
     }
 
@@ -416,6 +433,8 @@ namespace gladius::ui
         m_conversation.clear();
         m_activityLog.clear();
         m_lastError.clear();
+        m_lastToolError.clear();
+        m_lastToolErrorHint.clear();
         m_lastProviderError = {};
         m_pendingLimitKind.reset();
         m_pendingLimitError.clear();

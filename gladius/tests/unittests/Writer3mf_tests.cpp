@@ -120,4 +120,25 @@ namespace gladius_tests
         EXPECT_THAT(writtenNames, ::testing::AllOf(::testing::Contains("main"),
                                                   ::testing::Contains("sphere")));
     }
+
+    TEST(Writer3mfTest, SaveAndLoad_PreservesEmbeddedAgentSessionJson)
+    {
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document doc{logger};
+        doc.newModel();
+        std::string const sessionPayload = R"({"version":1,"designGraph":{"goal":"Test clamp"}})";
+        doc.setAgentSessionJson(sessionPayload);
+
+        std::filesystem::path const tempFile =
+          std::filesystem::temp_directory_path() / "gladius_agent_session_roundtrip_test.3mf";
+        std::filesystem::remove(tempFile);
+
+        doc.saveAs(tempFile, false);
+
+        Document loaded{logger};
+        loaded.load(tempFile);
+        EXPECT_EQ(loaded.getAgentSessionJson(), sessionPayload);
+
+        std::filesystem::remove(tempFile);
+    }
 } // namespace gladius_tests
