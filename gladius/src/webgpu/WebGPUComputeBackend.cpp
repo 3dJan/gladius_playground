@@ -659,7 +659,9 @@ fn sample_precomputed_sdf(position: vec3<f32>) -> f32 {
         // Keep the explicit allocation guard, but allow common desktop viewport sizes such as
         // 3685x1855 (approximately 6.8 million pixels).
         constexpr std::size_t MAX_FRAME_PIXELS = 10u * 1024u * 1024u;
-        constexpr std::uint32_t MAX_FRAME_RAY_STEPS = 2048u;
+        // Single source of truth with the UI slider and MCP clamping, so a configured budget
+        // can never be rejected by this guard.
+        constexpr std::uint32_t MAX_FRAME_RAY_STEPS = compute::MAX_RAY_STEPS;
 
         std::string toString(wgpu::StringView const value)
         {
@@ -1560,8 +1562,8 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                 }
                 if (request.maxRaySteps > MAX_FRAME_RAY_STEPS)
                 {
-                    throw std::invalid_argument(
-                      "WebGPU frame maxRaySteps exceeds the supported limit of 2048");
+                    throw std::invalid_argument("WebGPU frame maxRaySteps exceeds the supported limit of " +
+                                                std::to_string(MAX_FRAME_RAY_STEPS));
                 }
                 if (request.width > MAX_FRAME_DIMENSION || request.height > MAX_FRAME_DIMENSION)
                 {
@@ -1634,7 +1636,20 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                   .clippingBoxMax = {},
                   .translucencyParams = request.translucencyParams,
                   .cameraProjectionAndReserved = {
-                    static_cast<std::uint32_t>(request.projection), 0u, 0u, 0u}};
+                    static_cast<std::uint32_t>(request.projection),
+                    request.planeIntersectionMode,
+                    0u,
+                    0u},
+                  .planeOriginAndGridSpacing = {
+                    request.planeOriginMm[0],
+                    request.planeOriginMm[1],
+                    request.planeOriginMm[2],
+                    request.planeGridSpacingMm},
+                  .planeNormalAndReserved = {
+                    request.planeNormal[0],
+                    request.planeNormal[1],
+                    request.planeNormal[2],
+                    0.0f}};
                 if (request.modelBounds.has_value())
                 {
                     uniforms.clippingBoxMin = {request.modelBounds->min[0],

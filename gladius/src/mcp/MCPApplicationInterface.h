@@ -294,6 +294,20 @@ namespace gladius
                                       const nlohmann::json & renderSettings = {}) = 0;
 
         /**
+         * @brief Render an orthographic plane intersection view to a PNG file
+         * @param outputPath File path where to save the rendered PNG
+         * @param options Plane intersection parameters
+         * @return JSON response with success status and plane/scale metadata
+         */
+        virtual nlohmann::json renderPlaneIntersection(const std::string & outputPath,
+                                                       const nlohmann::json & options = {})
+        {
+            (void) outputPath;
+            (void) options;
+            return {{"success", false}, {"error", "Plane intersection rendering not implemented"}};
+        }
+
+        /**
          * @brief Generate a thumbnail image of the current model
          * @param outputPath File path where to save the thumbnail
          * @param size Thumbnail size in pixels (square image) (default: 256)

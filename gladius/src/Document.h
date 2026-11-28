@@ -33,6 +33,7 @@ namespace gladius::compute
 #include "io/MeshExportJob.h"
 #include "io/MeshExportRequest.h"
 #include "io/SurfaceExtractionOptions.h"
+#include "slicer/GridContourBuilder.h"
 #include "nodes/Assembly.h"
 #include "nodes/BuildItem.h"
 #include "nodes/IssueList.h"
@@ -227,8 +228,9 @@ namespace gladius
         /// @brief Renders and encodes a thumbnail using the selected backend.
         [[nodiscard]] PlainImage createThumbnailPng(std::uint32_t size = 256);
         /// @brief Renders a PNG using the selected backend and requested view.
-        /// @param settings backend-neutral settings; only the translucency part is applied to an
-        ///        OpenCL core, because that backend keeps its rendering settings in its resources.
+        /// @param settings backend-neutral settings; only the translucency and ray-march parts are
+        ///        applied to an OpenCL core, because that backend keeps its rendering settings in
+        ///        its resources.
         [[nodiscard]] PlainImage createThumbnailPng(
           std::uint32_t width,
           std::uint32_t height,
@@ -355,6 +357,13 @@ namespace gladius
                                                                                                             nodes::SliceParameter const & sliceParameter,
                                                                                                             std::optional<compute::RenderBounds> modelBounds =
                                                                                                                 std::nullopt);
+
+        /// Evaluates a 2D XY signed-distance grid at height @p z (mm) over @p clippingArea
+        /// using the active backend, for plane-intersection inspection and validation.
+        [[nodiscard]] std::optional<slicer::SdfGrid> sampleSdfSlice(float z,
+                                                                    float4 clippingArea,
+                                                                    int width = 128,
+                                                                    int height = 128);
 
         /// Runs a blocking analytic bounds probe on the WebGPU backend for the current
         /// flattened assembly. Returns std::nullopt when no WebGPU bounds service is

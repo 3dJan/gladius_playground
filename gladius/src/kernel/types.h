@@ -220,13 +220,26 @@ struct RenderingSettings // Note that the alignment has to be considered
 
     /// Upper bound on shaded surfaces per ray while translucency is active.
     float translucencyMaxSurfaces;
+
+    /// Upper bound on primary-ray march steps. Guards against unbounded solids and grazing
+    /// rays, but must stay high enough that deep or near-tangent rays still converge.
+    float rayMarchMaxSteps;
+
+    /// Step budget for interactive preview dispatches. Preview paths copy the settings and
+    /// replace @c rayMarchMaxSteps with this value before dispatching, so it never reaches the
+    /// marcher as-is. <= 0 selects a derived fraction of @c rayMarchMaxSteps.
+    float rayMarchPreviewMaxSteps;
+
+    /// Distance (mm) a primary ray may travel before it is given up on. Rays leaving the
+    /// build volume without hitting anything stop here instead of marching to infinity.
+    float rayMarchMaxTravelDistance;
 };
 
 #ifdef COMPILING_FOR_HOST
 // Lock down the host/device layout: every member is 4 bytes and tightly packed,
 // so any future field additions in this struct must be mirrored in every OpenCL
 // translation unit that declares the same struct (see kernel/sdf.cl and friends).
-static_assert(sizeof(RenderingSettings) == 17 * sizeof(float),
+static_assert(sizeof(RenderingSettings) == 20 * sizeof(float),
               "RenderingSettings layout drift: update kernel-side declarations and bump this assert.");
 #endif
 

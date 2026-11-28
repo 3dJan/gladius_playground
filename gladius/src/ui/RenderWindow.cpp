@@ -28,6 +28,7 @@
 #include "compute/ComputeBackendSettings.h"
 #include "compute/ComputeRendererFactory.h"
 #include "compute/OpenCLRenderRequestFactory.h"
+#include "compute/RayMarchConfig.h"
 #include "imgui.h"
 #include "render/AdaptivePreviewQuality.h"
 #include "render/DisplayFrameSelector.h"
@@ -259,6 +260,7 @@ namespace gladius::ui
             {
                 auto settings = core.getResourceContext()->getRenderingSettings();
                 settings.approximation = AM_FULL_MODEL;
+                compute::selectPreviewRayMarchBudget(settings);
                 settings.flags |= RF_DISABLE_SHADOWS | RF_DISABLE_AO;
                 bool const advanced = core.renderSceneComputeOnlyWithSettings(
                   commandQueue,

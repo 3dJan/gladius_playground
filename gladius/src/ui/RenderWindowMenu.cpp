@@ -227,6 +227,12 @@ namespace gladius::ui
                                   invalidateView();
                               }
 
+                              if (renderRayMarchMenuSection())
+                              {
+                                  settingsChanged = true;
+                                  invalidateViewDueToRenderSettingsChange();
+                              }
+
                               if (includeAdvancedOptions)
                               {
                                   ImGui::Separator();

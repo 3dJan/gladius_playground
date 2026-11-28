@@ -11,6 +11,8 @@ struct FrameUniforms {
     clipping_box_max: vec4<f32>,
     translucency_params: vec4<f32>,
     camera_projection_and_reserved: vec4<u32>,
+    plane_origin_and_grid_spacing: vec4<f32>,
+    plane_normal_and_reserved: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -387,6 +389,15 @@ fn evaluate_model_cached(position: vec3<f32>) -> vec4<f32> {
     return evaluateModel(position);
 }
 
+fn plane_grid_factor(position: vec3<f32>, spacing: f32, line_width: f32) -> f32 {
+    if (spacing <= 0.0f) {
+        return 0.0f;
+    }
+    let u = abs(fract(position / spacing + 0.5f) - 0.5f) * spacing;
+    let d = min(u.x, min(u.y, u.z));
+    return 1.0f - smoothstep(line_width * 0.5f, line_width * 1.5f, d);
+}
+
 fn evaluate_surface_from_model(position: vec3<f32>, model: vec4<f32>) -> SceneSample {
     var sample = SceneSample(model.w, model.xyz, 1.0f);
     let flags = frame.flags_mode_reserved.x;
@@ -394,6 +405,19 @@ fn evaluate_surface_from_model(position: vec3<f32>, model: vec4<f32>) -> SceneSa
     if ((flags & RF_CUT_OFF_OBJECT) != 0u && has_model_bounds()) {
         let clipping_distance = clipping_box_distance(position, slice_height);
         sample.distance = max(sample.distance, clipping_distance);
+    }
+
+    if (frame.camera_projection_and_reserved.y == 1u) {
+        let plane_dist = dot(position - frame.plane_origin_and_grid_spacing.xyz,
+                             frame.plane_normal_and_reserved.xyz);
+        if (plane_dist > sample.distance) {
+            sample.distance = plane_dist;
+            if (model.w <= 0.0f) {
+                let grid_spacing = frame.plane_origin_and_grid_spacing.w;
+                let g = plane_grid_factor(position, max(grid_spacing, 1.0f), 0.15f);
+                sample.color = mix(sample.color * 0.92f + vec3<f32>(0.08f), vec3<f32>(0.95f, 0.85f, 0.45f), g * 0.35f);
+            }
+        }
     }
 
     if ((flags & RF_SHOW_BUILDPLATE) != 0u) {
@@ -815,6 +839,38 @@ fn shade_for_hit(eye: vec3<f32>,
     return shade_surface(hit_position, ray_direction, hit_sample.color);
 }
 
+fn evaluate_plane_distance_field(position: vec3<f32>) -> vec3<f32> {
+    let sdf = evaluateModel(position).w;
+    let abs_sdf = abs(sdf);
+    let iso_1mm = 1.0f - smoothstep(0.03f, 0.08f, abs(fract(abs_sdf + 0.5f) - 0.5f));
+    let iso_5mm = 1.0f - smoothstep(0.10f, 0.25f, abs(fract(abs_sdf * 0.2f + 0.5f) - 0.5f) * 5.0f);
+
+    var color = vec3<f32>(0.15f, 0.17f, 0.22f);
+    if (sdf < 0.0f) {
+        let depth = clamp(abs_sdf * 0.08f, 0.0f, 1.0f);
+        color = mix(vec3<f32>(0.15f, 0.58f, 0.88f), vec3<f32>(0.05f, 0.22f, 0.48f), depth);
+    } else {
+        let dist = clamp(abs_sdf * 0.04f, 0.0f, 1.0f);
+        color = mix(vec3<f32>(0.42f, 0.26f, 0.16f), vec3<f32>(0.11f, 0.12f, 0.15f), dist);
+    }
+
+    color = mix(color, color * 1.35f + vec3<f32>(0.08f), iso_1mm * 0.35f);
+    color = mix(color, vec3<f32>(0.90f, 0.92f, 0.96f), iso_5mm * 0.45f);
+
+    let grid_spacing = frame.plane_origin_and_grid_spacing.w;
+    if (grid_spacing > 0.0f) {
+        let pixel_span = max(frame.forward_and_horizontal_scale.w / max(frame.right_and_width.w, 1.0f), 0.05f);
+        let major_grid = plane_grid_factor(position, grid_spacing, pixel_span * 1.4f);
+        let minor_grid = plane_grid_factor(position, max(grid_spacing * 0.2f, 1.0f), pixel_span * 0.9f);
+        color = mix(color, vec3<f32>(0.65f, 0.70f, 0.78f), minor_grid * 0.18f);
+        color = mix(color, vec3<f32>(0.85f, 0.90f, 0.98f), major_grid * 0.40f);
+    }
+
+    let zero_line = 1.0f - smoothstep(0.05f, 0.18f, abs_sdf);
+    color = mix(color, vec3<f32>(1.0f, 0.95f, 0.35f), zero_line);
+    return color;
+}
+
 @compute @workgroup_size(16, 16, 1)
 fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let width = u32(frame.right_and_width.w);
@@ -846,6 +902,12 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let pixel_index = (global_id.y + output_row_offset) * row_stride + global_id.x;
     let background = vec3<f32>(0.1f);
     recordMetric(0u, 1u);
+
+    if (frame.camera_projection_and_reserved.y == 2u) {
+        let plane_pos = frame.plane_origin_and_grid_spacing.xyz + right_offset + up_offset;
+        output_pixels[pixel_index] = pack_rgba8(vec4<f32>(evaluate_plane_distance_field(plane_pos), 1.0));
+        return;
+    }
 
     // Rays that provably stay outside the scene AABB cannot hit anything: both the
     // plain and the translucent miss path end on the plain background colour.

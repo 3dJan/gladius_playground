@@ -22,6 +22,7 @@ namespace gladius::design
                                                               "get_model_summary",
                                                               "get_program_snippet",
                                                               "import_library_item",
+                                                              "inspect_plane_intersection",
                                                               "list_library_items",
                                                               "set_program_snippet"};
 
@@ -59,6 +60,7 @@ namespace gladius::design
                                                             "get_node",
                                                             "get_program_snippet",
                                                             "import_library_item",
+                                                            "inspect_plane_intersection",
                                                             "list_library_items",
                                                             "measure_thickness",
                                                             "report_component",
@@ -77,6 +79,7 @@ namespace gladius::design
                                                          "get_model_summary",
                                                          "get_node",
                                                          "get_program_snippet",
+                                                         "inspect_plane_intersection",
                                                          "measure_thickness",
                                                          "reject_variant",
                                                          "set_component_evaluation",

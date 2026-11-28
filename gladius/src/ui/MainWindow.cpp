@@ -43,6 +43,7 @@
 #endif
 #include "compute/ComputeBackendSettings.h"
 #include "compute/ApplicationComputeRuntime.h"
+#include "compute/RayMarchConfig.h"
 #include "compute/types.h"
 #if defined(GLADIUS_ENABLE_WEBGPU)
 #include "webgpu/WebGPUComputeContext.h"
@@ -5331,6 +5332,11 @@ namespace gladius::ui
                 saveSettings(renderSettings.quality, renderSettings.flags);
             }
 
+            auto const rayMarch = m_renderWindow.getRayMarchSettings();
+            renderJson["maxRaySteps"] = rayMarch.maxRaySteps;
+            renderJson["previewMaxRaySteps"] = rayMarch.previewMaxRaySteps;
+            renderJson["maxTravelDistanceMm"] = rayMarch.maxTravelDistanceMm;
+
             m_configManager->setValue("rendering", "settings", renderJson);
         }
 
@@ -5422,6 +5428,48 @@ namespace gladius::ui
         {
             m_renderWindow.setHighQualityRenderingEnabled(highQualityValue->get<bool>());
         }
+
+        auto rayMarch = m_renderWindow.getRayMarchSettings();
+        auto const readSteps = [&renderJson](char const * key,
+                                             std::uint32_t const minValue,
+                                             std::uint32_t const fallback)
+        {
+            auto const value = renderJson.find(key);
+            if (value == renderJson.end() || !value->is_number_integer())
+            {
+                return fallback;
+            }
+            try
+            {
+                return compute::readRayMarchSteps(value->get<std::int64_t>(), minValue, fallback);
+            }
+            catch (nlohmann::json::exception const &)
+            {
+                return fallback;
+            }
+        };
+        rayMarch.maxRaySteps =
+          readSteps("maxRaySteps", compute::MIN_RAY_STEPS, rayMarch.maxRaySteps);
+        rayMarch.previewMaxRaySteps = readSteps("previewMaxRaySteps",
+                                                compute::MIN_PREVIEW_RAY_STEPS,
+                                                rayMarch.previewMaxRaySteps);
+        auto const travelValue = renderJson.find("maxTravelDistanceMm");
+        if (travelValue != renderJson.end() && travelValue->is_number())
+        {
+            try
+            {
+                auto const distance = travelValue->get<float>();
+                if (std::isfinite(distance) && distance > 0.0f)
+                {
+                    rayMarch.maxTravelDistanceMm = distance;
+                }
+            }
+            catch (nlohmann::json::exception const &)
+            {
+                // Ignore malformed numeric values and retain the active distance.
+            }
+        }
+        m_renderWindow.setRayMarchSettings(rayMarch);
 
         auto persistentFlags = currentFlags;
         auto const applyFlag = [&persistentFlags](std::uint32_t const flag, bool const enabled)

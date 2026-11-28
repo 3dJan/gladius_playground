@@ -1282,6 +1282,18 @@ bool gladius::ApplicationMCPAdapter::renderWithCamera(const std::string & output
     return success;
 }
 
+nlohmann::json gladius::ApplicationMCPAdapter::renderPlaneIntersection(
+  const std::string & outputPath,
+  const nlohmann::json & options)
+{
+    auto result = m_renderingTool->renderPlaneIntersection(outputPath, options);
+    if (!result.value("success", false))
+    {
+        m_lastErrorMessage = m_renderingTool->getLastErrorMessage();
+    }
+    return result;
+}
+
 bool gladius::ApplicationMCPAdapter::generateThumbnail(const std::string & outputPath,
                                                        uint32_t size)
 {

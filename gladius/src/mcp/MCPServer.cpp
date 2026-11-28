@@ -1590,6 +1590,18 @@ namespace gladius::mcp
                {"minimum", 10.0},
                {"maximum", 150.0},
                {"description", "Field of view in degrees (default: 45)"}}},
+             {"projection",
+              {{"type", "string"},
+               {"enum", {"perspective", "orthographic"}},
+               {"description", "Camera projection mode (default: perspective)"}}},
+             {"ortho_width_mm",
+              {{"type", "number"},
+               {"minimum", 0.1},
+               {"description", "Orthographic view width in mm (0 = auto-fit to model bounds)"}}},
+             {"ortho_height_mm",
+              {{"type", "number"},
+               {"minimum", 0.1},
+               {"description", "Orthographic view height in mm (0 = derive from aspect ratio)"}}},
              // Flat render parameters
              {"width",
               {{"type", "integer"},
@@ -1618,6 +1630,10 @@ namespace gladius::mcp
                {"description", "Background color [r,g,b,a] (default: [0.2,0.2,0.2,1.0])"}}},
              {"enable_shadows",
               {{"type", "boolean"}, {"description", "Enable shadows (default: true)"}}},
+             {"disable_shadows",
+              {{"type", "boolean"}, {"description", "Disable shadows for clean inspection (default: false)"}}},
+             {"disable_ao",
+              {{"type", "boolean"}, {"description", "Disable ambient occlusion for clean inspection (default: false)"}}},
              {"enable_lighting",
               {{"type", "boolean"}, {"description", "Enable lighting (default: true)"}}},
              {"translucency",
@@ -1653,6 +1669,26 @@ namespace gladius::mcp
                {"minimum", 8},
                {"maximum", 4096},
                {"description", "Guard against rays that never leave the solid (default: 512)"}}},
+             {"max_ray_steps",
+              {{"type", "integer"},
+               {"minimum", 64},
+               {"maximum", 8192},
+               {"description",
+                "Steps a high-quality ray may take before it is given up on (default: 4096). "
+                "Raise it when deep or grazing rays come back unhit."}}},
+             {"preview_max_ray_steps",
+              {{"type", "integer"},
+               {"minimum", 32},
+               {"maximum", 8192},
+               {"description",
+                "Steps an interactive preview ray may take; keeps preview frames cheap "
+                "(default: 800)"}}},
+             {"max_travel_distance_mm",
+              {{"type", "number"},
+               {"minimum", 1.0},
+               {"maximum", 1000000.0},
+               {"description",
+                "How far a primary ray may travel before it is given up on (default: 100000)"}}},
              // Legacy nested objects (backward compatible)
              {"camera_settings",
               {{"type", "object"}, {"description", "Legacy nested camera parameters"}}},
@@ -1671,7 +1707,7 @@ namespace gladius::mcp
               // Build camera_settings: flat params take precedence over nested object
               json cameraSettings = params.value("camera_settings", json::object());
               for (auto const & key :
-                   {"eye_position", "target_position", "up_vector", "field_of_view"})
+                   {"eye_position", "target_position", "up_vector", "field_of_view", "projection"})
               {
                   if (params.contains(key))
                   {
@@ -1695,13 +1731,20 @@ namespace gladius::mcp
                                        "quality",
                                        "background_color",
                                        "enable_shadows",
+                                       "disable_shadows",
+                                       "disable_ao",
+                                       "ortho_width_mm",
+                                       "ortho_height_mm",
                                        "enable_lighting",
                                        "translucency",
                                        "translucency_reference_thickness_mm",
                                        "translucency_interior_step_mm",
                                        "translucency_max_surfaces",
                                        "translucency_transmittance_floor",
-                                       "translucency_max_interior_steps"})
+                                       "translucency_max_interior_steps",
+                                       "max_ray_steps",
+                                       "preview_max_ray_steps",
+                                       "max_travel_distance_mm"})
               {
                   if (params.contains(key))
                   {
@@ -1739,6 +1782,84 @@ namespace gladius::mcp
               {
                   return {{"success", false}, {"error", m_application->getLastErrorMessage()}};
               }
+          });
+
+        registerTool(
+          "render_plane_intersection",
+          "Render an orthographic plane intersection view (axis-aligned preset 'xy'/'xz'/'yz' "
+          "with optional offset_mm, or arbitrary origin_mm + normal) as either a 2D SDF "
+          "distance field or a shaded cross-section, with mm scale bar, coordinate grid, and "
+          "scale metadata.",
+          {{"type", "object"},
+           {"properties",
+            {{"output_path",
+              {{"type", "string"}, {"description", "File path where to save the PNG image"}}},
+             {"preset",
+              {{"type", "string"},
+               {"enum", {"xy", "xz", "yz"}},
+               {"description", "Axis-aligned plane preset (omit for arbitrary origin_mm + normal)"}}},
+             {"offset_mm",
+              {{"type", "number"},
+               {"description", "Plane offset along preset normal axis in mm (defaults to model center)"}}},
+             {"origin_mm",
+              {{"type", "array"},
+               {"items", {{"type", "number"}}},
+               {"minItems", 3},
+               {"maxItems", 3},
+               {"description", "Plane origin [x, y, z] in mm for arbitrary planes"}}},
+             {"normal",
+              {{"type", "array"},
+               {"items", {{"type", "number"}}},
+               {"minItems", 3},
+               {"maxItems", 3},
+               {"description", "Plane normal [nx, ny, nz] for arbitrary planes"}}},
+             {"mode",
+              {{"type", "string"},
+               {"enum", {"distance_field", "shaded"}},
+               {"description", "Rendering mode: 'distance_field' (default) or 'shaded'"}}},
+             {"width",
+              {{"type", "integer"},
+               {"minimum", 64},
+               {"maximum", 2048},
+               {"description", "Image width in pixels (default: 512)"}}},
+             {"height",
+              {{"type", "integer"},
+               {"minimum", 64},
+               {"maximum", 2048},
+               {"description", "Image height in pixels (default: 512)"}}},
+             {"span_mm",
+              {{"type", "number"},
+               {"minimum", 0.0},
+               {"description", "View width in mm (0 = auto-fit to model bounds)"}}},
+             {"grid_spacing_mm",
+              {{"type", "number"},
+               {"minimum", 0.0},
+               {"description", "Coordinate grid spacing in mm (default: 10, 0 = off)"}}},
+             {"draw_scale_bar",
+              {{"type", "boolean"},
+               {"description", "Overlay mm scale bar and XYZ axis triad (default: true)"}}}}},
+           {"required", {"output_path"}}},
+          [this](const json & params) -> json
+          {
+              if (!params.contains("output_path"))
+              {
+                  return {{"success", false}, {"error", "Missing required parameter: output_path"}};
+              }
+              std::string const outputPath = params["output_path"];
+              json result = m_application->renderPlaneIntersection(outputPath, params);
+              if (result.value("success", false))
+              {
+                  auto bytes = readFileBinary(outputPath);
+                  if (!bytes.empty())
+                  {
+                      std::string const b64 = base64Encode(bytes);
+                      result["image_mime_type"] = "image/png";
+                      result["image_base64"] = b64;
+                      result["image_data_url"] = "data:image/png;base64," + b64;
+                      result["image_bytes"] = static_cast<uint32_t>(bytes.size());
+                  }
+              }
+              return result;
           });
 
         // THUMBNAIL GENERATION

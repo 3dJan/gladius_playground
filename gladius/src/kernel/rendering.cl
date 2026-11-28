@@ -183,9 +183,14 @@ if (renderingSettings.z_mm > 0.0001f && (renderingSettings.flags & RF_SHOW_STACK
 struct RayCastResult
 rayCast(float3 eyePosition, float3 rayDirection, float startDistance, bool useDistanceInit, float distanceInitValue, PAYLOAD_ARGS)
 {
-    // Configuration constants
-    int const maxRaySteps = 2000;
-    float const maxTravelDistance = 100000.f;
+    // Configuration constants come from the settings, so the step budget is a user setting
+    // rather than a compile-time clamp. Zero/unset values fall back to the shipped defaults.
+    int const maxRaySteps = renderingSettings.rayMarchMaxSteps > 0.f
+                                ? (int)renderingSettings.rayMarchMaxSteps
+                                : 4096;
+    float const maxTravelDistance = renderingSettings.rayMarchMaxTravelDistance > 0.f
+                                        ? renderingSettings.rayMarchMaxTravelDistance
+                                        : 100000.f;
     float const initialCloseEnough = (renderingSettings.approximation & AM_ONLY_PRECOMPSDF) ? 0.01f : 1.E-3f;
     float closeEnough = initialCloseEnough;
     

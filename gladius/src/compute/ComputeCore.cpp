@@ -34,6 +34,7 @@
 #include "ToOCLVisitor.h"
 #include "compute/ComputeCore.h"
 #include "compute/ManifoldDualContouringProgram.h"
+#include "compute/RayMarchConfig.h"
 #include "gpgpu.h"
 #include "nodes/OptimizeOutputs.h"
 #include "nodes/TranslucencyCodeGenerator.h"
@@ -2312,6 +2313,7 @@ namespace gladius
 
         auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.approximation = AM_ONLY_PRECOMPSDF;
+        compute::selectPreviewRayMarchBudget(inputs.settings);
         inputs.settings.z_mm = m_sliceHeight_mm;
         inputs.settings.time_s = m_resources->getTime_s();
         m_lastUsedApproximation = AM_ONLY_PRECOMPSDF;
@@ -2353,6 +2355,7 @@ namespace gladius
         auto settings = m_resources->getRenderingSettings();
 
         settings.approximation = AM_ONLY_PRECOMPSDF;
+        compute::selectPreviewRayMarchBudget(settings);
         m_lastUsedApproximation = AM_ONLY_PRECOMPSDF;
         m_lastUsedPreviewApproximation = AM_ONLY_PRECOMPSDF;
 
@@ -2395,6 +2398,7 @@ namespace gladius
         }
 
         settings.approximation = AM_ONLY_PRECOMPSDF;
+        compute::selectPreviewRayMarchBudget(settings);
         m_lastUsedApproximation = AM_ONLY_PRECOMPSDF;
         m_lastUsedPreviewApproximation = AM_ONLY_PRECOMPSDF;
 

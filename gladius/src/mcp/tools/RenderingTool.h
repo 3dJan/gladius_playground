@@ -86,6 +86,15 @@ namespace gladius
              */
             nlohmann::json getModelBoundingBox();
 
+            /**
+             * @brief Render an orthographic plane intersection view to a PNG file
+             * @param outputPath Path where to save the rendered PNG
+             * @param options Plane intersection parameters (preset, offset_mm, origin_mm, normal, mode, width, height, span_mm, grid_spacing_mm)
+             * @return JSON response with success status, image path, and plane/scale metadata
+             */
+            nlohmann::json renderPlaneIntersection(const std::string & outputPath,
+                                                   const nlohmann::json & options);
+
           private:
             /**
              * @brief Get validated compute core from current document

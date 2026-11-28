@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../compute/RayMarchConfig.h"
 #include "../../compute/RenderContracts.h"
 #include "../../kernel/types.h"
 #include "RenderUpdateTypes.h"
@@ -50,10 +51,10 @@ namespace gladius::ui::async_rendering
     /// Produces the effective frame render settings for a given WebGPU task type.
     ///
     /// High-quality tasks keep `baseSettings` intact apart from lossless bounds guards.
-    /// `LowResolutionPreview` additionally disables translucency, shadows, and AO and
-    /// caps ray-march steps so parameter and camera edits remain responsive on complex
-    /// models and weaker GPUs.
-    [[nodiscard]] constexpr compute::RenderSettingsSnapshot applyFrameAccelerationSettings(
+    /// `LowResolutionPreview` additionally disables translucency, shadows, and AO, swaps in the
+    /// configured preview step budget and loosens the march so parameter and camera edits remain
+    /// responsive on complex models and weaker GPUs.
+    [[nodiscard]] inline compute::RenderSettingsSnapshot applyFrameAccelerationSettings(
       compute::RenderSettingsSnapshot const & baseSettings,
       RenderTaskType type) noexcept
     {
@@ -61,12 +62,11 @@ namespace gladius::ui::async_rendering
         settings.flags |= chooseFrameAccelerationFlags(type);
         if (type == RenderTaskType::LowResolutionPreview)
         {
-            constexpr std::uint32_t previewMaxRaySteps = 300u;
             constexpr float previewMinNormalOffset = 0.0015f;
             constexpr float previewMaxQuality = 0.5f;
 
             settings.flags &= ~RF_ENABLE_TRANSLUCENCY;
-            settings.maxRaySteps = std::min(settings.maxRaySteps, previewMaxRaySteps);
+            compute::selectPreviewRayMarchBudget(settings);
             settings.normalOffset = std::max(settings.normalOffset, previewMinNormalOffset);
             settings.quality = std::min(settings.quality, previewMaxQuality);
         }

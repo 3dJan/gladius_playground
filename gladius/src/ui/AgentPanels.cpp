@@ -131,23 +131,38 @@ namespace gladius::ui
                   auto const clampedW = static_cast<std::uint32_t>(std::clamp(w, 64, 1024));
                   auto const clampedH = static_cast<std::uint32_t>(std::clamp(h, 64, 1024));
 
+                  std::string effectiveCam = cam;
+                  auto projectionMode = compute::ProjectionMode::Orthographic;
+                  constexpr std::string_view kPerspectivePrefix = "perspective:";
+                  constexpr std::string_view kOrthographicPrefix = "orthographic:";
+                  if (effectiveCam.rfind(kPerspectivePrefix, 0) == 0)
+                  {
+                      projectionMode = compute::ProjectionMode::Perspective;
+                      effectiveCam.erase(0, kPerspectivePrefix.size());
+                  }
+                  else if (effectiveCam.rfind(kOrthographicPrefix, 0) == 0)
+                  {
+                      projectionMode = compute::ProjectionMode::Orthographic;
+                      effectiveCam.erase(0, kOrthographicPrefix.size());
+                  }
+
                   std::optional<compute::RenderCamera> renderCam;
-                  if (!cam.empty() && cam != "default")
+                  if (effectiveCam != "default")
                   {
                       constexpr float kQuarterPi = 0.7853981633974483f;
                       std::pair<float, float> pitchYaw{kQuarterPi * 0.8f, -2.0f};
-                      if (cam == "front")
-                          pitchYaw = {0.06f, -1.5707963f};
-                      else if (cam == "back")
-                          pitchYaw = {0.06f, 1.5707963f};
-                      else if (cam == "top")
-                          pitchYaw = {1.35f, -1.5707963f};
-                      else if (cam == "bottom")
-                          pitchYaw = {-1.35f, -1.5707963f};
-                      else if (cam == "side" || cam == "right")
-                          pitchYaw = {0.06f, -3.1415927f};
-                      else if (cam == "left")
-                          pitchYaw = {0.06f, 0.0f};
+                      if (effectiveCam == "front")
+                          pitchYaw = {0.0f, -1.5707963f};
+                      else if (effectiveCam == "back")
+                          pitchYaw = {0.0f, 1.5707963f};
+                      else if (effectiveCam == "top")
+                          pitchYaw = {1.55f, -1.5707963f};
+                      else if (effectiveCam == "bottom")
+                          pitchYaw = {-1.55f, -1.5707963f};
+                      else if (effectiveCam == "side" || effectiveCam == "right")
+                          pitchYaw = {0.0f, -3.1415927f};
+                      else if (effectiveCam == "left")
+                          pitchYaw = {0.0f, 0.0f};
 
                       BoundingBox bounds{float4{-40.0f, -40.0f, -40.0f, 0.0f},
                                          float4{40.0f, 40.0f, 40.0f, 0.0f}};
@@ -174,11 +189,17 @@ namespace gladius::ui
                         .eyePosition = {eye.x, eye.y, eye.z},
                         .forwardDirection = {matrix.s8, matrix.s9, matrix.sa},
                         .rightDirection = {matrix.s0, matrix.s1, matrix.s2},
-                        .upDirection = {matrix.s4, matrix.s5, matrix.s6}};
+                        .upDirection = {matrix.s4, matrix.s5, matrix.s6},
+                        .projection = projectionMode};
                   }
 
+                  compute::RenderSettingsSnapshot renderSettings{};
+                  renderSettings.flags = compute::RENDER_FLAG_DISABLE_AO |
+                                         compute::RENDER_FLAG_DISABLE_SHADOWS |
+                                         compute::RENDER_FLAG_ENABLE_TRANSLUCENCY;
+
                   auto const png =
-                    m_document->createThumbnailPng(clampedW, clampedH, renderCam, std::nullopt);
+                    m_document->createThumbnailPng(clampedW, clampedH, renderCam, renderSettings);
                   std::vector<std::byte> out(png.data.size());
                   std::transform(png.data.begin(), png.data.end(), out.begin(), [](unsigned char b) {
                       return static_cast<std::byte>(b);

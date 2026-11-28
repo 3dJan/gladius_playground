@@ -2,6 +2,7 @@
 #include "ImageRGBA.h"
 #include "Profiling.h"
 #include "ResourceManager.h"
+#include "compute/RayMarchConfig.h"
 #include "compute/RenderSessionInputs.h"
 #include "compute/TranslucencyConfig.h"
 #include "gpgpu.h"
@@ -40,6 +41,7 @@ namespace gladius
         m_renderingSettings.meshFwnFarFieldFactor = 0.5f;
         // Initialize OpenCL with the same enabled state and knobs as the neutral backend.
         compute::applyTranslucency(m_renderingSettings, compute::TranslucencyConfig{});
+        compute::applyRayMarch(m_renderingSettings, compute::RayMarchConfig{});
 
         initResolutions();
         createBuffer();

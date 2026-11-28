@@ -26,6 +26,7 @@
 #include "io/ShellExporter.h"
 #endif
 #include "compute/ApplicationComputeRuntime.h"
+#include "compute/RayMarchConfig.h"
 #include "compute/TranslucencyConfig.h"
 #if defined(GLADIUS_ENABLE_WEBGPU)
 #include "compute/AnalyticRenderSceneSnapshotFactory.h"
@@ -95,8 +96,8 @@ namespace gladius
 
 #if defined(GLADIUS_ENABLE_OPENCL)
         /**
-         * @brief Renders an OpenCL thumbnail, optionally overriding the translucency part of the
-         * core's rendering settings for this single render only.
+         * @brief Renders an OpenCL thumbnail, optionally overriding the translucency and ray-march
+         * parts of the core's rendering settings for this single render only.
          *
          * The OpenCL backend keeps its rendering settings in its resource context instead of
          * receiving them per dispatch, so a one-off request has to be pushed and popped.
@@ -111,17 +112,25 @@ namespace gladius
             }
 
             auto & renderingSettings = core.getResourceContext()->getRenderingSettings();
-            auto const backup = compute::readTranslucency(renderingSettings);
+            auto const translucencyBackup = compute::readTranslucency(renderingSettings);
+            auto const rayMarchBackup = compute::readRayMarch(renderingSettings);
+            auto const flagsBackup = renderingSettings.flags;
             compute::applyTranslucency(renderingSettings, compute::readTranslucency(*settings));
+            compute::applyRayMarch(renderingSettings, compute::readRayMarch(*settings));
+            renderingSettings.flags |= static_cast<int>(settings->flags);
             try
             {
                 auto const image = core.createThumbnailPng();
-                compute::applyTranslucency(renderingSettings, backup);
+                renderingSettings.flags = flagsBackup;
+                compute::applyTranslucency(renderingSettings, translucencyBackup);
+                compute::applyRayMarch(renderingSettings, rayMarchBackup);
                 return image;
             }
             catch (...)
             {
-                compute::applyTranslucency(renderingSettings, backup);
+                renderingSettings.flags = flagsBackup;
+                compute::applyTranslucency(renderingSettings, translucencyBackup);
+                compute::applyRayMarch(renderingSettings, rayMarchBackup);
                 throw;
             }
         }
@@ -3074,6 +3083,47 @@ namespace gladius
         ContourExtractor offsetGenerator(getSharedLogger());
         return offsetGenerator.generateOffsetContours(sliceParameter.offset, contours);
 #endif
+    }
+
+    std::optional<slicer::SdfGrid> Document::sampleSdfSlice(
+      float z,
+      float4 clippingArea,
+      int width,
+      int height)
+    {
+        if (width < 2 || height < 2)
+        {
+            return std::nullopt;
+        }
+#if defined(GLADIUS_ENABLE_WEBGPU)
+        auto const flatAssembly = getFlatAssembly();
+        if (flatAssembly && flatAssembly->assemblyModel() != nullptr)
+        {
+            if (!m_webGpuContourGenerator)
+            {
+                m_webGpuContourGenerator = std::make_unique<webgpu::WebGPUContourGenerator>();
+            }
+            if (m_webGpuContourGenerator->isAvailable())
+            {
+                auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
+                  *flatAssembly->assemblyModel(), 1u, getResourceManager());
+                if (snapshot.isValid())
+                {
+                    auto baseRequest = webgpu::makeSdfEvaluationRequest(snapshot);
+                    webgpu::ContourGridRequest gridRequest;
+                    gridRequest.zHeight_mm = z;
+                    gridRequest.clippingArea = clippingArea;
+                    gridRequest.width = width;
+                    gridRequest.height = height;
+                    gridRequest.useAdaptiveContour = false;
+                    return m_webGpuContourGenerator->renderSdfGrid(baseRequest, gridRequest);
+                }
+            }
+        }
+#endif
+        (void) z;
+        (void) clippingArea;
+        return std::nullopt;
     }
 
     std::optional<compute::BoundsResult> Document::computeModelBoundsBlocking()

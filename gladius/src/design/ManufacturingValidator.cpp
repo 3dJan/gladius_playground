@@ -283,6 +283,254 @@ namespace gladius::design
                                           std::to_string(report.maxBridgeLengthMm) + " mm");
             }
         }
+
+        void evaluateSdfSlices(std::vector<slicer::SdfGrid> const & slices,
+                               std::vector<float> const & sliceHeightsMm,
+                               std::array<double, 3> const & boundsMin,
+                               std::array<double, 3> const & boundsMax,
+                               PrintabilityLimits const & limits,
+                               ManufacturingReport & report)
+        {
+            if (slices.empty() || slices.size() != sliceHeightsMm.size())
+            {
+                return;
+            }
+
+            if (!report.hasBounds)
+            {
+                report.hasBounds = true;
+                report.boundingBoxMin = boundsMin;
+                report.boundingBoxMax = boundsMax;
+                report.dimensionsMm = {
+                  boundsMax[0] - boundsMin[0], boundsMax[1] - boundsMin[1], boundsMax[2] - boundsMin[2]};
+                report.withinBuildVolume = report.dimensionsMm[0] <= limits.maxBuildVolumeMm[0]
+                                           && report.dimensionsMm[1] <= limits.maxBuildVolumeMm[1]
+                                           && report.dimensionsMm[2] <= limits.maxBuildVolumeMm[2];
+            }
+
+            report.hasSdfPlaneMetrics = true;
+            report.hasMeshMetrics = true;
+            report.sliceCount = slices.size();
+
+            double totalVolume = 0.0;
+            double totalSurfaceArea = 0.0;
+            double minWallThickness = std::numeric_limits<double>::max();
+            double minClearance = std::numeric_limits<double>::max();
+            double totalUnsupportedArea = 0.0;
+            double totalBottomFacingArea = 0.0;
+            double maxBridgeSpan = 0.0;
+
+            double const bedZ = boundsMin[2] + limits.bedZ_ToleranceMm;
+            double const tanOverhang = std::tan(limits.maxOverhangAngleDeg * kPi / 180.0);
+
+            for (std::size_t si = 0; si < slices.size(); ++si)
+            {
+                auto const & grid = slices[si];
+                if (grid.width < 3 || grid.height < 3 ||
+                    grid.values.size() != static_cast<std::size_t>(grid.width) * grid.height)
+                {
+                    continue;
+                }
+
+                double const dx = std::abs(static_cast<double>(grid.cellSizeX()));
+                double const dy = std::abs(static_cast<double>(grid.cellSizeY()));
+                double const cellArea = dx * dy;
+                double const dz = (si + 1 < sliceHeightsMm.size())
+                                    ? std::abs(static_cast<double>(sliceHeightsMm[si + 1] - sliceHeightsMm[si]))
+                                    : (si > 0 ? std::abs(static_cast<double>(sliceHeightsMm[si] - sliceHeightsMm[si - 1]))
+                                              : 1.0);
+
+                auto at = [&](int x, int y) -> float {
+                    return grid.values[static_cast<std::size_t>(y) * grid.width + static_cast<std::size_t>(x)];
+                };
+
+                std::size_t insideCount = 0u;
+                std::size_t boundaryEdges = 0u;
+
+                for (int y = 1; y + 1 < grid.height; ++y)
+                {
+                    for (int x = 1; x + 1 < grid.width; ++x)
+                    {
+                        float const d = at(x, y);
+                        bool const inside = d < 0.0f;
+                        if (inside)
+                        {
+                            ++insideCount;
+                            float const absD = -d;
+                            bool const isLocalMax2D =
+                              absD >= -at(x - 1, y) && absD >= -at(x + 1, y) &&
+                              absD >= -at(x, y - 1) && absD >= -at(x, y + 1);
+                            bool const strictPeakX =
+                              (-at(x - 1, y) < absD && -at(x + 1, y) < absD) ||
+                              (x >= 2 && -at(x - 1, y) == absD && -at(x - 2, y) < absD &&
+                               -at(x + 1, y) < absD);
+                            bool const strictPeakY =
+                              (-at(x, y - 1) < absD && -at(x, y + 1) < absD) ||
+                              (y >= 2 && -at(x, y - 1) == absD && -at(x, y - 2) < absD &&
+                               -at(x, y + 1) < absD);
+                            if (isLocalMax2D && (strictPeakX || strictPeakY) &&
+                                static_cast<double>(absD) > 0.25 * std::min(dx, dy))
+                            {
+                                minWallThickness = std::min(minWallThickness, 2.0 * static_cast<double>(absD));
+                            }
+                        }
+                        else if (d > 0.0f)
+                        {
+                            bool const valleyX =
+                              d <= at(x - 1, y) && d <= at(x + 1, y) &&
+                              (at(x - 1, y) > d || at(x + 1, y) > d);
+                            bool const valleyY =
+                              d <= at(x, y - 1) && d <= at(x, y + 1) &&
+                              (at(x, y - 1) > d || at(x, y + 1) > d);
+                            if ((valleyX || valleyY) && static_cast<double>(d) > 0.25 * std::min(dx, dy))
+                            {
+                                minClearance = std::min(minClearance, 2.0 * static_cast<double>(d));
+                            }
+                        }
+
+                        if ((at(x + 1, y) < 0.0f) != inside)
+                        {
+                            ++boundaryEdges;
+                        }
+                        if ((at(x, y + 1) < 0.0f) != inside)
+                        {
+                            ++boundaryEdges;
+                        }
+                    }
+                }
+
+                totalVolume += static_cast<double>(insideCount) * cellArea * dz;
+                totalSurfaceArea += static_cast<double>(boundaryEdges) * 0.5 * (dx + dy) * dz;
+
+                if (si > 0 && static_cast<double>(sliceHeightsMm[si]) > bedZ)
+                {
+                    auto const & below = slices[si - 1];
+                    if (below.width == grid.width && below.height == grid.height &&
+                        below.values.size() == grid.values.size())
+                    {
+                        double const prevDz =
+                          std::abs(static_cast<double>(sliceHeightsMm[si] - sliceHeightsMm[si - 1]));
+                        double const supportRadius = prevDz * tanOverhang;
+                        int const radX = std::max(0, static_cast<int>(std::ceil(supportRadius / std::max(dx, 1e-6))));
+                        int const radY = std::max(0, static_cast<int>(std::ceil(supportRadius / std::max(dy, 1e-6))));
+
+                        double minUnsupX = std::numeric_limits<double>::max();
+                        double maxUnsupX = std::numeric_limits<double>::lowest();
+                        double minUnsupY = std::numeric_limits<double>::max();
+                        double maxUnsupY = std::numeric_limits<double>::lowest();
+                        bool anyUnsupported = false;
+
+                        for (int y = 0; y < grid.height; ++y)
+                        {
+                            for (int x = 0; x < grid.width; ++x)
+                            {
+                                if (at(x, y) >= 0.0f)
+                                {
+                                    continue;
+                                }
+                                auto const idx = static_cast<std::size_t>(y) * grid.width + static_cast<std::size_t>(x);
+                                if (below.values[idx] < 0.0f)
+                                {
+                                    continue;
+                                }
+                                totalBottomFacingArea += cellArea;
+                                bool supported = false;
+                                for (int oy = -radY; oy <= radY && !supported; ++oy)
+                                {
+                                    int const ny = y + oy;
+                                    if (ny < 0 || ny >= below.height)
+                                    {
+                                        continue;
+                                    }
+                                    for (int ox = -radX; ox <= radX; ++ox)
+                                    {
+                                        int const nx = x + ox;
+                                        if (nx < 0 || nx >= below.width)
+                                        {
+                                            continue;
+                                        }
+                                        double const dist = std::hypot(ox * dx, oy * dy);
+                                        if (dist <= supportRadius + 0.5 * std::max(dx, dy) &&
+                                            below.values[static_cast<std::size_t>(ny) * below.width +
+                                                         static_cast<std::size_t>(nx)] < 0.0f)
+                                        {
+                                            supported = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!supported)
+                                {
+                                    totalUnsupportedArea += cellArea;
+                                    anyUnsupported = true;
+                                    double const wx = static_cast<double>(grid.clippingArea.x) + x * dx;
+                                    double const wy = static_cast<double>(grid.clippingArea.y) + y * dy;
+                                    minUnsupX = std::min(minUnsupX, wx);
+                                    maxUnsupX = std::max(maxUnsupX, wx);
+                                    minUnsupY = std::min(minUnsupY, wy);
+                                    maxUnsupY = std::max(maxUnsupY, wy);
+                                }
+                            }
+                        }
+                        if (anyUnsupported)
+                        {
+                            double const span = std::hypot(maxUnsupX - minUnsupX, maxUnsupY - minUnsupY);
+                            maxBridgeSpan = std::max(maxBridgeSpan, span);
+                        }
+                    }
+                }
+            }
+
+            report.volumeMm3 = totalVolume;
+            report.surfaceAreaMm2 = totalSurfaceArea;
+            if (minWallThickness < std::numeric_limits<double>::max())
+            {
+                report.minWallThicknessMm = minWallThickness;
+            }
+            if (minClearance < std::numeric_limits<double>::max())
+            {
+                report.minClearanceMm = minClearance;
+            }
+            report.unsupportedOverhangAreaMm2 = totalUnsupportedArea;
+            report.overhangRatio =
+              (totalBottomFacingArea > 1e-9) ? (totalUnsupportedArea / totalBottomFacingArea) : 0.0;
+            report.maxBridgeLengthMm = maxBridgeSpan;
+
+            if (report.minWallThicknessMm > 0.0)
+            {
+                if (report.minWallThicknessMm >= limits.minWallThicknessMm)
+                {
+                    report.passedChecks.push_back("Minimum wall thickness >= " +
+                                                  std::to_string(limits.minWallThicknessMm) + " mm");
+                }
+                else
+                {
+                    report.warnings.push_back("Thin wall detected: " +
+                                              std::to_string(report.minWallThicknessMm) + " mm < " +
+                                              std::to_string(limits.minWallThicknessMm) + " mm");
+                }
+            }
+
+            if (report.overhangRatio <= limits.maxUnsupportedOverhangRatio)
+            {
+                report.passedChecks.push_back("Unsupported overhang ratio within limit");
+            }
+            else
+            {
+                report.warnings.push_back("Excessive unsupported overhang ratio: " +
+                                          std::to_string(report.overhangRatio * 100.0) + "%");
+            }
+
+            if (report.maxBridgeLengthMm <= limits.maxBridgeLengthMm)
+            {
+                report.passedChecks.push_back("Bridge spans within printable limit");
+            }
+            else
+            {
+                report.warnings.push_back("Long unsupported bridge span: " +
+                                          std::to_string(report.maxBridgeLengthMm) + " mm");
+            }
+        }
     } // namespace
 
     nlohmann::json ManufacturingReport::toJson() const
@@ -292,6 +540,8 @@ namespace gladius::design
                 {"hasBounds", hasBounds},
                 {"withinBuildVolume", withinBuildVolume},
                 {"hasMeshMetrics", hasMeshMetrics},
+                {"hasSdfPlaneMetrics", hasSdfPlaneMetrics},
+                {"sliceCount", sliceCount},
                 {"boundingBoxMin", boundingBoxMin},
                 {"boundingBoxMax", boundingBoxMax},
                 {"dimensionsMm", dimensionsMm},
@@ -362,6 +612,20 @@ namespace gladius::design
         return report;
     }
 
+    ManufacturingReport ManufacturingValidator::analyzeSdfSlices(
+      std::vector<slicer::SdfGrid> const & slices,
+      std::vector<float> const & sliceHeightsMm,
+      std::array<double, 3> const & boundsMin,
+      std::array<double, 3> const & boundsMax,
+      PrintabilityLimits const & limits)
+    {
+        ManufacturingReport report;
+        report.valid3mf = !slices.empty();
+        report.renderable = !slices.empty();
+        evaluateSdfSlices(slices, sliceHeightsMm, boundsMin, boundsMax, limits, report);
+        return report;
+    }
+
     ManufacturingReport ManufacturingValidator::analyzeDocument(Document & document,
                                                                 DesignGraph const & graph,
                                                                 PrintabilityLimits const & limits)
@@ -418,8 +682,24 @@ namespace gladius::design
             report.hasBounds = true;
             report.boundingBoxMin = {bbox.min.x, bbox.min.y, bbox.min.z};
             report.boundingBoxMax = {bbox.max.x, bbox.max.y, bbox.max.z};
-            report.dimensionsMm = {
-              bbox.max.x - bbox.min.x, bbox.max.y - bbox.min.y, bbox.max.z - bbox.min.z};
+        }
+        else if (auto const probed = document.computeModelBoundsBlocking();
+                 probed && probed->isUsable() && probed->modelBounds.has_value())
+        {
+            auto const & b = *probed->modelBounds;
+            if (b.min[0] < b.max[0] && b.min[1] < b.max[1] && b.min[2] < b.max[2])
+            {
+                report.hasBounds = true;
+                report.boundingBoxMin = {b.min[0], b.min[1], b.min[2]};
+                report.boundingBoxMax = {b.max[0], b.max[1], b.max[2]};
+            }
+        }
+
+        if (report.hasBounds)
+        {
+            report.dimensionsMm = {report.boundingBoxMax[0] - report.boundingBoxMin[0],
+                                   report.boundingBoxMax[1] - report.boundingBoxMin[1],
+                                   report.boundingBoxMax[2] - report.boundingBoxMin[2]};
             report.withinBuildVolume = report.dimensionsMm[0] <= limits.maxBuildVolumeMm[0]
                                        && report.dimensionsMm[1] <= limits.maxBuildVolumeMm[1]
                                        && report.dimensionsMm[2] <= limits.maxBuildVolumeMm[2];
@@ -431,37 +711,61 @@ namespace gladius::design
             {
                 report.warnings.push_back("Model exceeds build volume limits");
             }
-        }
 
-        try
-        {
-            auto mesh = document.generateMesh();
-            std::size_t const faceCount = mesh.getNumberOfFaces();
-            std::vector<MeshTriangle> triangles;
-            triangles.reserve(faceCount);
-            for (std::size_t i = 0; i < faceCount; ++i)
+            try
             {
-                auto const face = mesh.getFace(i);
-                MeshTriangle tri;
-                tri.normal = {face.normal.x(), face.normal.y(), face.normal.z()};
-                for (int v = 0; v < 3; ++v)
+                constexpr std::size_t kValidationSliceCount = 16u;
+                constexpr int kValidationGridResolution = 128;
+                float const margin = 1.0f;
+                float4 const clippingArea{
+                  static_cast<float>(report.boundingBoxMin[0]) - margin,
+                  static_cast<float>(report.boundingBoxMin[1]) - margin,
+                  static_cast<float>(report.boundingBoxMax[0]) + margin,
+                  static_cast<float>(report.boundingBoxMax[1]) + margin};
+
+                std::vector<slicer::SdfGrid> slices;
+                std::vector<float> sliceHeights;
+                slices.reserve(kValidationSliceCount);
+                sliceHeights.reserve(kValidationSliceCount);
+
+                for (std::size_t i = 0; i < kValidationSliceCount; ++i)
                 {
-                    tri.vertices[v] = {face.vertices[v].x(), face.vertices[v].y(), face.vertices[v].z()};
+                    float const t = (static_cast<float>(i) + 0.5f) /
+                                    static_cast<float>(kValidationSliceCount);
+                    float const z = static_cast<float>(report.boundingBoxMin[2]) +
+                                    t * static_cast<float>(report.dimensionsMm[2]);
+                    auto grid = document.sampleSdfSlice(
+                      z, clippingArea, kValidationGridResolution, kValidationGridResolution);
+                    if (!grid.has_value())
+                    {
+                        slices.clear();
+                        break;
+                    }
+                    slices.push_back(std::move(*grid));
+                    sliceHeights.push_back(z);
                 }
-                triangles.push_back(tri);
+
+                if (!slices.empty())
+                {
+                    evaluateSdfSlices(slices,
+                                      sliceHeights,
+                                      report.boundingBoxMin,
+                                      report.boundingBoxMax,
+                                      limits,
+                                      report);
+                }
             }
-            evaluateMeshMetrics(triangles, limits, report);
-        }
-        catch (...)
-        {
-            // Mesh generation may be unavailable on non-OpenCL/non-OpenVDB backends; bounds and graph checks still apply.
+            catch (...)
+            {
+                // SDF plane sampling may be unavailable on headless/non-GPU documents.
+            }
         }
 
-        // Check parameter-level wall thickness on decomposed variants if mesh thickness wasn't measured.
-        if (!report.hasMeshMetrics)
+        // Check parameter-level wall thickness on decomposed variants if SDF plane metrics weren't measured.
+        if (!report.hasSdfPlaneMetrics)
         {
             report.warnings.push_back(
-              "Mesh metrics unavailable (0 triangles generated); wall thickness, overhang, and bridge checks were not measured");
+              "SDF plane-intersection metrics unavailable; wall thickness, overhang, and bridge checks were not measured");
             for (auto const & [_vid, var] : graph.variants())
             {
                 if (var.status == DesignStatus::Rejected)

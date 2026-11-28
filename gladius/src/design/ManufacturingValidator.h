@@ -3,6 +3,7 @@
 #include "DesignCatalogue.h"
 #include "DesignGraph.h"
 #include "DesignTypes.h"
+#include "../slicer/GridContourBuilder.h"
 
 #include <array>
 #include <cstddef>
@@ -45,6 +46,8 @@ namespace gladius::design
         bool hasBounds = false;
         bool withinBuildVolume = false;
         bool hasMeshMetrics = false;
+        bool hasSdfPlaneMetrics = false;
+        std::size_t sliceCount = 0;
 
         std::array<double, 3> boundingBoxMin{0.0, 0.0, 0.0};
         std::array<double, 3> boundingBoxMax{0.0, 0.0, 0.0};
@@ -79,7 +82,15 @@ namespace gladius::design
         [[nodiscard]] static ManufacturingReport analyzeTriangles(std::vector<MeshTriangle> const & triangles,
                                                                   PrintabilityLimits const & limits = {});
 
-        /// @brief Analyze a live Gladius Document (bounds, 3MF graph validity, renderability, and mesh metrics)
+        /// @brief Analyze a stack of XY SDF plane-intersection slices against printability limits (pure CPU, deterministic)
+        [[nodiscard]] static ManufacturingReport analyzeSdfSlices(
+          std::vector<slicer::SdfGrid> const & slices,
+          std::vector<float> const & sliceHeightsMm,
+          std::array<double, 3> const & boundsMin,
+          std::array<double, 3> const & boundsMax,
+          PrintabilityLimits const & limits = {});
+
+        /// @brief Analyze a live Gladius Document (bounds, 3MF graph validity, renderability, and SDF plane-intersection metrics)
         [[nodiscard]] static ManufacturingReport analyzeDocument(Document & document,
                                                                  DesignGraph const & graph,
                                                                  PrintabilityLimits const & limits = {});

@@ -229,6 +229,8 @@ namespace gladius
         bool renderWithCamera(const std::string & outputPath,
                               const nlohmann::json & cameraSettings = {},
                               const nlohmann::json & renderSettings = {}) override;
+        nlohmann::json renderPlaneIntersection(const std::string & outputPath,
+                                               const nlohmann::json & options = {}) override;
         bool generateThumbnail(const std::string & outputPath, uint32_t size = 256) override;
         nlohmann::json getOptimalCameraPosition() const override;
 

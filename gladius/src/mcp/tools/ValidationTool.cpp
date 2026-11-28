@@ -6,6 +6,8 @@
 #include "ValidationTool.h"
 #include "../../Application.h"
 #include "../../Document.h"
+#include "../../design/DesignGraph.h"
+#include "../../design/ManufacturingValidator.h"
 #include "../EventLogger.h"
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
@@ -228,18 +230,56 @@ namespace gladius
                 return validation;
             }
 
-            validation["overall_status"] = "valid";
-            validation["printable"] = true;
-            validation["manifold"] = true;
-            validation["wall_thickness_ok"] = true;
-            validation["overhangs_acceptable"] = true;
-            validation["supports_needed"] = false;
+            auto document = m_application->getCurrentDocument();
+            if (!document)
+            {
+                validation["success"] = false;
+                validation["error"] = "No active document available";
+                return validation;
+            }
 
-            validation["issues"] = nlohmann::json::array();
-            validation["recommendations"] = nlohmann::json::array();
-            validation["recommendations"].push_back("Consider adding fillets to sharp corners");
-            validation["recommendations"].push_back(
-              "Verify wall thickness meets printer requirements");
+            design::PrintabilityLimits limits;
+            if (constraints.contains("min_wall_thickness_mm") &&
+                constraints["min_wall_thickness_mm"].is_number())
+            {
+                limits.minWallThicknessMm = constraints["min_wall_thickness_mm"].get<double>();
+            }
+            if (constraints.contains("max_overhang_angle_deg") &&
+                constraints["max_overhang_angle_deg"].is_number())
+            {
+                limits.maxOverhangAngleDeg = constraints["max_overhang_angle_deg"].get<double>();
+            }
+            if (constraints.contains("max_bridge_length_mm") &&
+                constraints["max_bridge_length_mm"].is_number())
+            {
+                limits.maxBridgeLengthMm = constraints["max_bridge_length_mm"].get<double>();
+            }
+
+            design::DesignGraph emptyGraph;
+            auto const report =
+              design::ManufacturingValidator::analyzeDocument(*document, emptyGraph, limits);
+
+            bool const wallOk =
+              report.minWallThicknessMm <= 0.0 ||
+              report.minWallThicknessMm >= limits.minWallThicknessMm;
+            bool const overhangsOk =
+              report.overhangRatio <= limits.maxUnsupportedOverhangRatio;
+            bool const bridgesOk = report.maxBridgeLengthMm <= limits.maxBridgeLengthMm;
+            bool const printable =
+              report.valid3mf && report.renderable && report.withinBuildVolume && wallOk &&
+              overhangsOk && bridgesOk;
+
+            validation["success"] = true;
+            validation["overall_status"] = printable ? "valid" : "warnings";
+            validation["printable"] = printable;
+            validation["manifold"] = report.valid3mf;
+            validation["wall_thickness_ok"] = wallOk;
+            validation["overhangs_acceptable"] = overhangsOk;
+            validation["supports_needed"] = !overhangsOk || !bridgesOk;
+            validation["validation_method"] = "sdf_plane_intersection";
+            validation["issues"] = report.warnings;
+            validation["passed_checks"] = report.passedChecks;
+            validation["report"] = report.toJson();
 
             if (!functionNames.empty())
             {

@@ -13,8 +13,22 @@
 
 namespace gladius::compute
 {
-    /// Backend-neutral copy of RF_ENABLE_TRANSLUCENCY from kernel/types.h.
+    /// Backend-neutral copies of RenderingFlags from kernel/types.h.
+    inline constexpr std::uint32_t RENDER_FLAG_CUT_OFF_OBJECT = 1u << 1u;
+    inline constexpr std::uint32_t RENDER_FLAG_SHOW_FIELD = 1u << 2u;
+    inline constexpr std::uint32_t RENDER_FLAG_SHOW_COORDINATE_SYSTEM = 1u << 4u;
+    inline constexpr std::uint32_t RENDER_FLAG_DISABLE_SHADOWS = 1u << 16u;
+    inline constexpr std::uint32_t RENDER_FLAG_DISABLE_AO = 1u << 17u;
     inline constexpr std::uint32_t RENDER_FLAG_ENABLE_TRANSLUCENCY = 1u << 20u;
+
+    /// Ray-march step budget shipped for a high-quality frame, and the range a caller may ask
+    /// for. The upper bound is also the ceiling the WebGPU backend accepts per dispatch.
+    inline constexpr std::uint32_t DEFAULT_RAY_STEPS = 4096u;
+    inline constexpr std::uint32_t DEFAULT_PREVIEW_RAY_STEPS = 800u;
+    inline constexpr float DEFAULT_TRAVEL_DISTANCE_MM = 100000.0f;
+    inline constexpr std::uint32_t MIN_RAY_STEPS = 64u;
+    inline constexpr std::uint32_t MAX_RAY_STEPS = 8192u;
+    inline constexpr std::uint32_t MIN_PREVIEW_RAY_STEPS = 32u;
 
     /**
      * @brief Backend-neutral feature flags exposed by a physical renderer.
@@ -226,8 +240,10 @@ namespace gladius::compute
         float meshFwnFarFieldFactor{};
         float weightDistanceToNeighbor{};
         float weightMidpoint{};
-        std::uint32_t maxRaySteps{2000u};
-        float maxTravelDistance{100000.0f};
+        std::uint32_t maxRaySteps{DEFAULT_RAY_STEPS};
+        /// Step budget used for interactive preview dispatches, always <= @ref maxRaySteps.
+        std::uint32_t previewMaxRaySteps{DEFAULT_PREVIEW_RAY_STEPS};
+        float maxTravelDistance{DEFAULT_TRAVEL_DISTANCE_MM};
         /// Reference thickness used to turn the authored translucency alpha into a
         /// Beer-Lambert attenuation coefficient. Matches the filament optical model.
         float translucencyReferenceThicknessMm{0.44f};
@@ -240,6 +256,21 @@ namespace gladius::compute
         /// Upper bound on shaded surfaces per ray while translucency is active.
         std::uint32_t translucencyMaxSurfaces{8u};
 
+        /// Optional explicit orthographic view-plane width in mm (0 = auto-fit to model bounds).
+        float orthoWidthMm{0.0f};
+        /// Optional explicit orthographic view-plane height in mm (0 = auto-fit from orthoWidthMm/aspect).
+        float orthoHeightMm{0.0f};
+
+        /// Plane-intersection inspection mode:
+        /// 0 = disabled, 1 = shaded half-space clip, 2 = 2D SDF distance field on plane.
+        std::uint32_t planeIntersectionMode{0u};
+        /// World-space point on the intersection plane (mm).
+        std::array<float, 3> planeOriginMm{0.0f, 0.0f, 0.0f};
+        /// Unit normal of the intersection plane; half-space dot(p - origin, normal) <= 0 is kept.
+        std::array<float, 3> planeNormal{0.0f, 0.0f, 1.0f};
+        /// Grid spacing in mm when rendering a coordinate/scale grid overlay on the plane (0 = disabled).
+        float planeGridSpacingMm{10.0f};
+
         [[nodiscard]] bool isValid() const noexcept
         {
             return workgroupShape.isValid() && std::isfinite(timeSeconds) && std::isfinite(sliceHeight) &&
@@ -249,11 +280,16 @@ namespace gladius::compute
                    std::isfinite(meshInflationDistance) && std::isfinite(meshFwnBeta) && meshFwnBeta > 0.0f &&
                    std::isfinite(meshFwnFarFieldFactor) && meshFwnFarFieldFactor >= 0.0f &&
                    std::isfinite(weightDistanceToNeighbor) && std::isfinite(weightMidpoint) &&
-                   maxRaySteps > 0u && std::isfinite(maxTravelDistance) && maxTravelDistance > 0.0f &&
+                   maxRaySteps > 0u && previewMaxRaySteps > 0u &&
+                   std::isfinite(maxTravelDistance) && maxTravelDistance > 0.0f &&
                    std::isfinite(translucencyReferenceThicknessMm) && translucencyReferenceThicknessMm > 0.0f &&
                    std::isfinite(translucencyInteriorStepSize) && translucencyInteriorStepSize > 0.0f &&
                    translucencyMaxInteriorSteps > 0u && std::isfinite(translucencyFloor) &&
-                   translucencyFloor >= 0.0f && translucencyFloor < 1.0f && translucencyMaxSurfaces > 0u;
+                   translucencyFloor >= 0.0f && translucencyFloor < 1.0f && translucencyMaxSurfaces > 0u &&
+                   std::isfinite(orthoWidthMm) && orthoWidthMm >= 0.0f &&
+                   std::isfinite(orthoHeightMm) && orthoHeightMm >= 0.0f &&
+                   planeIntersectionMode <= 2u &&
+                   std::isfinite(planeGridSpacingMm) && planeGridSpacingMm >= 0.0f;
         }
     };
 

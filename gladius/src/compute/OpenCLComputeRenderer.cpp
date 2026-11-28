@@ -70,6 +70,10 @@ namespace gladius::compute
             settings.translucencyMaxInteriorSteps = static_cast<float>(snapshot.translucencyMaxInteriorSteps);
             settings.translucencyFloor = snapshot.translucencyFloor;
             settings.translucencyMaxSurfaces = static_cast<float>(snapshot.translucencyMaxSurfaces);
+            // The kernel marches with a single budget: the caller has already chosen whether
+            // this dispatch is a preview or a full-quality frame.
+            settings.rayMarchMaxSteps = static_cast<float>(snapshot.maxRaySteps);
+            settings.rayMarchMaxTravelDistance = snapshot.maxTravelDistance;
             return settings;
         }
 

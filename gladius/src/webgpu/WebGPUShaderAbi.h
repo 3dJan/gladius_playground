@@ -42,6 +42,8 @@ namespace gladius::webgpu
         /// x: reference thickness in mm, y: interior step size, z: max interior steps, w: transmittance floor.
         std::array<float, 4> translucencyParams{};
         std::array<std::uint32_t, 4> cameraProjectionAndReserved{};
+        std::array<float, 4> planeOriginAndGridSpacing{};
+        std::array<float, 4> planeNormalAndReserved{};
     };
 
     static_assert(alignof(FrameUniforms) == 16u);
@@ -49,7 +51,9 @@ namespace gladius::webgpu
     static_assert(offsetof(FrameUniforms, clippingBoxMax) == 144u);
     static_assert(offsetof(FrameUniforms, translucencyParams) == 160u);
     static_assert(offsetof(FrameUniforms, cameraProjectionAndReserved) == 176u);
-    static_assert(sizeof(FrameUniforms) == 192u);
+    static_assert(offsetof(FrameUniforms, planeOriginAndGridSpacing) == 192u);
+    static_assert(offsetof(FrameUniforms, planeNormalAndReserved) == 208u);
+    static_assert(sizeof(FrameUniforms) == 224u);
 
     /// Number of u32 ray-march metric counters exposed at frame shader binding 10.
     /// Indices 0..8 mirror compute::FrameMetrics; the rest are reserved padding.

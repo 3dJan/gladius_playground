@@ -6,6 +6,7 @@
 #include "../Document.h"
 #include "../agent/Conversation.h"
 #include "../agent/UserDecision.h"
+#include "../compute/PlaneIntersection.h"
 #include "../nodes/Assembly.h"
 
 #include <algorithm>
@@ -307,7 +308,7 @@ namespace gladius::design::detail
     {
         registry.registerSyncTool(
           {"capture_viewport",
-           "Capture the current 3D viewport as a PNG image for visual assessment. Supports camera presets (isometric, front, back, left, right, top, bottom, side) and optional variant/nodeId preview recording.",
+           "Capture the current 3D viewport as a PNG image for visual assessment. Uses orthographic projection without AO or shadows by default for accurate geometric inspection. Supports camera presets (isometric, front, back, left, right, top, bottom, side) and optional variant/nodeId preview recording.",
            {{"type", "object"},
             {"properties",
              {{"width", {{"type", "integer"}}},
@@ -316,6 +317,11 @@ namespace gladius::design::detail
                {{"type", "string"},
                 {"description",
                  "Camera preset: isometric, front, back, left, right, top, bottom, or side"}}},
+              {"projection",
+               {{"type", "string"},
+                {"enum", {"orthographic", "perspective"}},
+                {"description",
+                 "Projection mode (default: orthographic for accurate measurement)"}}},
               {"variant", {{"type", "string"}}},
               {"nodeId", {{"type", "string"}}}}}},
            tools::ToolPolicy::ReadOnly},
@@ -358,7 +364,10 @@ namespace gladius::design::detail
               int const w = args.value("width", 512);
               int const h = args.value("height", 512);
               std::string const cam = args.value("camera", "isometric");
-              auto const png = ctx.captureViewport(w, h, cam);
+              std::string const projection = args.value("projection", "orthographic");
+              std::string const effectiveCam =
+                (projection == "perspective") ? ("perspective:" + cam) : cam;
+              auto const png = ctx.captureViewport(w, h, effectiveCam);
               if (png.empty())
               {
                   return {{"success", false}, {"error", "Viewport capture returned empty image"}};
@@ -372,6 +381,7 @@ namespace gladius::design::detail
                                     {"width", w},
                                     {"height", h},
                                     {"camera", cam},
+                                    {"projection", projection},
                                     {"mimeType", "image/png"},
                                     {"base64", agent::encodeBase64(png)}};
               if (!targetNodeId.empty())
@@ -405,6 +415,124 @@ namespace gladius::design::detail
                   }
               }
               return res;
+          });
+
+        registry.registerSyncTool(
+          {"inspect_plane_intersection",
+           "Render an orthographic plane intersection view of the model (axis-aligned preset 'xy'/'xz'/'yz' with optional offsetMm, or arbitrary originMm + normal) as either a 2D SDF distance field or a shaded cross-section, with mm scale bar, coordinate grid, and scale metadata.",
+           {{"type", "object"},
+            {"properties",
+             {{"preset",
+               {{"type", "string"},
+                {"enum", {"xy", "xz", "yz"}},
+                {"description", "Axis-aligned plane preset (omit for arbitrary originMm + normal)"}}},
+              {"offsetMm",
+               {{"type", "number"},
+                {"description", "Plane offset along preset normal axis in mm (defaults to model center)"}}},
+              {"originMm",
+               {{"type", "array"},
+                {"items", {{"type", "number"}}},
+                {"minItems", 3},
+                {"maxItems", 3},
+                {"description", "Plane origin [x, y, z] in mm for arbitrary planes"}}},
+              {"normal",
+               {{"type", "array"},
+                {"items", {{"type", "number"}}},
+                {"minItems", 3},
+                {"maxItems", 3},
+                {"description", "Plane normal [nx, ny, nz] for arbitrary planes"}}},
+              {"mode",
+               {{"type", "string"},
+                {"enum", {"distance_field", "shaded"}},
+                {"description", "Rendering mode: 'distance_field' (default) or 'shaded' cross-section"}}},
+              {"width", {{"type", "integer"}}},
+              {"height", {{"type", "integer"}}},
+              {"spanMm",
+               {{"type", "number"},
+                {"description", "View width in mm (0 = auto-fit to model bounds)"}}},
+              {"gridSpacingMm",
+               {{"type", "number"},
+                {"description", "Coordinate grid spacing in mm (default: 10, 0 = off)"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (ctx.document == nullptr)
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              try
+              {
+                  compute::PlaneIntersectionSpec spec;
+                  spec.preset = args.value("preset", std::string{});
+                  if (args.contains("offsetMm") && args["offsetMm"].is_number())
+                  {
+                      spec.offsetMm = args["offsetMm"].get<float>();
+                  }
+                  if (args.contains("originMm") && args["originMm"].is_array() &&
+                      args["originMm"].size() == 3u)
+                  {
+                      spec.originMm = {args["originMm"][0].get<float>(),
+                                       args["originMm"][1].get<float>(),
+                                       args["originMm"][2].get<float>()};
+                  }
+                  if (args.contains("normal") && args["normal"].is_array() &&
+                      args["normal"].size() == 3u)
+                  {
+                      spec.normal = {args["normal"][0].get<float>(),
+                                     args["normal"][1].get<float>(),
+                                     args["normal"][2].get<float>()};
+                  }
+                  std::string const modeStr = args.value("mode", std::string{"distance_field"});
+                  spec.mode = (modeStr == "shaded")
+                                ? compute::PlaneIntersectionMode::Shaded
+                                : compute::PlaneIntersectionMode::DistanceField;
+                  spec.width = static_cast<std::uint32_t>(
+                    std::clamp(args.value("width", 512), 64, 1024));
+                  spec.height = static_cast<std::uint32_t>(
+                    std::clamp(args.value("height", 512), 64, 1024));
+                  spec.spanMm = std::max(0.0f, args.value("spanMm", 0.0f));
+                  spec.gridSpacingMm = std::max(0.0f, args.value("gridSpacingMm", 10.0f));
+
+                  compute::RenderBounds renderBounds{.min = {-40.0f, -40.0f, -40.0f},
+                                                     .max = {40.0f, 40.0f, 40.0f}};
+                  if (auto const probed = ctx.document->computeModelBoundsBlocking();
+                      probed && probed->isUsable() && probed->modelBounds.has_value())
+                  {
+                      renderBounds = *probed->modelBounds;
+                  }
+                  else
+                  {
+                      auto const bbox = ctx.document->computeBoundingBox();
+                      if (bbox.min.x < bbox.max.x && bbox.min.y < bbox.max.y &&
+                          bbox.min.z < bbox.max.z)
+                      {
+                          renderBounds = compute::RenderBounds{
+                            .min = {bbox.min.x, bbox.min.y, bbox.min.z},
+                            .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
+                      }
+                  }
+
+                  auto const resolved = compute::resolvePlaneIntersection(spec, renderBounds);
+                  auto image = ctx.document->createThumbnailPng(
+                    resolved.width, resolved.height, resolved.camera, resolved.settings);
+                  if (spec.drawScaleBar)
+                  {
+                      compute::annotatePlaneIntersectionPng(image, resolved);
+                  }
+                  std::vector<std::byte> bytes(image.data.size());
+                  std::transform(image.data.begin(),
+                                 image.data.end(),
+                                 bytes.begin(),
+                                 [](unsigned char b) { return static_cast<std::byte>(b); });
+                  return {{"success", true},
+                          {"mimeType", "image/png"},
+                          {"base64", agent::encodeBase64(bytes)},
+                          {"plane", resolved.toMetadataJson()}};
+              }
+              catch (std::exception const & ex)
+              {
+                  return {{"success", false}, {"error", ex.what()}};
+              }
           });
 
         registry.registerSyncTool(

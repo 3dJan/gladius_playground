@@ -15,6 +15,7 @@
 #include "render/FramePresenter.h"
 #include "render/RealtimeRaymarchController.h"
 #include "render/WebGPUFrameAccelerationPolicy.h"
+#include "RenderRayMarchControls.h"
 #include "RenderTranslucencyControls.h"
 #include <algorithm>
 #include <array>
@@ -109,6 +110,22 @@ namespace gladius::ui
         void setBackendRuntime(compute::IBackendRuntime * runtime);
         [[nodiscard]] compute::RenderSettingsSnapshot & getNeutralRenderSettings() noexcept;
         [[nodiscard]] compute::RenderSettingsSnapshot const & getNeutralRenderSettings() const noexcept;
+
+        /**
+         * @brief Ray-march budgets of the active backend.
+         *
+         * Works for both the OpenGL/OpenCL rendering settings object and the
+         * neutral WebGPU snapshot, so persistence and MCP code can stay
+         * backend-agnostic.
+         */
+        [[nodiscard]] compute::RayMarchConfig getRayMarchSettings() const;
+
+        /**
+         * @brief Apply ray-march budgets to the active backend.
+         *
+         * The caller is responsible for invalidating the view afterwards.
+         */
+        void setRayMarchSettings(compute::RayMarchConfig const & config);
 
         /**
          * @brief Set the document reference for checking loading state
@@ -531,6 +548,17 @@ namespace gladius::ui
          */
         bool renderTranslucencyMenuSection();
 
+        /// @brief Ray-march budgets of whichever render backend currently owns the view.
+        [[nodiscard]] compute::RayMarchConfig readActiveRayMarch() const;
+        /// @brief Push the ray-march budgets back to the owning render backend.
+        /// @return true when a value actually changed
+        bool applyActiveRayMarch(compute::RayMarchConfig const & config);
+        /**
+         * @brief Draw the ray-march budget section of the rendering menu.
+         * @return true when the user changed a value, i.e. the view has to be invalidated
+         */
+        bool renderRayMarchMenuSection();
+
         async_rendering::AsyncRenderFeatureConfig m_asyncConfig{};
         /// The frame workgroup shape stays at the 16x16 default: interleaved A/B runs
         /// (specs/031-webgpu-raymarch-performance) show wider shapes are a net slowdown
@@ -538,8 +566,9 @@ namespace gladius::ui
         compute::RenderSettingsSnapshot m_neutralRenderSettings{
           .flags = RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM | RF_ENABLE_TRANSLUCENCY,
           .normalOffset = 0.0001f,
-          .maxRaySteps = 2000u,
-          .maxTravelDistance = 100000.0f};
+          .maxRaySteps = compute::DEFAULT_RAY_STEPS,
+          .previewMaxRaySteps = compute::DEFAULT_PREVIEW_RAY_STEPS,
+          .maxTravelDistance = compute::DEFAULT_TRAVEL_DISTANCE_MM};
         bool m_neutralSliceHeightInitialized{false};
         async_rendering::NeutralRenderScheduler m_neutralRenderScheduler{
           [this](async_rendering::RenderTaskRequest const & task)

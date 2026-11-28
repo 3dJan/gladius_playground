@@ -1,6 +1,7 @@
 #include "compute/OpenCLRenderRequestFactory.h"
 
 #include "ResourceContext.h"
+#include "compute/RayMarchConfig.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -39,7 +40,14 @@ namespace gladius::compute
 
         auto const eye = resources.getEyePosition();
         auto const & matrix = resources.getModelViewPerspectiveMat();
-        auto const & sourceSettings = resources.getRenderingSettings();
+        auto sourceSettings = resources.getRenderingSettings();
+        // A precomputed-SDF dispatch is an interactive preview, so it marches with the smaller
+        // preview budget instead of the full-quality one.
+        if ((static_cast<unsigned int>(sourceSettings.approximation) &
+             static_cast<unsigned int>(AM_ONLY_PRECOMPSDF)) != 0u)
+        {
+            selectPreviewRayMarchBudget(sourceSettings);
+        }
         auto const aspectRatio = static_cast<float>(viewport.width) / static_cast<float>(viewport.height);
         auto const projection = resources.getCameraProjection();
         auto const horizontalScale = projection == ProjectionMode::Perspective
@@ -54,6 +62,8 @@ namespace gladius::compute
         {
             flags &= ~static_cast<std::uint32_t>(RF_ENABLE_TRANSLUCENCY);
         }
+
+        auto const rayMarch = readRayMarch(sourceSettings);
 
         return RenderRequest{
           .camera = {.eyePosition = {eye.x, eye.y, eye.z},
@@ -75,6 +85,9 @@ namespace gladius::compute
                        .meshFwnFarFieldFactor = sourceSettings.meshFwnFarFieldFactor,
                        .weightDistanceToNeighbor = sourceSettings.weightDistToNb,
                        .weightMidpoint = sourceSettings.weightMidPoint,
+                       .maxRaySteps = rayMarch.maxRaySteps,
+                       .previewMaxRaySteps = rayMarch.previewMaxRaySteps,
+                       .maxTravelDistance = rayMarch.maxTravelDistanceMm,
                        .translucencyReferenceThicknessMm = sourceSettings.translucencyReferenceThicknessMm,
                        .translucencyInteriorStepSize = sourceSettings.translucencyInteriorStepSize,
                        .translucencyMaxInteriorSteps =

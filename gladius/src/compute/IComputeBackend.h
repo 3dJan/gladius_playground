@@ -61,8 +61,8 @@ namespace gladius::compute
         ProjectionMode projection{ProjectionMode::Perspective};
         float horizontalScale{0.5f};
         float verticalScale{0.5f};
-        std::uint32_t maxRaySteps{2000u};
-        float maxTravelDistance{100000.0f};
+        std::uint32_t maxRaySteps{compute::DEFAULT_RAY_STEPS};
+        float maxTravelDistance{compute::DEFAULT_TRAVEL_DISTANCE_MM};
         float timeSeconds{};
         float sliceHeight{};
         float quality{1.0f};
@@ -73,6 +73,11 @@ namespace gladius::compute
         std::array<float, 4> translucencyParams{};
         /// Surfaces shaded per ray while translucency is active; zero selects the shader default.
         std::uint32_t translucencyMaxSurfaces{};
+        /// Plane-intersection inspection mode (0 = off, 1 = shaded clip, 2 = 2D SDF distance field).
+        std::uint32_t planeIntersectionMode{};
+        std::array<float, 3> planeOriginMm{0.0f, 0.0f, 0.0f};
+        std::array<float, 3> planeNormal{0.0f, 0.0f, 1.0f};
+        float planeGridSpacingMm{10.0f};
         std::optional<RenderBounds> modelBounds{};
         /// Upper bound on the error of `modelBounds`; consumed by conservative
         /// frame-shader optimizations such as background-ray skipping.

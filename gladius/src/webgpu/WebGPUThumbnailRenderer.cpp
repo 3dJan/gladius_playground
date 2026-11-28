@@ -12,6 +12,7 @@
 #include "webgpu/WebGPUBoundsService.h"
 
 #include <algorithm>
+#include <limits>
 #include <lodepng.h>
 #include <stdexcept>
 #include <string>
@@ -95,10 +96,66 @@ namespace gladius::webgpu
                   .upDirection = {matrix.s4, matrix.s5, matrix.s6}};
             }
 
+            compute::RenderFrustum frustum{
+              .horizontalScale = 0.5f,
+              .verticalScale = 0.5f * static_cast<float>(height) / static_cast<float>(width)};
+            if (camera->projection == compute::ProjectionMode::Orthographic)
+            {
+                float const aspect = static_cast<float>(height) / static_cast<float>(width);
+                if (settings.orthoWidthMm > 0.0f)
+                {
+                    frustum.horizontalScale = settings.orthoWidthMm;
+                    frustum.verticalScale = settings.orthoHeightMm > 0.0f
+                                              ? settings.orthoHeightMm
+                                              : settings.orthoWidthMm * aspect;
+                }
+                else
+                {
+                    float minR = std::numeric_limits<float>::max();
+                    float maxR = std::numeric_limits<float>::lowest();
+                    float minU = std::numeric_limits<float>::max();
+                    float maxU = std::numeric_limits<float>::lowest();
+                    for (int ix = 0; ix < 2; ++ix)
+                    {
+                        float const cx = (ix == 0) ? bounds.bounds.min[0] : bounds.bounds.max[0];
+                        for (int iy = 0; iy < 2; ++iy)
+                        {
+                            float const cy = (iy == 0) ? bounds.bounds.min[1] : bounds.bounds.max[1];
+                            for (int iz = 0; iz < 2; ++iz)
+                            {
+                                float const cz =
+                                  (iz == 0) ? bounds.bounds.min[2] : bounds.bounds.max[2];
+                                float const r = cx * camera->rightDirection[0] +
+                                                cy * camera->rightDirection[1] +
+                                                cz * camera->rightDirection[2];
+                                float const u = cx * camera->upDirection[0] +
+                                                cy * camera->upDirection[1] +
+                                                cz * camera->upDirection[2];
+                                minR = std::min(minR, r);
+                                maxR = std::max(maxR, r);
+                                minU = std::min(minU, u);
+                                maxU = std::max(maxU, u);
+                            }
+                        }
+                    }
+                    constexpr float kOrthoPadding = 1.15f;
+                    float spanR = std::max(maxR - minR, 1.0f) * kOrthoPadding;
+                    float spanU = std::max(maxU - minU, 1.0f) * kOrthoPadding;
+                    if (spanU < spanR * aspect)
+                    {
+                        spanU = spanR * aspect;
+                    }
+                    else
+                    {
+                        spanR = spanU / aspect;
+                    }
+                    frustum.horizontalScale = spanR;
+                    frustum.verticalScale = spanU;
+                }
+            }
+
             return {.camera = *camera,
-                    .frustum = {.horizontalScale = 0.5f,
-                                .verticalScale = 0.5f * static_cast<float>(height) /
-                                                 static_cast<float>(width)},
+                    .frustum = frustum,
                     .settings = settings,
                     .modelBounds = bounds.bounds,
                     .boundsErrorBound = bounds.errorBound,

@@ -6,8 +6,11 @@
 #include "RenderingTool.h"
 #include "../../Application.h"
 #include "../../Document.h"
+#include "compute/PlaneIntersection.h"
 #include "compute/RenderContracts.h"
+#include "compute/RayMarchConfig.h"
 #include "compute/TranslucencyConfig.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -106,10 +109,22 @@ namespace gladius
                 }
                 right = normalized(right, "Camera right direction");
                 up = normalized(cross(right, forward), "Camera up direction");
+                std::string const projStr = cameraSettings.value("projection", std::string{"perspective"});
+                compute::ProjectionMode projection = compute::ProjectionMode::Perspective;
+                if (projStr == "orthographic")
+                {
+                    projection = compute::ProjectionMode::Orthographic;
+                }
+                else if (projStr != "perspective")
+                {
+                    throw std::invalid_argument(
+                      "projection must be 'perspective' or 'orthographic'");
+                }
                 return {.eyePosition = eye,
                         .forwardDirection = forward,
                         .rightDirection = right,
-                        .upDirection = up};
+                        .upDirection = up,
+                        .projection = projection};
             }
 
             /**
@@ -154,6 +169,130 @@ namespace gladius
                   renderSettings.value("translucency_max_interior_steps", config.maxInteriorSteps);
                 compute::applyTranslucency(settings, config);
                 return settings;
+            }
+
+            [[nodiscard]] std::optional<compute::RenderSettingsSnapshot>
+              parseInspectionRenderSettings(nlohmann::json const & renderSettings)
+            {
+                auto settings = parseTranslucencySettings(renderSettings);
+                bool const hasOrthoWidth = renderSettings.contains("ortho_width_mm");
+                bool const hasOrthoHeight = renderSettings.contains("ortho_height_mm");
+                bool const hasDisableAo = renderSettings.contains("disable_ao");
+                bool const hasEnableAo = renderSettings.contains("enable_ao");
+                bool const hasDisableShadows = renderSettings.contains("disable_shadows");
+                bool const hasEnableShadows = renderSettings.contains("enable_shadows");
+                if (!hasOrthoWidth && !hasOrthoHeight && !hasDisableAo && !hasEnableAo &&
+                    !hasDisableShadows && !hasEnableShadows)
+                {
+                    return settings;
+                }
+                if (!settings.has_value())
+                {
+                    settings.emplace();
+                }
+                if (hasOrthoWidth)
+                {
+                    settings->orthoWidthMm =
+                      std::max(0.0f, renderSettings.value("ortho_width_mm", 0.0f));
+                }
+                if (hasOrthoHeight)
+                {
+                    settings->orthoHeightMm =
+                      std::max(0.0f, renderSettings.value("ortho_height_mm", 0.0f));
+                }
+                bool disableAo = renderSettings.value("disable_ao", false);
+                if (hasEnableAo && !renderSettings.value("enable_ao", true))
+                {
+                    disableAo = true;
+                }
+                if (disableAo)
+                {
+                    settings->flags |= compute::RENDER_FLAG_DISABLE_AO;
+                }
+                bool disableShadows = renderSettings.value("disable_shadows", false);
+                if (hasEnableShadows && !renderSettings.value("enable_shadows", true))
+                {
+                    disableShadows = true;
+                }
+                if (disableShadows)
+                {
+                    settings->flags |= compute::RENDER_FLAG_DISABLE_SHADOWS;
+                }
+                return settings;
+            }
+
+            /**
+             * @brief Read the ray-march budget keys of a render request.
+             *
+             * Out-of-range step counts are clamped into the range the marchers tolerate, mirroring
+             * the UI sliders. Returns no value when the caller asked for nothing ray-march related,
+             * so backends keep their own budgets.
+             */
+            [[nodiscard]] std::optional<compute::RayMarchConfig>
+              parseRayMarchSettings(nlohmann::json const & renderSettings)
+            {
+                static constexpr char const * const keys[] = {"max_ray_steps",
+                                                              "preview_max_ray_steps",
+                                                              "max_travel_distance_mm"};
+                bool anyPresent = false;
+                for (auto const * const key : keys)
+                {
+                    anyPresent = anyPresent || renderSettings.contains(key);
+                }
+                if (!anyPresent)
+                {
+                    return std::nullopt;
+                }
+
+                compute::RayMarchConfig config{};
+                auto const readSteps =
+                  [&renderSettings](char const * const key,
+                                    std::uint32_t const minValue,
+                                    std::uint32_t const fallback)
+                {
+                    auto const value =
+                      renderSettings.value(key, static_cast<std::int64_t>(fallback));
+                    return static_cast<std::uint32_t>(std::clamp(
+                      value,
+                      static_cast<std::int64_t>(minValue),
+                      static_cast<std::int64_t>(compute::MAX_RAY_STEPS)));
+                };
+                config.maxRaySteps =
+                  readSteps("max_ray_steps", compute::MIN_RAY_STEPS, config.maxRaySteps);
+                config.previewMaxRaySteps = readSteps("preview_max_ray_steps",
+                                                      compute::MIN_PREVIEW_RAY_STEPS,
+                                                      config.previewMaxRaySteps);
+                config.maxTravelDistanceMm =
+                  renderSettings.value("max_travel_distance_mm", config.maxTravelDistanceMm);
+                return compute::clampRayMarch(config);
+            }
+
+            /// @brief Describe the ray-march budget a render actually used, for the tool response.
+            [[nodiscard]] nlohmann::json describeRayMarch(compute::RayMarchConfig const & config)
+            {
+                return nlohmann::json{{"max_ray_steps", config.maxRaySteps},
+                                      {"preview_max_ray_steps", config.previewMaxRaySteps},
+                                      {"max_travel_distance_mm", config.maxTravelDistanceMm}};
+            }
+
+            /**
+             * @brief Merge a requested ray-march budget into the settings of a render request.
+             *
+             * Translucency and ray-march knobs arrive as separate groups but travel to the backends
+             * in one snapshot, so whichever group arrives first has to be extended by the other.
+             */
+            void mergeRayMarchSettings(std::optional<compute::RenderSettingsSnapshot> & settings,
+                                       std::optional<compute::RayMarchConfig> const & rayMarch)
+            {
+                if (!rayMarch.has_value())
+                {
+                    return;
+                }
+                if (!settings.has_value())
+                {
+                    settings = compute::RenderSettingsSnapshot{};
+                }
+                compute::applyRayMarch(*settings, *rayMarch);
             }
 
             /// @brief Describe the translucency a render actually used, for the tool response.
@@ -353,11 +492,17 @@ namespace gladius
                         auto const height = renderSettings.value("height", 256u);
                         auto const format = renderSettings.value("format", std::string{"png"});
                         auto const quality = renderSettings.value("quality", 0.9f);
-                        auto const translucency = parseTranslucencySettings(renderSettings);
+                        auto const translucency = parseInspectionRenderSettings(renderSettings);
+                        auto settings = translucency;
+                        mergeRayMarchSettings(settings, parseRayMarchSettings(renderSettings));
                         auto additionalData = nlohmann::json{
                           {"cameraSettings", cameraSettings},
                           {"renderSettings", renderSettings},
-                          {"translucency", describeTranslucency(translucency)}};
+                          {"translucency", describeTranslucency(translucency)},
+                          {"ray_march",
+                           describeRayMarch(settings.has_value()
+                                              ? compute::readRayMarch(*settings)
+                                              : compute::RayMarchConfig{})}};
                         return renderWebGpuPng(*document,
                                                outputPath,
                                                width,
@@ -367,7 +512,7 @@ namespace gladius
                                                parseRenderCamera(cameraSettings),
                                                "Camera-based rendering completed successfully",
                                                std::move(additionalData),
-                                               translucency);
+                                               settings);
                     }
                     catch (std::exception const & error)
                     {
@@ -452,6 +597,127 @@ namespace gladius
                     catch (const std::exception & e)
                     {
                         setErrorMessage("Bounding box calculation failed: " + std::string(e.what()));
+                        return createToolError(getLastErrorMessage());
+                    }
+                }
+
+                nlohmann::json RenderingTool::renderPlaneIntersection(
+                  const std::string & outputPath,
+                  const nlohmann::json & options)
+                {
+                    if (!validateActiveDocument())
+                    {
+                        return createToolError(getLastErrorMessage());
+                    }
+
+                    try
+                    {
+                        auto document = m_application->getCurrentDocument();
+                        if (!document)
+                        {
+                            throw std::runtime_error("No active document");
+                        }
+                        compute::PlaneIntersectionSpec spec;
+                        spec.preset = options.value("preset", std::string{});
+                        if (options.contains("offset_mm") && options["offset_mm"].is_number())
+                        {
+                            spec.offsetMm = options["offset_mm"].get<float>();
+                        }
+                        if (options.contains("origin_mm") && options["origin_mm"].is_array() &&
+                            options["origin_mm"].size() == 3u)
+                        {
+                            spec.originMm = {options["origin_mm"][0].get<float>(),
+                                             options["origin_mm"][1].get<float>(),
+                                             options["origin_mm"][2].get<float>()};
+                        }
+                        if (options.contains("normal") && options["normal"].is_array() &&
+                            options["normal"].size() == 3u)
+                        {
+                            spec.normal = {options["normal"][0].get<float>(),
+                                           options["normal"][1].get<float>(),
+                                           options["normal"][2].get<float>()};
+                        }
+                        std::string const modeStr =
+                          options.value("mode", std::string{"distance_field"});
+                        if (modeStr == "shaded")
+                        {
+                            spec.mode = compute::PlaneIntersectionMode::Shaded;
+                        }
+                        else if (modeStr == "distance_field")
+                        {
+                            spec.mode = compute::PlaneIntersectionMode::DistanceField;
+                        }
+                        else
+                        {
+                            throw std::invalid_argument(
+                              "mode must be 'distance_field' or 'shaded'");
+                        }
+                        spec.width = options.value("width", 512u);
+                        spec.height = options.value("height", 512u);
+                        spec.spanMm = std::max(0.0f, options.value("span_mm", 0.0f));
+                        spec.gridSpacingMm =
+                          std::max(0.0f, options.value("grid_spacing_mm", 10.0f));
+                        spec.drawScaleBar = options.value("draw_scale_bar", true);
+
+                        compute::RenderBounds renderBounds{.min = {-40.0f, -40.0f, -40.0f},
+                                                           .max = {40.0f, 40.0f, 40.0f}};
+                        if (auto const probed = document->computeModelBoundsBlocking();
+                            probed && probed->isUsable() && probed->modelBounds.has_value())
+                        {
+                            renderBounds = *probed->modelBounds;
+                        }
+                        else
+                        {
+                            auto const bbox = document->computeBoundingBox();
+                            if (bbox.min.x < bbox.max.x && bbox.min.y < bbox.max.y &&
+                                bbox.min.z < bbox.max.z)
+                            {
+                                renderBounds = compute::RenderBounds{
+                                  .min = {bbox.min.x, bbox.min.y, bbox.min.z},
+                                  .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
+                            }
+                        }
+
+                        auto const resolved =
+                          compute::resolvePlaneIntersection(spec, renderBounds);
+                        auto image = document->createThumbnailPng(
+                          resolved.width, resolved.height, resolved.camera, resolved.settings);
+                        if (spec.drawScaleBar)
+                        {
+                            compute::annotatePlaneIntersectionPng(image, resolved);
+                        }
+
+                        auto const outputFile = std::filesystem::path(outputPath);
+                        if (!outputFile.parent_path().empty())
+                        {
+                            std::filesystem::create_directories(outputFile.parent_path());
+                        }
+                        std::ofstream output(outputFile, std::ios::binary);
+                        if (!output)
+                        {
+                            throw std::runtime_error(
+                              "Unable to open plane intersection output file");
+                        }
+                        output.write(reinterpret_cast<char const *>(image.data.data()),
+                                     static_cast<std::streamsize>(image.data.size()));
+                        if (!output)
+                        {
+                            throw std::runtime_error(
+                              "Unable to write plane intersection output file");
+                        }
+
+                        return {{"success", true},
+                                {"message", "Plane intersection rendered successfully"},
+                                {"outputPath", outputPath},
+                                {"actualWidth", image.width},
+                                {"actualHeight", image.height},
+                                {"format", "png"},
+                                {"plane", resolved.toMetadataJson()}};
+                    }
+                    catch (const std::exception & e)
+                    {
+                        setErrorMessage("Plane intersection rendering failed: " +
+                                        std::string(e.what()));
                         return createToolError(getLastErrorMessage());
                     }
                 }
@@ -695,13 +961,19 @@ namespace gladius
                 }
                 auto const backend = document->getBackendKind();
                 auto const translucency = parseTranslucencySettings(renderSettings);
+                auto settings = translucency;
+                mergeRayMarchSettings(settings, parseRayMarchSettings(renderSettings));
+                auto const rayMarchDescription = describeRayMarch(
+                  settings.has_value() ? compute::readRayMarch(*settings)
+                                       : compute::RayMarchConfig{});
                 if (backend.has_value() &&
                     *backend == compute::ComputeBackendKind::WebGPU)
                 {
                     auto additionalData = nlohmann::json{
                       {"cameraSettings", cameraSettings},
                       {"renderSettings", renderSettings},
-                      {"translucency", describeTranslucency(translucency)}};
+                      {"translucency", describeTranslucency(translucency)},
+                      {"ray_march", rayMarchDescription}};
                     return renderWebGpuPng(*document,
                                            outputPath,
                                            width,
@@ -711,7 +983,7 @@ namespace gladius
                                            parseRenderCamera(cameraSettings),
                                            "Camera-based rendering completed successfully",
                                            std::move(additionalData),
-                                           translucency);
+                                           settings);
                 }
 
                 // Get validated compute core
@@ -736,12 +1008,16 @@ namespace gladius
                 auto originalViewMat = core->getResourceContext()->getModelViewPerspectiveMat();
                 auto const originalTranslucency =
                   compute::readTranslucency(core->getResourceContext()->getRenderingSettings());
-                if (translucency.has_value())
+                auto const originalRayMarch =
+                  compute::readRayMarch(core->getResourceContext()->getRenderingSettings());
+                if (settings.has_value())
                 {
                     // The OpenCL backend reads its rendering settings from the resource context,
                     // so a one-off request has to be pushed for this render and popped afterwards.
                     compute::applyTranslucency(core->getResourceContext()->getRenderingSettings(),
-                                               compute::readTranslucency(*translucency));
+                                               compute::readTranslucency(*settings));
+                    compute::applyRayMarch(core->getResourceContext()->getRenderingSettings(),
+                                           compute::readRayMarch(*settings));
                 }
 
                 try
@@ -781,16 +1057,21 @@ namespace gladius
                     // the model has no translucency entry point to answer it with.
                     auto const effective =
                       compute::readTranslucency(core->getResourceContext()->getRenderingSettings());
+                    auto const effectiveRayMarch =
+                      compute::readRayMarch(core->getResourceContext()->getRenderingSettings());
 
                     // Restore original camera settings
                     core->getResourceContext()->setEyePosition(originalEyePos);
                     core->getResourceContext()->setModelViewPerspectiveMat(originalViewMat);
                     compute::applyTranslucency(core->getResourceContext()->getRenderingSettings(),
                                                originalTranslucency);
+                    compute::applyRayMarch(core->getResourceContext()->getRenderingSettings(),
+                                           originalRayMarch);
 
                     nlohmann::json additionalData = {{"cameraSettings", cameraSettings},
                                                      {"renderSettings", renderSettings},
-                                                     {"translucency", describeTranslucency(effective)}};
+                                                     {"translucency", describeTranslucency(effective)},
+                                                     {"ray_march", describeRayMarch(effectiveRayMarch)}};
 
                     return createSuccessResponse(
                       "Camera-based rendering completed successfully (using thumbnail system - "
@@ -809,6 +1090,8 @@ namespace gladius
                     core->getResourceContext()->setModelViewPerspectiveMat(originalViewMat);
                     compute::applyTranslucency(core->getResourceContext()->getRenderingSettings(),
                                                originalTranslucency);
+                    compute::applyRayMarch(core->getResourceContext()->getRenderingSettings(),
+                                           originalRayMarch);
                     throw; // Re-throw the exception
                 }
             }
@@ -1038,6 +1321,115 @@ namespace gladius
                 response["success"] = false;
                 response["error"] = getLastErrorMessage();
                 return response;
+            }
+        }
+
+        nlohmann::json RenderingTool::renderPlaneIntersection(const std::string & outputPath,
+                                                              const nlohmann::json & options)
+        {
+            if (!validateActiveDocument())
+            {
+                return createToolError(getLastErrorMessage());
+            }
+
+            try
+            {
+                auto document = m_application->getCurrentDocument();
+                if (!document)
+                {
+                    throw std::runtime_error("No active document");
+                }
+                compute::PlaneIntersectionSpec spec;
+                spec.preset = options.value("preset", std::string{});
+                if (options.contains("offset_mm") && options["offset_mm"].is_number())
+                {
+                    spec.offsetMm = options["offset_mm"].get<float>();
+                }
+                if (options.contains("origin_mm") && options["origin_mm"].is_array() &&
+                    options["origin_mm"].size() == 3u)
+                {
+                    spec.originMm = {options["origin_mm"][0].get<float>(),
+                                     options["origin_mm"][1].get<float>(),
+                                     options["origin_mm"][2].get<float>()};
+                }
+                if (options.contains("normal") && options["normal"].is_array() &&
+                    options["normal"].size() == 3u)
+                {
+                    spec.normal = {options["normal"][0].get<float>(),
+                                   options["normal"][1].get<float>(),
+                                   options["normal"][2].get<float>()};
+                }
+                std::string const modeStr = options.value("mode", std::string{"distance_field"});
+                if (modeStr == "shaded")
+                {
+                    spec.mode = compute::PlaneIntersectionMode::Shaded;
+                }
+                else if (modeStr == "distance_field")
+                {
+                    spec.mode = compute::PlaneIntersectionMode::DistanceField;
+                }
+                else
+                {
+                    throw std::invalid_argument("mode must be 'distance_field' or 'shaded'");
+                }
+                spec.width = options.value("width", 512u);
+                spec.height = options.value("height", 512u);
+                spec.spanMm = std::max(0.0f, options.value("span_mm", 0.0f));
+                spec.gridSpacingMm = std::max(0.0f, options.value("grid_spacing_mm", 10.0f));
+                spec.drawScaleBar = options.value("draw_scale_bar", true);
+
+                compute::RenderBounds renderBounds{.min = {-40.0f, -40.0f, -40.0f},
+                                                   .max = {40.0f, 40.0f, 40.0f}};
+                if (auto const probed = document->computeModelBoundsBlocking();
+                    probed && probed->isUsable() && probed->modelBounds.has_value())
+                {
+                    renderBounds = *probed->modelBounds;
+                }
+                else
+                {
+                    auto const bbox = document->computeBoundingBox();
+                    if (bbox.min.x < bbox.max.x && bbox.min.y < bbox.max.y &&
+                        bbox.min.z < bbox.max.z)
+                    {
+                        renderBounds = compute::RenderBounds{
+                          .min = {bbox.min.x, bbox.min.y, bbox.min.z},
+                          .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
+                    }
+                }
+
+                auto const resolved = compute::resolvePlaneIntersection(spec, renderBounds);
+                auto image = document->createThumbnailPng(
+                  resolved.width, resolved.height, resolved.camera, resolved.settings);
+                if (spec.drawScaleBar)
+                {
+                    compute::annotatePlaneIntersectionPng(image, resolved);
+                }
+
+                createOutputDirectory(outputPath);
+                std::ofstream output(outputPath, std::ios::binary);
+                if (!output)
+                {
+                    throw std::runtime_error("Unable to open plane intersection output file");
+                }
+                output.write(reinterpret_cast<char const *>(image.data.data()),
+                             static_cast<std::streamsize>(image.data.size()));
+                if (!output)
+                {
+                    throw std::runtime_error("Unable to write plane intersection output file");
+                }
+
+                return {{"success", true},
+                        {"message", "Plane intersection rendered successfully"},
+                        {"outputPath", outputPath},
+                        {"actualWidth", image.width},
+                        {"actualHeight", image.height},
+                        {"format", "png"},
+                        {"plane", resolved.toMetadataJson()}};
+            }
+            catch (const std::exception & e)
+            {
+                setErrorMessage("Plane intersection rendering failed: " + std::string(e.what()));
+                return createToolError(getLastErrorMessage());
             }
         }
 #endif
