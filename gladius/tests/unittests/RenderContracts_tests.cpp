@@ -23,6 +23,14 @@ namespace gladius::compute::tests
         EXPECT_FALSE(camera.isValid());
     }
 
+    TEST(RenderCamera, IsValid_WithUnknownProjection_ReturnsFalse)
+    {
+        RenderCamera camera;
+        camera.projection = static_cast<ProjectionMode>(2u);
+
+        EXPECT_FALSE(camera.isValid());
+    }
+
     TEST(RenderSettingsSnapshot, IsValid_WithInfiniteMaxTravelDistance_ReturnsFalse)
     {
         RenderSettingsSnapshot settings;

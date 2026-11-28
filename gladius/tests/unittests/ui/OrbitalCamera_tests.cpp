@@ -36,6 +36,40 @@ namespace gladius::ui::tests
         EXPECT_GT(distanceAfterUpdate, initialDistance * 0.5f);
     }
 
+    TEST(OrbitalCamera_Projection, DefaultMode_IsPerspective)
+    {
+        OrbitalCamera camera;
+
+        EXPECT_EQ(camera.getProjectionMode(), compute::ProjectionMode::Perspective);
+        EXPECT_FLOAT_EQ(camera.getProjectionScale(0.5f), 0.5f);
+    }
+
+    TEST(OrbitalCamera_Projection, ToggleMode_PreservesPoseAndScalesOrthographicView)
+    {
+        OrbitalCamera camera;
+        camera.snapToTarget();
+        auto const eyeBefore = camera.getEyePosition();
+        auto const targetBefore = camera.getLookAt();
+        float const distanceBefore = distance(eyeBefore, targetBefore);
+
+        camera.toggleProjectionMode();
+
+        auto const eyeAfter = camera.getEyePosition();
+        auto const targetAfter = camera.getLookAt();
+        EXPECT_EQ(camera.getProjectionMode(), compute::ProjectionMode::Orthographic);
+        EXPECT_FLOAT_EQ(eyeAfter.x, eyeBefore.x);
+        EXPECT_FLOAT_EQ(eyeAfter.y, eyeBefore.y);
+        EXPECT_FLOAT_EQ(eyeAfter.z, eyeBefore.z);
+        EXPECT_FLOAT_EQ(targetAfter.x, targetBefore.x);
+        EXPECT_FLOAT_EQ(targetAfter.y, targetBefore.y);
+        EXPECT_FLOAT_EQ(targetAfter.z, targetBefore.z);
+        EXPECT_FLOAT_EQ(camera.getProjectionScale(0.5f), distanceBefore * 0.5f);
+
+        camera.toggleProjectionMode();
+        EXPECT_EQ(camera.getProjectionMode(), compute::ProjectionMode::Perspective);
+        EXPECT_FLOAT_EQ(camera.getProjectionScale(0.5f), 0.5f);
+    }
+
     TEST(OrbitalCamera_SnapToTarget, WithPendingZoom_AppliesTargetDistance)
     {
         OrbitalCamera camera;

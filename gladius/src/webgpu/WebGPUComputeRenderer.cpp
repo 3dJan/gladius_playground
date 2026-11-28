@@ -273,6 +273,7 @@ namespace gladius::webgpu
                     .forwardDirection = request.camera.forwardDirection,
                     .rightDirection = request.camera.rightDirection,
                     .upDirection = request.camera.upDirection,
+                    .projection = request.camera.projection,
                     .horizontalScale = request.frustum.horizontalScale,
                     .verticalScale = request.frustum.verticalScale,
                     .maxRaySteps = request.settings.maxRaySteps,

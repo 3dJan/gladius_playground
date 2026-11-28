@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compute/RenderContracts.h"
 #include "kernel/types.h"
 
 namespace gladius
@@ -15,5 +16,7 @@ namespace gladius
         RenderingSettings settings{};
         cl_float3 eyePosition{};
         cl_float16 modelViewPerspectiveMat{};
+        compute::ProjectionMode projectionMode{compute::ProjectionMode::Perspective};
+        float orthographicScale{1.0f};
     };
 } // namespace gladius

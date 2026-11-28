@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../ComputeTypes.h"
+#include "../compute/RenderContracts.h"
 #include "../kernel/types.h"
 #include <cmath>
 #include <eigen3/Eigen/Core>
@@ -39,6 +40,10 @@ namespace gladius::ui
         adjustDistanceToTarget(BoundingBox const & bbox, float viewportWidth, float viewportHeight);
         void setAngle(float pitch, float yaw);
         void rotate(float pitch, float yaw);
+        [[nodiscard]] auto getProjectionMode() const noexcept -> compute::ProjectionMode;
+        void setProjectionMode(compute::ProjectionMode projection) noexcept;
+        void toggleProjectionMode() noexcept;
+        [[nodiscard]] float getProjectionScale(float perspectiveScale) const noexcept;
 
       private:
         auto computeEyePosition() const -> Position;
@@ -51,6 +56,7 @@ namespace gladius::ui
 
         float m_pitchTarget = 0.6f;
         float m_yawTarget = -1.6f;
+        compute::ProjectionMode m_projectionMode{compute::ProjectionMode::Perspective};
 
         float m_prevMousPosX = 0.f;
         float m_prevMousPosY = 0.f;

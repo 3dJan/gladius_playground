@@ -328,6 +328,30 @@ namespace gladius::ui
         m_yawTarget += yaw;
     }
 
+    auto OrbitalCamera::getProjectionMode() const noexcept -> compute::ProjectionMode
+    {
+        return m_projectionMode;
+    }
+
+    void OrbitalCamera::setProjectionMode(compute::ProjectionMode projection) noexcept
+    {
+        m_projectionMode = projection;
+    }
+
+    void OrbitalCamera::toggleProjectionMode() noexcept
+    {
+        setProjectionMode(m_projectionMode == compute::ProjectionMode::Perspective
+                            ? compute::ProjectionMode::Orthographic
+                            : compute::ProjectionMode::Perspective);
+    }
+
+    float OrbitalCamera::getProjectionScale(float perspectiveScale) const noexcept
+    {
+        return m_projectionMode == compute::ProjectionMode::Perspective
+                 ? perspectiveScale
+                 : m_eyeDist * perspectiveScale;
+    }
+
     auto OrbitalCamera::getEyePosition() const -> cl_float3
     {
         auto const eyePos = computeEyePosition();

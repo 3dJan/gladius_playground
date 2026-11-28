@@ -2,6 +2,7 @@
 #include "ImageRGBA.h"
 #include "Profiling.h"
 #include "ResourceManager.h"
+#include "compute/RenderSessionInputs.h"
 #include "compute/TranslucencyConfig.h"
 #include "gpgpu.h"
 
@@ -12,6 +13,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 namespace gladius
@@ -216,6 +218,43 @@ namespace gladius
     const cl_float16 & ResourceContext::getModelViewPerspectiveMat() const
     {
         return m_modelViewPerspectiveMat;
+    }
+
+    void ResourceContext::setCameraProjection(compute::ProjectionMode projection,
+                                              float orthographicScale)
+    {
+        if (projection != compute::ProjectionMode::Perspective &&
+            projection != compute::ProjectionMode::Orthographic)
+        {
+            throw std::invalid_argument("Camera projection mode is invalid");
+        }
+        if (projection == compute::ProjectionMode::Orthographic &&
+            (!std::isfinite(orthographicScale) || orthographicScale <= 0.0f))
+        {
+            throw std::invalid_argument("Orthographic camera scale must be finite and positive");
+        }
+
+        m_cameraProjection = projection;
+        m_orthographicScale = orthographicScale;
+    }
+
+    auto ResourceContext::getCameraProjection() const noexcept -> compute::ProjectionMode
+    {
+        return m_cameraProjection;
+    }
+
+    float ResourceContext::getOrthographicScale() const noexcept
+    {
+        return m_orthographicScale;
+    }
+
+    RenderSessionInputs ResourceContext::createRenderSessionInputs(RenderingSettings settings) const
+    {
+        return {.settings = std::move(settings),
+                .eyePosition = m_eyePosition,
+                .modelViewPerspectiveMat = m_modelViewPerspectiveMat,
+                .projectionMode = m_cameraProjection,
+                .orthographicScale = m_orthographicScale};
     }
 
     cl_float4 ResourceContext::getBuildArea() const

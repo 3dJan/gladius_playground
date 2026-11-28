@@ -1553,6 +1553,11 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                 {
                     throw std::invalid_argument("WebGPU frame camera values must be positive");
                 }
+                if (request.projection != compute::ProjectionMode::Perspective &&
+                    request.projection != compute::ProjectionMode::Orthographic)
+                {
+                    throw std::invalid_argument("WebGPU frame projection mode is invalid");
+                }
                 if (request.maxRaySteps > MAX_FRAME_RAY_STEPS)
                 {
                     throw std::invalid_argument(
@@ -1627,7 +1632,9 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                                         request.translucencyMaxSurfaces},
                   .clippingBoxMin = {},
                   .clippingBoxMax = {},
-                  .translucencyParams = request.translucencyParams};
+                  .translucencyParams = request.translucencyParams,
+                  .cameraProjectionAndReserved = {
+                    static_cast<std::uint32_t>(request.projection), 0u, 0u, 0u}};
                 if (request.modelBounds.has_value())
                 {
                     uniforms.clippingBoxMin = {request.modelBounds->min[0],

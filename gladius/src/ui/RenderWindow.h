@@ -580,6 +580,8 @@ namespace gladius::ui
               {
                   auto const eye = m_camera.getEyePosition();
                   auto const & matrix = m_camera.computeModelViewPerspectiveMatrix();
+                  auto const aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+                  auto const projectionScale = m_camera.getProjectionScale(0.5f);
                   auto const modelBounds = getNeutralModelBounds();
                   auto settings = async_rendering::applyFrameAccelerationSettings(
                     m_neutralRenderSettings,
@@ -595,9 +597,10 @@ namespace gladius::ui
                     .camera = {.eyePosition = {eye.x, eye.y, eye.z},
                                .forwardDirection = {matrix.s8, matrix.s9, matrix.sa},
                                .rightDirection = {matrix.s0, matrix.s1, matrix.s2},
-                               .upDirection = {matrix.s4, matrix.s5, matrix.s6}},
-                    .frustum = {.horizontalScale = 0.5f,
-                                .verticalScale = 0.5f / static_cast<float>(width) * height},
+                               .upDirection = {matrix.s4, matrix.s5, matrix.s6},
+                               .projection = m_camera.getProjectionMode()},
+                    .frustum = {.horizontalScale = projectionScale,
+                                .verticalScale = projectionScale / aspectRatio},
                     .settings = settings,
                     .modelBounds = modelBounds,
                     .boundsErrorBound = getNeutralBoundsErrorBound(),

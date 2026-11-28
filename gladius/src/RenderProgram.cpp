@@ -160,9 +160,7 @@ namespace gladius
                                               size_t startHeight,
                                               size_t endHeight)
     {
-        RenderSessionInputs inputs{m_resources->getRenderingSettings(),
-                                   m_resources->getEyePosition(),
-                                   m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.z_mm = z_mm;
         inputs.settings.time_s = m_resources->getTime_s();
         return renderSceneAsync(queue, lines, targetImage, inputs, startHeight, endHeight);
@@ -215,6 +213,8 @@ namespace gladius
               m_resources->getPreCompSdfBBox(),
               inputs.eyePosition,
               inputs.modelViewPerspectiveMat,
+              cl_int(inputs.projectionMode == compute::ProjectionMode::Perspective),
+              cl_float(inputs.orthographicScale),
               cl_int(targetImage.getWidth()),
               cl_int(targetImage.getHeight()));
             gpuAccess.complete(kernelEvent);
@@ -238,8 +238,7 @@ namespace gladius
                                               size_t startHeight,
                                               size_t endHeight)
     {
-        RenderSessionInputs inputs{
-          settings, m_resources->getEyePosition(), m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(std::move(settings));
         inputs.settings.z_mm = z_mm;
         inputs.settings.time_s = m_resources->getTime_s();
         return renderSceneAsync(queue, lines, targetImage, inputs, startHeight, endHeight);
@@ -323,9 +322,7 @@ namespace gladius
                                                                 size_t startHeight,
                                                                 size_t endHeight)
     {
-        RenderSessionInputs inputs{m_resources->getRenderingSettings(),
-                                   m_resources->getEyePosition(),
-                                   m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.z_mm = z_mm;
         inputs.settings.time_s = m_resources->getTime_s();
         return renderSceneWithDistanceOutputAsync(
@@ -341,8 +338,7 @@ namespace gladius
                                                                 size_t startHeight,
                                                                 size_t endHeight)
     {
-        RenderSessionInputs inputs{
-          settings, m_resources->getEyePosition(), m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(std::move(settings));
         inputs.settings.z_mm = z_mm;
         inputs.settings.time_s = m_resources->getTime_s();
         return renderSceneWithDistanceOutputAsync(
@@ -399,6 +395,8 @@ namespace gladius
               m_resources->getPreCompSdfBBox(),
               inputs.eyePosition,
               inputs.modelViewPerspectiveMat,
+              cl_int(inputs.projectionMode == compute::ProjectionMode::Perspective),
+              cl_float(inputs.orthographicScale),
               cl_int(targetImage.getWidth()),
               cl_int(targetImage.getHeight()));
             gpuAccess.complete(kernelEvent);
@@ -422,9 +420,7 @@ namespace gladius
                                                               size_t startHeight,
                                                               size_t endHeight)
     {
-        RenderSessionInputs inputs{m_resources->getRenderingSettings(),
-                                   m_resources->getEyePosition(),
-                                   m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.approximation =
           static_cast<ApproximationMode>(inputs.settings.approximation | AM_USE_DISTANCE_INIT);
         inputs.settings.z_mm = z_mm;
@@ -482,7 +478,9 @@ namespace gladius
               cl_int(m_resources->getCommandBuffer().getData().size()),
               m_resources->getPreCompSdfBBox(),
               inputs.eyePosition,
-              inputs.modelViewPerspectiveMat);
+              inputs.modelViewPerspectiveMat,
+              cl_int(inputs.projectionMode == compute::ProjectionMode::Perspective),
+              cl_float(inputs.orthographicScale));
             gpuAccess.complete(kernelEvent);
         }
         catch (std::exception const & e)
@@ -504,9 +502,7 @@ namespace gladius
                                                          size_t startHeight,
                                                          size_t endHeight)
     {
-        RenderSessionInputs inputs{m_resources->getRenderingSettings(),
-                                   m_resources->getEyePosition(),
-                                   m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.z_mm = z_mm;
         inputs.settings.time_s = m_resources->getTime_s();
         return renderSceneWithMetricsAsync(
@@ -563,7 +559,9 @@ namespace gladius
               cl_int(m_resources->getCommandBuffer().getData().size()),
               m_resources->getPreCompSdfBBox(),
               inputs.eyePosition,
-              inputs.modelViewPerspectiveMat);
+              inputs.modelViewPerspectiveMat,
+              cl_int(inputs.projectionMode == compute::ProjectionMode::Perspective),
+              cl_float(inputs.orthographicScale));
             gpuAccess.complete(kernelEvent);
         }
         catch (std::exception const & e)

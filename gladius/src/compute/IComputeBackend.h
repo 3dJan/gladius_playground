@@ -58,6 +58,7 @@ namespace gladius::compute
         std::array<float, 3> forwardDirection{0.0f, 0.0f, -1.0f};
         std::array<float, 3> rightDirection{1.0f, 0.0f, 0.0f};
         std::array<float, 3> upDirection{0.0f, 1.0f, 0.0f};
+        ProjectionMode projection{ProjectionMode::Perspective};
         float horizontalScale{0.5f};
         float verticalScale{0.5f};
         std::uint32_t maxRaySteps{2000u};

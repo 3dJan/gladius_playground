@@ -1,12 +1,6 @@
 Open topics
-- Easy setup wizard for setting up API providers with automatic model query, context limit per model queried automatically applied
-- Group models by provider in model selection UI
-- Decompose Agent: Why does each component a child of the previous one? Graph should reperesent the topological structure of the design
-- Rail should indicate which phase or agent is currently active, currently its not updated in real-time
-- Add more fancy visual indicators for agent activity and status, e.g. pulsating animations to the circles
-- Automaically expand the currently active phase in the UI
-- Refactor DesignTools
-- Improve error handling and messaging for failed agent actions
-- Missing thumbnails in web version
-- store session state in the 3mf file. when we reload the file, restore the session state accordingly.
-- improve the requirement agent to derive quantified requirements from natural language input. E.g. if the user asks for a heat exchanger with a certain capacity, the agent should extract the numerical value and the unit and the requierements for the design (e.g. enough surface area, flow rate, etc.)
+- API Providers in the web version
+- Extension of the inspection tools: Use orthographic views for better visual analysis
+- Plane intersection views so that internal features and relationships between components can be more easily analyzed (provide also the scaling/coordinate system for accurate measurements), choice between shaded rendering and distance field
+- renderings for agents should be done without ambient occlusion and without shadows
+- Validation should use the plane intersection tools rather than using mesh based analysis

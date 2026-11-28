@@ -26,6 +26,57 @@ namespace gladius::ui
         OverflowMenuBar overflow;
         overflow.begin("RenderWindowBar");
 
+        overflow.item("Views",
+                      [&]
+                      {
+                          if (ImGui::BeginMenu("Views"))
+                          {
+                              if (ImGui::MenuItem("Front"))
+                              {
+                                  setFrontView();
+                              }
+                              if (ImGui::MenuItem("Back"))
+                              {
+                                  setBackView();
+                              }
+                              if (ImGui::MenuItem("Left"))
+                              {
+                                  setLeftView();
+                              }
+                              if (ImGui::MenuItem("Right"))
+                              {
+                                  setRightView();
+                              }
+                              if (ImGui::MenuItem("Top"))
+                              {
+                                  setTopView();
+                              }
+                              if (ImGui::MenuItem("Bottom"))
+                              {
+                                  setBottomView();
+                              }
+                              ImGui::Separator();
+                              if (ImGui::MenuItem("Isometric"))
+                              {
+                                  setIsometricView();
+                              }
+                              ImGui::EndMenu();
+                          }
+                      });
+
+        auto const projectionLabel =
+          m_camera.getProjectionMode() == compute::ProjectionMode::Perspective
+            ? "Projection: Perspective"
+            : "Projection: Orthographic";
+        overflow.item("Projection: Orthographic",
+                      [&]
+                      {
+                          if (ImGui::MenuItem(projectionLabel))
+                          {
+                              togglePerspective();
+                          }
+                      });
+
         overflow.item(ICON_FA_COMPRESS_ARROWS_ALT "\tCenter View",
                       [&]
                       {

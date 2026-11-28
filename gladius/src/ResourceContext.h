@@ -3,6 +3,7 @@
 #include "CommandBuffer.h"
 #include "ImageRGBA.h"
 #include "ImageStackOCLBuffer.h"
+#include "compute/RenderContracts.h"
 #include "kernel/types.h"
 #include "Primitives.h"
 #include "ResourceManager.h"
@@ -15,6 +16,8 @@
 
 namespace gladius
 {
+    struct RenderSessionInputs;
+
     using DistanceMipMaps = std::vector<std::unique_ptr<DistanceMap>>;
     using Resolutions = std::array<cl_int2, 4>;
     using ParameterBuffer = Buffer<cl_float>;
@@ -80,6 +83,10 @@ namespace gladius
 
         void setModelViewPerspectiveMat(cl_float16 mvp);
         [[nodiscard]] const cl_float16 & getModelViewPerspectiveMat() const;
+        void setCameraProjection(compute::ProjectionMode projection, float orthographicScale);
+        [[nodiscard]] auto getCameraProjection() const noexcept -> compute::ProjectionMode;
+        [[nodiscard]] float getOrthographicScale() const noexcept;
+        [[nodiscard]] RenderSessionInputs createRenderSessionInputs(RenderingSettings settings) const;
 
         [[nodiscard]] cl_float4 getBuildArea() const;
         [[nodiscard]] cl_float4 getClippingArea() const;
@@ -164,6 +171,8 @@ namespace gladius
 
         cl_float16 m_modelViewPerspectiveMat{};
         cl_float3 m_eyePosition{500.0f, 500.0f, 500.0f};
+        compute::ProjectionMode m_cameraProjection{compute::ProjectionMode::Perspective};
+        float m_orthographicScale{1.0f};
 
         std::chrono::time_point<std::chrono::system_clock> m_start =
           std::chrono::system_clock::now();

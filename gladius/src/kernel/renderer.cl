@@ -20,10 +20,49 @@ void kernel resample(__write_only image2d_t result,
     write_imagef(result, coords, srcValue);
 };
 
+struct CameraRay
+{
+    float3 origin;
+    float3 direction;
+};
+
+inline struct CameraRay createCameraRay(float3 eyePosition,
+                                        float16 modelViewPerspectiveMat,
+                                        float2 screenPosition,
+                                        float aspectRatio,
+                                        int isPerspective,
+                                        float orthographicScale)
+{
+    struct CameraRay ray;
+    if (isPerspective != 0)
+    {
+        float2 const perspectiveScreenPosition =
+          (float2)(screenPosition.x, screenPosition.y / aspectRatio);
+        ray.origin = eyePosition;
+        ray.direction = normalize(matrixVectorMul3f(
+          modelViewPerspectiveMat, (float3)(perspectiveScreenPosition, 1.0f)));
+    }
+    else
+    {
+        float2 const orthographicScreenPosition =
+          (float2)(screenPosition.x, screenPosition.y / aspectRatio);
+        ray.origin = eyePosition + matrixVectorMul3f(
+          modelViewPerspectiveMat,
+          (float3)(orthographicScreenPosition.x * orthographicScale,
+                   orthographicScreenPosition.y * orthographicScale,
+                   0.0f));
+        ray.direction = normalize(
+          matrixVectorMul3f(modelViewPerspectiveMat, (float3)(0.0f, 0.0f, 1.0f)));
+    }
+    return ray;
+}
+
 void kernel renderScene(__write_only image2d_t result,
                         PAYLOAD_ARGS,
                         float3 eyePosition,
                         float16 modelViewPerspectiveMat,
+                        int isPerspective,
+                        float orthographicScale,
                         int activeWidth,
                         int activeHeight)
 {
@@ -35,22 +74,22 @@ void kernel renderScene(__write_only image2d_t result,
     float2 screenPos =
       (float2)((float) coord.x / (imageSize.x - 1), 1.f - (float) coord.y / (imageSize.y - 1)) +
       (float2)(-0.5f, -0.5f);
-    screenPos.y /= aspectRatio;
-
-    // Let's shoot a ray
-    float const lensLength = 1.;
-    float3 const rayDirection =
-      normalize(matrixVectorMul3f(modelViewPerspectiveMat, (float3)(screenPos, lensLength)));
+    struct CameraRay const ray = createCameraRay(eyePosition,
+                                                 modelViewPerspectiveMat,
+                                                 screenPos,
+                                                 aspectRatio,
+                                                 isPerspective,
+                                                 orthographicScale);
     float const startDistance = 0.f;
     float const minDistanceForCmpStart = 1.0E-3f;
     float const sizeDecreasePerTd = 1.0E-3f;
     
     // Use legacy rayCast without distance init
     struct RayCastResult const raycastingResult =
-      rayCastLegacy(eyePosition, rayDirection, startDistance, PASS_PAYLOAD_ARGS);
+      rayCastLegacy(ray.origin, ray.direction, startDistance, PASS_PAYLOAD_ARGS);
 
     float4 const color =
-      shadeRayResult(raycastingResult, eyePosition, rayDirection, PASS_PAYLOAD_ARGS);
+      shadeRayResult(raycastingResult, ray.origin, ray.direction, PASS_PAYLOAD_ARGS);
     write_imagef(result, coord, (float4)(color));
 };
 
@@ -65,6 +104,8 @@ void kernel renderSceneWithDistanceOutput(__write_only image2d_t result,
                                           PAYLOAD_ARGS,
                                           float3 eyePosition,
                                           float16 modelViewPerspectiveMat,
+                                          int isPerspective,
+                                          float orthographicScale,
                                           int activeWidth,
                                           int activeHeight)
 {
@@ -76,20 +117,20 @@ void kernel renderSceneWithDistanceOutput(__write_only image2d_t result,
     float2 screenPos =
       (float2)((float) coord.x / (imageSize.x - 1), 1.f - (float) coord.y / (imageSize.y - 1)) +
       (float2)(-0.5f, -0.5f);
-    screenPos.y /= aspectRatio;
-
-    // Let's shoot a ray
-    float const lensLength = 1.;
-    float3 const rayDirection =
-      normalize(matrixVectorMul3f(modelViewPerspectiveMat, (float3)(screenPos, lensLength)));
+    struct CameraRay const ray = createCameraRay(eyePosition,
+                                                 modelViewPerspectiveMat,
+                                                 screenPos,
+                                                 aspectRatio,
+                                                 isPerspective,
+                                                 orthographicScale);
     float const startDistance = 0.f;
     
     // Use legacy rayCast (no distance init for preview pass)
     struct RayCastResult const raycastingResult =
-      rayCastLegacy(eyePosition, rayDirection, startDistance, PASS_PAYLOAD_ARGS);
+      rayCastLegacy(ray.origin, ray.direction, startDistance, PASS_PAYLOAD_ARGS);
 
     float4 const color =
-      determineColor(raycastingResult, eyePosition, rayDirection, PASS_PAYLOAD_ARGS);
+      determineColor(raycastingResult, ray.origin, ray.direction, PASS_PAYLOAD_ARGS);
     write_imagef(result, coord, (float4)(color));
     
     // Write traveled distance to buffer for HQ init (FR-005, FR-006)
@@ -108,7 +149,9 @@ void kernel renderSceneWithDistanceInit(__write_only image2d_t result,
                                         __read_only image2d_t distanceInit,
                                         PAYLOAD_ARGS,
                                         float3 eyePosition,
-                                        float16 modelViewPerspectiveMat)
+                                        float16 modelViewPerspectiveMat,
+                                        int isPerspective,
+                                        float orthographicScale)
 {
     int2 const coord = {get_global_id(0), get_global_id(1)};
 
@@ -119,12 +162,12 @@ void kernel renderSceneWithDistanceInit(__write_only image2d_t result,
     float2 screenPos =
       (float2)((float) coord.x / (imageSize.x - 1), 1.f - (float) coord.y / (imageSize.y - 1)) +
       (float2)(-0.5f, -0.5f);
-    screenPos.y /= aspectRatio;
-
-    // Let's shoot a ray
-    float const lensLength = 1.;
-    float3 const rayDirection =
-      normalize(matrixVectorMul3f(modelViewPerspectiveMat, (float3)(screenPos, lensLength)));
+    struct CameraRay const ray = createCameraRay(eyePosition,
+                                                 modelViewPerspectiveMat,
+                                                 screenPos,
+                                                 aspectRatio,
+                                                 isPerspective,
+                                                 orthographicScale);
     float const startDistance = 0.f;
     
     // Sample distance init buffer with bilinear interpolation (FR-005, FR-006)
@@ -137,10 +180,10 @@ void kernel renderSceneWithDistanceInit(__write_only image2d_t result,
     // Use enhanced rayCast with distance initialization
     bool useDistanceInit = (renderingSettings.approximation & AM_USE_DISTANCE_INIT) && (distanceInitValue > 0.f);
     struct RayCastResult const raycastingResult =
-      rayCast(eyePosition, rayDirection, startDistance, useDistanceInit, distanceInitValue, PASS_PAYLOAD_ARGS);
+      rayCast(ray.origin, ray.direction, startDistance, useDistanceInit, distanceInitValue, PASS_PAYLOAD_ARGS);
 
     float4 const color =
-      shadeRayResult(raycastingResult, eyePosition, rayDirection, PASS_PAYLOAD_ARGS);
+      shadeRayResult(raycastingResult, ray.origin, ray.direction, PASS_PAYLOAD_ARGS);
     write_imagef(result, coord, (float4)(color));
 };
 
@@ -160,7 +203,9 @@ void kernel renderSceneWithMetrics(__write_only image2d_t result,
                                    __global unsigned int* metrics, // [totalRays, totalSteps, cacheHits, nonConverged]
                                    PAYLOAD_ARGS,
                                    float3 eyePosition,
-                                   float16 modelViewPerspectiveMat)
+                                   float16 modelViewPerspectiveMat,
+                                   int isPerspective,
+                                   float orthographicScale)
 {
     int2 const coord = {get_global_id(0), get_global_id(1)};
 
@@ -171,20 +216,20 @@ void kernel renderSceneWithMetrics(__write_only image2d_t result,
     float2 screenPos =
       (float2)((float) coord.x / (imageSize.x - 1), 1.f - (float) coord.y / (imageSize.y - 1)) +
       (float2)(-0.5f, -0.5f);
-    screenPos.y /= aspectRatio;
-
-    // Let's shoot a ray
-    float const lensLength = 1.;
-    float3 const rayDirection =
-      normalize(matrixVectorMul3f(modelViewPerspectiveMat, (float3)(screenPos, lensLength)));
+    struct CameraRay const ray = createCameraRay(eyePosition,
+                                                 modelViewPerspectiveMat,
+                                                 screenPos,
+                                                 aspectRatio,
+                                                 isPerspective,
+                                                 orthographicScale);
     float const startDistance = 0.f;
     
     // Use legacy rayCast without distance init
     struct RayCastResult const raycastingResult =
-      rayCastLegacy(eyePosition, rayDirection, startDistance, PASS_PAYLOAD_ARGS);
+      rayCastLegacy(ray.origin, ray.direction, startDistance, PASS_PAYLOAD_ARGS);
 
     float4 const color =
-      shadeRayResult(raycastingResult, eyePosition, rayDirection, PASS_PAYLOAD_ARGS);
+      shadeRayResult(raycastingResult, ray.origin, ray.direction, PASS_PAYLOAD_ARGS);
     write_imagef(result, coord, (float4)(color));
     
     // Collect metrics using atomic operations (T030)

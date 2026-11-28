@@ -2527,9 +2527,8 @@ namespace gladius::ui
 
     void RenderWindow::togglePerspective()
     {
-        // This would require camera implementation to support orthographic/perspective toggle
-        // For now, we'll save current view and restore it
-        saveCurrentView();
+        m_camera.toggleProjectionMode();
+        onCameraManuallyMoved();
         invalidateCameraView();
     }
 
@@ -2662,7 +2661,8 @@ namespace gladius::ui
         m_savedView.target = Vector3{lookAt.x, lookAt.y, lookAt.z};
         m_savedView.up = Vector3{0.0f, 0.0f, 1.0f}; // Assuming Z-up
         m_savedView.distance = 100.0f;    // Default distance since we can't access private members
-        m_savedView.isPerspective = true; // Default to perspective
+        m_savedView.isPerspective =
+          m_camera.getProjectionMode() == compute::ProjectionMode::Perspective;
         m_hasSavedView = true;
 
         // Also add to history

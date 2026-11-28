@@ -987,9 +987,7 @@ namespace gladius
     {
         std::lock_guard<std::recursive_mutex> lock(m_computeMutex);
 
-        RenderSessionInputs inputs{m_resources->getRenderingSettings(),
-                                   m_resources->getEyePosition(),
-                                   m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.time_s = m_resources->getTime_s();
         applyTranslucencyAvailability(inputs.settings);
         return std::make_shared<RenderSession>(m_sceneState, std::move(inputs));
@@ -1005,9 +1003,7 @@ namespace gladius
             return std::nullopt;
         }
 
-        RenderSessionInputs inputs{m_resources->getRenderingSettings(),
-                                   m_resources->getEyePosition(),
-                                   m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.time_s = m_resources->getTime_s();
         applyTranslucencyAvailability(inputs.settings);
         return std::make_shared<RenderSession>(m_sceneState, std::move(inputs));
@@ -2139,9 +2135,7 @@ namespace gladius
             return false;
         }
 
-        auto inputs = RenderSessionInputs{m_resources->getRenderingSettings(),
-                                          m_resources->getEyePosition(),
-                                          m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.approximation = AM_HYBRID;
         inputs.settings.z_mm = m_sliceHeight_mm;
         inputs.settings.time_s = m_resources->getTime_s();
@@ -2196,9 +2190,7 @@ namespace gladius
             return false;
         }
 
-        auto inputs = RenderSessionInputs{m_resources->getRenderingSettings(),
-                                          m_resources->getEyePosition(),
-                                          m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.approximation = AM_HYBRID;
         inputs.settings.z_mm = m_sliceHeight_mm;
         inputs.settings.time_s = m_resources->getTime_s();
@@ -2259,8 +2251,7 @@ namespace gladius
         m_lastUsedHQApproximation = settings.approximation;
         m_lastUsedPreviewApproximation = settings.approximation;
 
-        RenderSessionInputs inputs{
-          settings, m_resources->getEyePosition(), m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(std::move(settings));
         inputs.settings.z_mm = m_sliceHeight_mm;
         inputs.settings.time_s = m_resources->getTime_s();
         applyTranslucencyAvailability(inputs.settings);
@@ -2319,9 +2310,7 @@ namespace gladius
             return LowResPreviewRenderStatus::Failed;
         }
 
-        auto inputs = RenderSessionInputs{m_resources->getRenderingSettings(),
-                                          m_resources->getEyePosition(),
-                                          m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.approximation = AM_ONLY_PRECOMPSDF;
         inputs.settings.z_mm = m_sliceHeight_mm;
         inputs.settings.time_s = m_resources->getTime_s();
@@ -2370,8 +2359,7 @@ namespace gladius
         // Disable shadows and AO for low-res preview — consistent with precomp-SDF path
         settings.flags |= RF_DISABLE_SHADOWS | RF_DISABLE_AO;
 
-        RenderSessionInputs inputs{
-          settings, m_resources->getEyePosition(), m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(std::move(settings));
         inputs.settings.z_mm = m_sliceHeight_mm;
         inputs.settings.time_s = m_resources->getTime_s();
         cl::Event renderEvent = getBestRenderProgram()->renderSceneAsync(
@@ -2413,8 +2401,7 @@ namespace gladius
         // Disable shadows and AO for low-res preview — consistent with precomp-SDF path
         settings.flags |= RF_DISABLE_SHADOWS | RF_DISABLE_AO;
 
-        RenderSessionInputs inputs{
-          settings, m_resources->getEyePosition(), m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(std::move(settings));
         inputs.settings.z_mm = m_sliceHeight_mm;
         inputs.settings.time_s = m_resources->getTime_s();
         cl::Event renderEvent =
@@ -2459,9 +2446,7 @@ namespace gladius
               commandQueue, startLine, endLine, targetImage, completionEvent);
         }
 
-        RenderSessionInputs inputs{m_resources->getRenderingSettings(),
-                                   m_resources->getEyePosition(),
-                                   m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.approximation = AM_HYBRID;
         inputs.settings.z_mm = m_sliceHeight_mm;
         inputs.settings.time_s = m_resources->getTime_s();
@@ -2529,9 +2514,7 @@ namespace gladius
         // Get the metrics buffer from ResourceContext
         auto & metricsBuffer = m_resources->getMetricsBuffer();
 
-        RenderSessionInputs inputs{m_resources->getRenderingSettings(),
-                                   m_resources->getEyePosition(),
-                                   m_resources->getModelViewPerspectiveMat()};
+        auto inputs = m_resources->createRenderSessionInputs(m_resources->getRenderingSettings());
         inputs.settings.approximation = AM_HYBRID;
         inputs.settings.z_mm = m_sliceHeight_mm;
         inputs.settings.time_s = m_resources->getTime_s();
@@ -2787,6 +2770,8 @@ namespace gladius
         }
         resources->setEyePosition(camera.getEyePosition());
         resources->setModelViewPerspectiveMat(camera.computeModelViewPerspectiveMatrix());
+        resources->setCameraProjection(camera.getProjectionMode(),
+                                       camera.getProjectionScale(1.0f));
     }
 
     void ComputeCore::injectSmoothingKernel(std::string const & kernel)

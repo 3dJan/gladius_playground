@@ -10,6 +10,7 @@ struct FrameUniforms {
     clipping_box_min: vec4<f32>,
     clipping_box_max: vec4<f32>,
     translucency_params: vec4<f32>,
+    camera_projection_and_reserved: vec4<u32>,
 };
 
 @group(0) @binding(0)
@@ -269,13 +270,9 @@ const tile_rows: u32 = 16u;
 /**
  * @brief Conservative box covering every point reachable by the rays of the current tile.
  *
- * Tile rays share the eye and are `normalize(forward + right * (screen.x * horizontalScale) +
- * up * (screen.y * verticalScale))`, where `screen` varies linearly across the tile. The unnormalized
- * direction offset therefore spans a parallelogram; bounding each axis independently gives a
- * conservative interval. Because the direction is normalized afterwards, the unit direction on each
- * axis is bounded by that axis interval divided by the smallest possible direction length. Tiles may
- * overshoot the frame edge, so the tile extent is clamped to the rendered rows. No assumption about
- * the camera basis being orthonormal is required.
+ * Perspective tiles share the eye and vary their direction. Orthographic tiles share a direction
+ * and vary their origin. Bounding the corresponding axis intervals gives a conservative reach box.
+ * Tiles may overshoot the frame edge, so the tile extent is clamped to the rendered rows.
  */
 fn tile_reach_bounds(global_id: vec3<u32>, width: u32, row_count: u32) -> SkipBounds {
     let first_row = u32(frame.first_row_and_count.x);
@@ -304,6 +301,16 @@ fn tile_reach_bounds(global_id: vec3<u32>, width: u32, row_count: u32) -> SkipBo
 
     let offset_min = min(horizontal_start, horizontal_end) + min(vertical_start, vertical_end);
     let offset_max = max(horizontal_start, horizontal_end) + max(vertical_start, vertical_end);
+    let eye = frame.eye_and_max_distance.xyz;
+    let margin = max(vec3<f32>(frame.vertical_scale_and_max_steps.z), vec3<f32>(1.0));
+
+    if (frame.camera_projection_and_reserved.x == 1u) {
+        let travel = normalize(frame.forward_and_horizontal_scale.xyz) *
+            frame.eye_and_max_distance.w;
+        return SkipBounds(
+            eye + offset_min + min(travel, vec3<f32>(0.0)) - margin,
+            eye + offset_max + max(travel, vec3<f32>(0.0)) + margin);
+    }
 
     let direction_min = frame.forward_and_horizontal_scale.xyz + offset_min;
     let direction_max = frame.forward_and_horizontal_scale.xyz + offset_max;
@@ -319,10 +326,6 @@ fn tile_reach_bounds(global_id: vec3<u32>, width: u32, row_count: u32) -> SkipBo
     // Dividing the direction interval by the smallest possible length and multiplying by the
     // largest travel keeps the bound conservative even when the camera basis is not orthonormal.
     let scale = frame.eye_and_max_distance.w / max(length_min, 1.0e-6f);
-    let eye = frame.eye_and_max_distance.xyz;
-    // Interval arithmetic runs in f32, so widen the box by the same margin the skip bounds use:
-    // rounding must never make a tile look provably empty.
-    let margin = max(vec3<f32>(frame.vertical_scale_and_max_steps.z), vec3<f32>(1.0));
     return SkipBounds(eye + min(direction_min * scale, vec3<f32>(0.0)) - margin,
                      eye + max(direction_max * scale, vec3<f32>(0.0)) + margin);
 }
@@ -827,11 +830,15 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let screen = vec2<f32>(
         f32(global_id.x) / f32(max(width - 1u, 1u)) - 0.5,
         0.5 - f32(source_row) / f32(max(height - 1u, 1u)));
-    let ray_direction = normalize(
-        frame.forward_and_horizontal_scale.xyz +
-        frame.right_and_width.xyz * (screen.x * frame.forward_and_horizontal_scale.w) +
-        frame.up_and_height.xyz * (screen.y * frame.vertical_scale_and_max_steps.x));
     let eye = frame.eye_and_max_distance.xyz;
+    let right_offset =
+        frame.right_and_width.xyz * (screen.x * frame.forward_and_horizontal_scale.w);
+    let up_offset = frame.up_and_height.xyz * (screen.y * frame.vertical_scale_and_max_steps.x);
+    let is_orthographic = frame.camera_projection_and_reserved.x == 1u;
+    let ray_origin = select(eye, eye + right_offset + up_offset, is_orthographic);
+    let ray_direction = normalize(select(frame.forward_and_horizontal_scale.xyz,
+        frame.forward_and_horizontal_scale.xyz + right_offset + up_offset,
+        !is_orthographic));
     let max_distance = frame.eye_and_max_distance.w;
 
     let row_stride = select(width, u32(frame.first_row_and_count.z), frame.first_row_and_count.z > 0.0f);
@@ -847,7 +854,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var march_start = 0.0f;
     var march_end = max_distance;
     if ((frame.flags_mode_reserved.x & RF_SKIP_BACKGROUND_RAYS) != 0u && has_model_bounds()) {
-        let bounds_interval = ray_bounds_interval(eye, ray_direction, max_distance);
+        let bounds_interval = ray_bounds_interval(ray_origin, ray_direction, max_distance);
         if (bounds_interval.x > bounds_interval.y) {
             output_pixels[pixel_index] = pack_rgba8(vec4<f32>(background, 1.0));
             return;
@@ -864,14 +871,14 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
 
     if (!translucency_enabled()) {
-        let march = march_surface(eye, ray_direction, march_start, march_end);
+        let march = march_surface(ray_origin, ray_direction, march_start, march_end);
         if (!march.hit) {
             output_pixels[pixel_index] = pack_rgba8(vec4<f32>(background, 1.0));
             return;
         }
         recordMetric(2u, 1u);
-        let hit_sample = evaluate_surface_exact(eye + ray_direction * march.distance);
-        let shaded = shade_for_hit(eye, ray_direction, march.distance, hit_sample);
+        let hit_sample = evaluate_surface_exact(ray_origin + ray_direction * march.distance);
+        let shaded = shade_for_hit(ray_origin, ray_direction, march.distance, hit_sample);
         let fog = 1.0f - exp(-1.0e-10f * march.distance * march.distance * march.distance);
         output_pixels[pixel_index] = pack_rgba8(vec4<f32>(mix(shaded, background, fog), 1.0));
         return;
@@ -885,21 +892,21 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var accumulated = vec3<f32>(0.0f);
     var distance = march_start;
     for (var surface = 0u; surface < max_surfaces; surface++) {
-        let march = march_surface(eye, ray_direction, distance, march_end);
+        let march = march_surface(ray_origin, ray_direction, distance, march_end);
         if (!march.hit) {
             accumulated = accumulated + transmittance * background;
             break;
         }
         recordMetric(2u, 1u);
-        let hit_sample = evaluate_surface_exact(eye + ray_direction * march.distance);
-        let shaded = shade_for_hit(eye, ray_direction, march.distance, hit_sample);
+        let hit_sample = evaluate_surface_exact(ray_origin + ray_direction * march.distance);
+        let shaded = shade_for_hit(ray_origin, ray_direction, march.distance, hit_sample);
         let fog = 1.0f - exp(-1.0e-10f * march.distance * march.distance * march.distance);
         accumulated = accumulated + transmittance * mix(shaded, background, fog);
         // The build plate and helper geometry are solid terminal surfaces, not model volume.
         if (hit_sample.object_type != 1.0f) {
             break;
         }
-        let interior = interior_transmittance(eye, ray_direction, march.distance, max_distance);
+        let interior = interior_transmittance(ray_origin, ray_direction, march.distance, max_distance);
         transmittance = transmittance * interior.transmittance;
         if (!interior.exited || transmittance < transmittance_floor) {
             break;

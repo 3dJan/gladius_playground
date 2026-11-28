@@ -90,7 +90,9 @@ namespace gladius::compute
                     .eyePosition = {request.camera.eyePosition[0],
                                     request.camera.eyePosition[1],
                                     request.camera.eyePosition[2]},
-                    .modelViewPerspectiveMat = matrix};
+                    .modelViewPerspectiveMat = matrix,
+                    .projectionMode = request.camera.projection,
+                    .orthographicScale = request.frustum.horizontalScale};
         }
 
         [[nodiscard]] std::uint32_t packRgba8(cl_float4 const & color)

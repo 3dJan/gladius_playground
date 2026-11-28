@@ -1304,7 +1304,8 @@ namespace gladius::ui
 
     void RenderWindow::togglePerspective()
     {
-        saveCurrentView();
+        m_camera.toggleProjectionMode();
+        onCameraManuallyMoved();
         invalidateCameraView();
     }
 

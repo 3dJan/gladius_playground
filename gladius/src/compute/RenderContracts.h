@@ -53,6 +53,12 @@ namespace gladius::compute
                static_cast<std::uint32_t>(required);
     }
 
+    enum class ProjectionMode : std::uint32_t
+    {
+        Perspective = 0u,
+        Orthographic = 1u
+    };
+
     /**
      * @brief Immutable camera basis used by both OpenCL and WebGPU render adapters.
      */
@@ -62,10 +68,14 @@ namespace gladius::compute
         std::array<float, 3> forwardDirection{0.0f, 0.0f, -1.0f};
         std::array<float, 3> rightDirection{1.0f, 0.0f, 0.0f};
         std::array<float, 3> upDirection{0.0f, 1.0f, 0.0f};
+        ProjectionMode projection{ProjectionMode::Perspective};
 
         [[nodiscard]] bool isValid() const noexcept
         {
-            return hasFiniteComponents(eyePosition) && hasNonZeroFiniteComponents(forwardDirection) &&
+            bool const validProjection =
+              projection == ProjectionMode::Perspective || projection == ProjectionMode::Orthographic;
+            return validProjection && hasFiniteComponents(eyePosition) &&
+                   hasNonZeroFiniteComponents(forwardDirection) &&
                    hasNonZeroFiniteComponents(rightDirection) && hasNonZeroFiniteComponents(upDirection);
         }
 
@@ -248,11 +258,10 @@ namespace gladius::compute
     };
 
     /**
-     * @brief Camera-space view-plane scales used to construct primary ray directions.
+     * @brief Camera-space view-plane scales used to construct primary rays.
      *
-     * The OpenCL renderer uses a horizontal scale of 0.5 and a vertical scale of
-     * 0.5 / aspect. Keeping both values explicit preserves that established projection
-     * when a backend-neutral request is adapted by WebGPU.
+     * Perspective mode treats these as direction coefficients. Orthographic mode treats them as
+     * world-space spans applied to normalized screen coordinates in [-0.5, 0.5].
      */
     struct RenderFrustum
     {
