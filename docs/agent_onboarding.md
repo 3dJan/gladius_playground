@@ -48,6 +48,32 @@ It focuses on how to navigate the codebase safely, how to validate changes, and 
 - STL exporter entry: `gladius/src/io/ManifoldDualContouringStlExporter.*`
 - GPU MDC pipeline: `gladius/src/compute/ManifoldDualContouringGpu.*`
 
+### Design agent (in-app) and steering
+
+- Loop: `gladius/src/agent/AgentLoop.*`; prompt assembly: `gladius/src/agent/ContextBuilder.*`
+- Provider wire formats: `gladius/src/agent/providers/AnthropicProvider.*`, `OpenAiProvider.*`
+- UI host (run thread, composer, run lifecycle): `gladius/src/ui/AgentPanels*`, `WorkflowArtifacts.*`
+- Mid-run user messages: `gladius/src/agent/SteeringQueue.*`; requirement edits staged while a run is
+  active: `gladius/src/design/RequirementEditQueue.*`
+- Bench harness that runs the loop headless: `gladius/tests/unittests/agentBench/`
+  (see [`docs/design-agent-benchmark.md`](design-agent-benchmark.md))
+
+Rules that are easy to break:
+
+- **The conversation is append-only.** A steer is drained at the top of a model turn — after a complete
+  `tool_use` → `tool_result` block — and appended as new user messages. Never rewrite or delete an
+  older message: it splits a tool exchange (the endpoint rejects it) and invalidates the cached prefix.
+- **What is cached must not change.** Anthropic breakpoints are placed at the tool schemas and, with
+  `CacheBreakpointPlacement::ConversationEnd`, at the last conversation message. `ContextBuilder`
+  reports where the conversation ends via `CompletionRequest::conversationMessages`, and the volatile
+  CURRENT STATE block is deliberately after that boundary. Two system-prompt fields that a longer
+  conversation could flip (`isIncremental`, `autonomy`) are latched by the loop from the first turn.
+- **At most 8 steers per run** (`kMaxSteersPerRun`). Anything still queued when the run ends comes back
+  on `AgentRunResult::leftoverSteers` and is re-queued into the composer instead of being dropped.
+- **UI edits never touch the graph during a run.** Requirement add/update/remove is staged in
+  `RequirementEditQueue` and applied on the run thread at the top of `buildContextSnapshot()`, so a
+  staged edit reaches the same turn's live context.
+
 ## Build & test validation (agent-friendly)
 
 ### Fast validation loop

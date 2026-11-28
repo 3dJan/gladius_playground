@@ -117,7 +117,8 @@ aggregate report test must see the other runs in the same process.
 | `GLADIUS_AGENT_BENCH_TIMEOUT_SECONDS` | `600` | per-request HTTP timeout (a local model can spend minutes on one turn) |
 | `GLADIUS_AGENT_BENCH_MAX_TOKENS` | `8192` | completion budget per model turn (a whole program snippet must fit) |
 | `GLADIUS_AGENT_BENCH_THINKING_TOKENS` | `1024` | hidden-reasoning budget per turn; `0` leaves it to the provider. Uncapped reasoning dominated wall time and once consumed the whole judge budget without producing a verdict |
-| `GLADIUS_AGENT_BENCH_CACHE_BREAKPOINTS` | `tools` | explicit `cache_control` placement: `none`, `tools` (after the tool schemas) or `all` (also after the newest message). `none` measurably degrades outcomes, so `tools` is the default |
+| `GLADIUS_AGENT_BENCH_CACHE_BREAKPOINTS` | `tools` | explicit `cache_control` placement: `none`, `tools` (after the tool schemas), `conversation` (also after the last *conversation* message, i.e. excluding the regenerated CURRENT STATE block) or `all` (also after the newest message). `none` measurably degrades outcomes, so `tools` is the default. `all` is kept only for comparison runs: it re-writes a block nobody reads back — see [Cache breakpoints](#cache-breakpoints-and-steering) |
+| `GLADIUS_AGENT_BENCH_STEER` | unset | mid-run user messages: `<afterTurn>:<text>` entries, `;` separated, e.g. `"2:make the wall 2mm thick"`. Each is injected as a user message at the next turn boundary, which is how steering gets measured for cache cost (see [Cache breakpoints and steering](#cache-breakpoints-and-steering)) |
 | `GLADIUS_AGENT_BENCH_TOOL_SURFACE` | `geometry` | `geometry` registers only the eleven geometry tools (see [Lean tool surface](#lean-tool-surface)); `full` registers all of them, as the interactive app does. A role name (`requirements`, `decomposition`, `component`, `review`) selects that role's tool allowlist *and* its system prompt, which is how one run simulates one agent of the hierarchical topology |
 | `GLADIUS_AGENT_BENCH_SCOPE_NODE` | unset | design node to scope the live context to (subtree + inherited interface contract only; requirements, todos and sibling branches are withheld). Empty = whole graph, the orchestrator view |
 | `GLADIUS_AGENT_BENCH_DOCUMENT_SEED` | `template` | `template` seeds `examples/template.3mf` (the same seed a UI "new model" run gets); `blank` starts from `Document::newModel()`, which has no level set or build item, so the renderability gate and `ensure_output_chain` repair path are what decide the outcome |
@@ -138,6 +139,8 @@ Per run ([`results.json`](../tests/unittests/agentBench/AgentBenchReport.h)):
 
 * `modelTurns`, `toolCalls`, `toolFailures`, `unknownToolCalls`, `providerFailures`,
   `truncatedTurns`, `emptyTurns`
+* `steersApplied`, `leftoverSteers` — mid-run user messages injected into the run, and messages still
+  queued when it ended (only non-zero with `GLADIUS_AGENT_BENCH_STEER`)
 * `perTool` — calls and failures for every tool name
 * `librarySearches`, `libraryImports` (distinct entries), `libraryExports`, `libraryFilesAdded`
 * `viewportCaptures`, `designGraphMutations`
@@ -314,6 +317,8 @@ That profile drove four harness changes, each of which the same aggregates then 
    the error hint.
 4. **Cache breakpoints are a policy, not a constant.** `tools` (cache the system prompt plus schemas)
    beats `none` and `all` on this endpoint; with `none` the LEGO task failed its geometry gates.
+   `conversation` additionally caches the append-only history, which is what keeps a mid-run steer
+   cheap — see [Cache breakpoints and steering](#cache-breakpoints-and-steering).
 
 Measured effect on the LEGO task (same endpoint, same model, `tools` breakpoints), against the baseline
 that was committed at the time:
@@ -352,6 +357,36 @@ screenshot tasks because that run used a different (heavier reasoning) model tha
 baseline — wall time stays a reported, never gated, metric for exactly this reason. The same
 comparison flags `lego_brick_3x4` `outputTokens` 3 574 -> 6 321 as a secondary regression, which is
 also model-driven: hidden reasoning tokens are counted as output.
+
+### Cache breakpoints and steering
+
+The user can steer a running session (see *Design agent (in-app) and steering* in
+[`docs/agent_onboarding.md`](agent_onboarding.md)): a message submitted mid-run is appended as an
+extra user turn at the next turn boundary, never spliced into history. That is only cache-safe if the
+breakpoint sits inside the append-only part of the prompt, which is what `conversation` is for. It
+marks the last **conversation** message, deliberately excluding the regenerated CURRENT STATE block
+that `ContextBuilder` appends after it.
+
+Replaying a `GLADIUS_AGENT_BENCH_PROVIDER_DUMP` of `sphere_r5` (7 requests) and comparing the bytes
+up to the last breakpoint against the previous request:
+
+| placement | cached window | across turns |
+| --- | --- | --- |
+| `conversation` | system prompt + schemas + full history | byte-identical, grows by 2–3 messages per turn |
+| `tools` | system prompt + schemas only | identical, but the whole history is re-prefilled every turn |
+| `all` | the above **plus** the regenerated CURRENT STATE block | breaks on every turn — the window contains a block whose bytes change |
+
+Injecting one steer (`GLADIUS_AGENT_BENCH_STEER="2:keep the sphere centred …"`) leaves that invariant
+untouched: the request after the steer carries one extra cached message instead of two, and every
+later turn still replays the previous window byte-identically. Cost of steering, measured on that
+task: turns 7 → 7, prompt tokens 18 034 → 18 248 (+1.2 %), `cacheRewinds` 0 → 0 and
+`systemPromptMutations` 0 → 0. The two system-prompt flags that a longer conversation could flip
+(`INCREMENTAL MODE`, `AUTONOMOUS MODE ACTIVE`) are latched from the first turn by the loop for exactly
+this reason — `systemPromptMutations` is the aggregate that would otherwise move.
+
+On the local endpoint the read-back rate stays 0 % for this task because the whole prefix is near its
+cache minimum (see [Known limitations](#known-limitations)); the evidence above is therefore
+structural — the dumps show what would be readable — not a token-count delta.
 
 ### Lean tool surface
 
