@@ -428,4 +428,41 @@ namespace gladius::ui::tests
         }
         io.FontGlobalScale = baseFontScale;
     }
+
+    TEST_F(ImGuiFrameFixture, WorkflowArtifacts_SetDesignStateReadOnly_RendersSnapshotWithoutTouchingLiveState)
+    {
+        design::DesignGraph liveGraph;
+        design::TodoStore liveTodos;
+        tools::CheckpointManager checkpoints;
+        WorkflowArtifacts artifacts;
+        artifacts.bind(liveGraph, liveTodos, checkpoints, nullptr, nullptr, nullptr);
+
+        design::DesignGraph snapshotGraph;
+        design::TodoStore snapshotTodos;
+        populateDesign(snapshotGraph, snapshotTodos);
+        snapshotGraph.addRequirement("Wall thickness >= 2 mm", "manufacturing", true);
+
+        artifacts.setDesignState(snapshotGraph, snapshotTodos, true);
+        AgentWorkflowAnimationState anim;
+
+        ImGuiIO & io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(640.f, 720.f);
+        io.DeltaTime = 1.f / 60.f;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.f, 0.f));
+        ImGui::SetNextWindowSize(ImVec2(640.f, 720.f));
+        ImGui::Begin("SnapshotTest");
+        artifacts.renderUnderstand(anim);
+        artifacts.renderDecompose(anim);
+        artifacts.renderExplore(anim);
+        artifacts.renderDevelop(anim);
+        artifacts.renderValidate(anim);
+        ImGui::End();
+        ImGui::Render();
+
+        EXPECT_GT(ImGui::GetDrawData()->TotalVtxCount, 0);
+        EXPECT_TRUE(liveGraph.requirements().empty());
+        EXPECT_TRUE(liveGraph.nodes().empty());
+        EXPECT_TRUE(liveTodos.items().empty());
+    }
 } // namespace gladius::ui::tests
