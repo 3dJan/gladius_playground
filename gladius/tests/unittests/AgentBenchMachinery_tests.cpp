@@ -629,4 +629,41 @@ namespace gladius::agent::bench::tests
         EXPECT_EQ(tasks[1].id, "sphere_gyroid");
         EXPECT_EQ(tasks[2].id, "lego_brick_3x4");
     }
+
+    TEST(AgentBenchTaskTable, LongRunTasks_AreCompleteWithEnabledGates)
+    {
+        auto const tasks = agent::bench::longRunBenchTasks();
+        ASSERT_EQ(tasks.size(), 1u);
+        auto const & task = tasks[0];
+        EXPECT_EQ(task.id, "cpu_cooler");
+        EXPECT_FALSE(task.prompt.empty());
+        EXPECT_FALSE(task.judgeRubric.empty());
+        EXPECT_GE(task.judgeViews.size(), 3u);
+        for (auto const & span : task.geometry.axisSpanMm)
+        {
+            EXPECT_FALSE(span.isDisabled());
+        }
+        EXPECT_FALSE(task.geometry.volumeMm3.isDisabled());
+        EXPECT_FALSE(task.geometry.fillFraction.isDisabled());
+    }
+
+    TEST(AgentBenchTaskFilter, EmptyFilter_SelectsEveryTask)
+    {
+        agent::bench::BenchRunConfig config;
+        EXPECT_TRUE(config.selectsTask("sphere_r5"));
+        EXPECT_TRUE(config.selectsTask("cpu_cooler"));
+    }
+
+    TEST(AgentBenchTaskFilter, SemicolonAndCommaLists_ParseIds)
+    {
+        setenv("GLADIUS_AGENT_BENCH_TASKS", "sphere_r5; cpu_cooler,wheel_assembly ", 1);
+        auto const config = agent::bench::BenchRunConfig::fromEnvironment();
+        ASSERT_EQ(config.taskFilter.size(), 3u);
+        EXPECT_EQ(config.taskFilter[0], "sphere_r5");
+        EXPECT_EQ(config.taskFilter[1], "cpu_cooler");
+        EXPECT_EQ(config.taskFilter[2], "wheel_assembly");
+        EXPECT_TRUE(config.selectsTask("cpu_cooler"));
+        EXPECT_FALSE(config.selectsTask("lego_brick_3x4"));
+        unsetenv("GLADIUS_AGENT_BENCH_TASKS");
+    }
 } // namespace gladius::agent::bench::tests

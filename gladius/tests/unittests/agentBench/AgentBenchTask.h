@@ -134,4 +134,63 @@ namespace gladius::agent::bench
                                 600u}},
         };
     }
+
+    /**
+     * @brief Long-running capability tasks, opt-in through the task filter.
+     *
+     * These prompts are sized so that a local model cannot finish inside the wall cap. The point of
+     * the run is not the pass verdict but the profile: where the budget went (turns, prefill versus
+     * generation, tool failures) and which harness or error-message weaknesses the agent ran into
+     * while trying. A task failure therefore stays a recorded outcome, never a harness failure.
+     */
+    [[nodiscard]] inline std::vector<AgentBenchTask> longRunBenchTasks()
+    {
+        return std::vector<AgentBenchTask>{
+          AgentBenchTask{
+            "cpu_cooler",
+            "Air-cooled CPU heatsink (L-PBF, graded TPMS core)",
+            "Design an air-cooled CPU heatsink for dual 120 mm fans compatible with the AMD AM4 "
+            "socket. Optimize the geometry specifically for Laser Powder Bed Fusion (L-PBF), "
+            "ensuring self-supporting structures and open channels for powder removal. Use a graded "
+            "TPMS core that adapts its cell size and wall thickness across the thermal gradient from "
+            "the CPU coldplate to the outer airflow exit to maximize heat transfer while managing "
+            "pressure drop. Use distinct colors to separate functional components (baseplate, "
+            "mounting brackets, fan shroud, TPMS core) and a thermal color gradient from hot to cold "
+            "across the heat exchanger.",
+            "The model must read as an air-cooled CPU heatsink: a flat baseplate/coldplate intended "
+            "for an AM4 footprint, a fin or lattice heat-exchanger core above it, a fan shroud sized "
+            "for two 120 mm fans, and mounting brackets at the base. The core must show a graded "
+            "structure whose cells are visibly finer/denser near the coldplate and coarser toward the "
+            "airflow exit, with open through-channels for airflow and powder removal. Functional "
+            "components must be distinguishable by colour, and the heat exchanger must carry a colour "
+            "gradient from hot (coldplate side) to cold (exit side). A plain block of fins, a uniform "
+            "lattice with no grading, or a single-colour model does not satisfy the task.",
+            // The shroud opening and the powder channels are only judged from the side, so the
+            // standard three views are not enough here.
+            {"isometric", "front", "side", "top"},
+            // Generous ranges: this measures whether a long run produced a heatsink-shaped model at
+            // all, not dimensional certification. An AM4 cooler is roughly 120 mm across (the fan
+            // shroud sets the span), and an open graded lattice fills little of its bounding box.
+            GeometryExpectation{{Range{70.0, 160.0}, Range{70.0, 160.0}, Range{40.0, 180.0}},
+                                Range{20000.0, 500000.0},
+                                2000u,
+                                Range{0.02, 0.70},
+                                5000u}},
+        };
+    }
+
+    /// @brief Every task the harness knows about, quick tasks first then the long-running ones
+    [[nodiscard]] inline std::vector<AgentBenchTask> allBenchTasks()
+    {
+        auto tasks = defaultBenchTasks();
+        for (auto const & task : multiComponentBenchTasks())
+        {
+            tasks.push_back(task);
+        }
+        for (auto const & task : longRunBenchTasks())
+        {
+            tasks.push_back(task);
+        }
+        return tasks;
+    }
 } // namespace gladius::agent::bench

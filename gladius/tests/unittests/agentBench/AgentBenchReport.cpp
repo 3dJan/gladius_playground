@@ -1,5 +1,6 @@
 #include "AgentBenchReport.h"
 
+#include "EnvConfig.h"
 #include "FileSystemUtils.h"
 #include "agent/providers/AnthropicProvider.h"
 #include "agent/providers/OpenAiProvider.h"
@@ -18,11 +19,6 @@ namespace gladius::agent::bench
 {
     namespace
     {
-        std::string envOrReport(char const * name, std::string const & fallback)
-        {
-            char const * const value = std::getenv(name);
-            return (value != nullptr && *value != '\0') ? std::string{value} : fallback;
-        }
 
         /// @brief Judge runs are a single toolless turn; streaming is not needed
         [[nodiscard]] std::unique_ptr<IAiProvider>
@@ -290,6 +286,16 @@ namespace gladius::agent::bench
                        }
                        return out;
                    }()}}},
+                // Only the selected tasks ran, so a filtered report is not comparable to a full one.
+                {"taskFilter",
+                 [&] {
+                     nlohmann::json out = nlohmann::json::array();
+                     for (auto const & id : m_config.taskFilter)
+                     {
+                         out.push_back(id);
+                     }
+                     return out;
+                 }()},
                 {"userLibraryDir", getUserLibraryDir().string()},
                 {"elapsedMs",
                  std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -335,7 +341,7 @@ namespace gladius::agent::bench
 
     std::filesystem::path benchOutputDir()
     {
-        return envOrReport("GLADIUS_AGENT_BENCH_OUTPUT", "agent_bench");
+        return envOr("GLADIUS_AGENT_BENCH_OUTPUT", "agent_bench");
     }
 
     BenchSession & BenchSession::instance()

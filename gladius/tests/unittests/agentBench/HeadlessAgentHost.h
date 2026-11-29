@@ -101,6 +101,10 @@ namespace gladius::agent::bench
         int maxViewportReviews = 0;
         /// @brief Execution topology: "single" (one AgentLoop) or "hierarchical" (DesignOrchestrator)
         std::string topology = "single";
+        /// @brief Task ids to run; empty runs every task the suite asks for
+        /// @details Long-running capability tasks cost minutes of wall time and must be started on
+        ///          demand instead of with the whole suite. Both `;` and `,` separate the ids.
+        std::vector<std::string> taskFilter;
         /// @brief Answers to `ask_user` questions, consumed in question order
         /// @details A headless run has no human, so decisions are scripted: an option index or option
         ///          text per question. Once the script is exhausted the recommended option is assumed,
@@ -109,6 +113,9 @@ namespace gladius::agent::bench
 
         /// @brief Reads `GLADIUS_AGENT_BENCH_*` overrides with strata defaults
         [[nodiscard]] static BenchRunConfig fromEnvironment();
+
+        /// @brief True when `taskId` is selected by `taskFilter`, or the filter is empty
+        [[nodiscard]] bool selectsTask(std::string const & taskId) const;
     };
 
     /// @brief Availability of the resources a benchmark run needs

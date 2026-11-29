@@ -1,5 +1,6 @@
 #include "HeadlessAgentHost.h"
 
+#include "EnvConfig.h"
 #include "Document.h"
 #include "EventLogger.h"
 #include "FileSystemUtils.h"
@@ -63,51 +64,6 @@ namespace gladius::agent::bench
             return {};
         }
 
-        [[nodiscard]] std::string envOr(char const * name, std::string const & fallback)
-        {
-            char const * const value = std::getenv(name);
-            return (value != nullptr && *value != '\0') ? std::string{value} : fallback;
-        }
-
-        [[nodiscard]] int envInt(char const * name, int fallback)
-        {
-            std::string const raw = envOr(name, "");
-            if (raw.empty())
-            {
-                return fallback;
-            }
-            try
-            {
-                return std::stoi(raw);
-            }
-            catch (std::exception const &)
-            {
-                return fallback;
-            }
-        }
-
-        /// @brief Splits a `;`-separated environment list into script entries
-        [[nodiscard]] std::vector<std::string> envList(char const * name)
-        {
-            std::vector<std::string> out;
-            std::string const raw = envOr(name, "");
-            std::size_t start = 0;
-            while (start <= raw.size())
-            {
-                auto const end = raw.find(';', start);
-                auto const piece = raw.substr(start, end == std::string::npos ? std::string::npos : end - start);
-                if (!piece.empty())
-                {
-                    out.push_back(piece);
-                }
-                if (end == std::string::npos)
-                {
-                    break;
-                }
-                start = end + 1;
-            }
-            return out;
-        }
 
         /// @brief Orbital pitch/yaw angles of the named camera preset
         [[nodiscard]] std::pair<float, float> viewPitchYaw(std::string const & view)
@@ -253,7 +209,17 @@ namespace gladius::agent::bench
             config.steeringScript.emplace_back(afterTurn, entry.substr(split + 1));
         }
         config.topology = envOr("GLADIUS_AGENT_BENCH_TOPOLOGY", std::string{"single"});
+        config.taskFilter = envIdList("GLADIUS_AGENT_BENCH_TASKS");
         return config;
+    }
+
+    bool BenchRunConfig::selectsTask(std::string const & taskId) const
+    {
+        if (taskFilter.empty())
+        {
+            return true;
+        }
+        return std::find(taskFilter.begin(), taskFilter.end(), taskId) != taskFilter.end();
     }
 
     HeadlessAgentHost::HeadlessAgentHost(BenchRunConfig config)

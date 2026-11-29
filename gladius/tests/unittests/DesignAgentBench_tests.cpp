@@ -18,17 +18,10 @@ namespace gladius::agent::bench::tests
             return value != nullptr && std::string{value} != "0";
         }
 
-        /// @brief Finds a task by id in the default task table
+        /// @brief Finds a task by id anywhere in the task tables
         [[nodiscard]] AgentBenchTask findTask(std::string const & id)
         {
-            for (auto const & task : defaultBenchTasks())
-            {
-                if (task.id == id)
-                {
-                    return task;
-                }
-            }
-            for (auto const & task : multiComponentBenchTasks())
+            for (auto const & task : allBenchTasks())
             {
                 if (task.id == id)
                 {
@@ -36,6 +29,17 @@ namespace gladius::agent::bench::tests
                 }
             }
             return {};
+        }
+
+        /// @brief False when `GLADIUS_AGENT_BENCH_TASKS` named other tasks; skips this test then
+        [[nodiscard]] bool taskSelected(std::string const & id, std::string & skipReason)
+        {
+            if (!BenchSession::instance().config().selectsTask(id))
+            {
+                skipReason = "Not selected by GLADIUS_AGENT_BENCH_TASKS";
+                return false;
+            }
+            return true;
         }
 
         /// @brief Runs one task. The record is only written when the task really ran.
@@ -55,6 +59,12 @@ namespace gladius::agent::bench::tests
                 return false;
             }
             return true;
+        }
+
+        /// @brief Availability plus task-selection check for one task id
+        [[nodiscard]] bool taskRunnable(std::string const & id, std::string & skipReason)
+        {
+            return benchmarkAvailable(skipReason) && taskSelected(id, skipReason);
         }
 
         void runTask(std::string const & taskId, BenchRunRecord & out)
@@ -151,7 +161,7 @@ namespace gladius::agent::bench::tests
     TEST(DesignAgentBench, SphereR5_ProducesMeasuredModel)
     {
         std::string skipReason;
-        if (!benchmarkAvailable(skipReason))
+        if (!taskRunnable("sphere_r5", skipReason))
         {
             GTEST_SKIP() << skipReason;
         }
@@ -165,7 +175,7 @@ namespace gladius::agent::bench::tests
     TEST(DesignAgentBench, SphereGyroid_ProducesMeasuredModel)
     {
         std::string skipReason;
-        if (!benchmarkAvailable(skipReason))
+        if (!taskRunnable("sphere_gyroid", skipReason))
         {
             GTEST_SKIP() << skipReason;
         }
@@ -179,7 +189,7 @@ namespace gladius::agent::bench::tests
     TEST(DesignAgentBench, LegoBrick3x4_ProducesMeasuredModel)
     {
         std::string skipReason;
-        if (!benchmarkAvailable(skipReason))
+        if (!taskRunnable("lego_brick_3x4", skipReason))
         {
             GTEST_SKIP() << skipReason;
         }
@@ -193,13 +203,34 @@ namespace gladius::agent::bench::tests
     TEST(DesignAgentBench, WheelAssembly_ProducesMeasuredModel)
     {
         std::string skipReason;
-        if (!benchmarkAvailable(skipReason))
+        if (!taskRunnable("wheel_assembly", skipReason))
         {
             GTEST_SKIP() << skipReason;
         }
 
         BenchRunRecord record;
         runTask("wheel_assembly", record);
+        publishRecord(record);
+        expectRunWasMeasured(record);
+    }
+
+    /**
+     * @brief Profiles the long CPU-cooler task under a wall cap.
+     *
+     * Opt-in: name it in `GLADIUS_AGENT_BENCH_TASKS`. A local reasoning model is not expected to
+     * finish inside the cap, so the value of the run is the trace profile and the recorded failure
+     * reasons, not the pass verdict. Keep `GLADIUS_AGENT_BENCH_WALL_MINUTES` at the intended cap.
+     */
+    TEST(DesignAgentBench, CpuCooler_ProducesMeasuredModel)
+    {
+        std::string skipReason;
+        if (!taskRunnable("cpu_cooler", skipReason))
+        {
+            GTEST_SKIP() << skipReason;
+        }
+
+        BenchRunRecord record;
+        runTask("cpu_cooler", record);
         publishRecord(record);
         expectRunWasMeasured(record);
     }
