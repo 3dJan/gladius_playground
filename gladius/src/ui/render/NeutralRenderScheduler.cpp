@@ -3,11 +3,49 @@
 #include <algorithm>
 #include <chrono>
 #include <iterator>
+#include <iostream>
 #include <stdexcept>
 #include <utility>
 
 namespace gladius::ui::async_rendering
 {
+#if defined(__EMSCRIPTEN__)
+    namespace
+    {
+        void logStamp(char const * tag, RenderStamp const & stamp)
+        {
+            std::cerr << tag << stamp.sceneEpoch << '/' << stamp.parameterEpoch << '/'
+                      << stamp.viewEpoch << '/' << stamp.viewportEpoch << '/' << stamp.qualityEpoch;
+        }
+
+        void logProgressiveSubmit(std::uint64_t requestId,
+                                  std::size_t startLine,
+                                  std::size_t lineCount,
+                                  std::uint32_t width,
+                                  std::uint32_t height,
+                                  bool sameSequence,
+                                  RenderStamp const & requested,
+                                  RenderStamp const * stored)
+        {
+            std::cerr << "[ProgressiveSeq] submit req=" << requestId
+                      << " rows=[" << startLine << ',' << startLine + lineCount << ')'
+                      << " of " << width << 'x' << height
+                      << " reuse=" << (sameSequence ? 1 : 0) << " want=";
+            logStamp("", requested);
+            std::cerr << " have=";
+            logStamp("", stored ? *stored : RenderStamp{});
+            std::cerr << '\n';
+        }
+
+        void logProgressiveReset(RenderStamp const * stored, std::uint32_t nextRow)
+        {
+            std::cerr << "[ProgressiveSeq] reset at ";
+            logStamp("", stored ? *stored : RenderStamp{});
+            std::cerr << " nextRow=" << nextRow << '\n';
+        }
+    }
+#endif
+
     NeutralRenderScheduler::NeutralRenderScheduler(RequestFactory requestFactory)
         : m_requestFactory{std::move(requestFactory)}
     {
@@ -134,6 +172,27 @@ namespace gladius::ui::async_rendering
         for (auto & completion : m_submissions.poll())
         {
             if (completion.frame.has_value() &&
+                completion.taskResult.type == RenderTaskType::ProgressiveHighQualityChunk)
+            {
+#if defined(__EMSCRIPTEN__)
+                auto const & f = *completion.frame;
+                std::cerr << "[ProgressiveSeq] complete req=" << completion.taskResult.requestId
+                          << " frame=" << f.width << 'x' << f.height
+                          << " rows=[" << f.firstRow << ',' << f.endRow << ')'
+                          << " ok=" << (completion.taskResult.succeeded() ? 1 : 0)
+                          << " seqActive=" << (m_progressiveSequenceActive ? 1 : 0)
+                          << " seqSize=" << m_progressiveWidth << 'x' << m_progressiveHeight
+                          << " nextRow=" << m_progressiveNextRow
+                          << " current="
+                          << (matches(completion.taskResult.stamp,
+                                      m_workflow.latestStamp(),
+                                      RenderStampMask::displayFrame())
+                                ? 1
+                                : 0)
+                          << '\n';
+#endif
+            }
+            if (completion.frame.has_value() &&
                 completion.taskResult.type == RenderTaskType::ProgressiveHighQualityChunk &&
                 completion.taskResult.succeeded() && m_progressiveSequenceActive &&
                 matches(completion.taskResult.stamp,
@@ -233,6 +292,18 @@ namespace gladius::ui::async_rendering
           m_progressiveWidth == task.width && m_progressiveHeight == task.height;
         if (!sameSequence)
         {
+#if defined(__EMSCRIPTEN__)
+            if (m_progressiveSequenceActive && m_progressiveNextRow > 0u)
+            {
+                std::cerr << "[ProgressiveSeq] restart mid-seq at row " << m_progressiveNextRow
+                          << " of " << m_progressiveHeight << " (" << m_progressiveWidth
+                          << "x" << m_progressiveHeight << ") have=";
+                logStamp("", m_progressiveStamp.value_or(RenderStamp{}));
+                std::cerr << " want=";
+                logStamp("", task.stamp);
+                std::cerr << " wantSize=" << task.width << 'x' << task.height << '\n';
+            }
+#endif
             // New scene geometry can be orders of magnitude more expensive than the previous
             // model; start such a sequence at the conservative floor instead of the
             // resolution-sized budget to avoid GPU TDR hangs.
@@ -261,6 +332,26 @@ namespace gladius::ui::async_rendering
             static_cast<std::size_t>(task.width));
         submissionTask.startLine = m_progressiveNextRow;
         submissionTask.lineCount = std::min<std::size_t>(remainingRows, rowsPerChunk);
+#if defined(__EMSCRIPTEN__)
+        if (!sameSequence && m_progressiveSequenceActive && m_progressiveNextRow > 0u &&
+            m_progressiveHeight == task.height)
+        {
+            std::cerr << "[ProgressiveSeq] restart mid-seq at row " << m_progressiveNextRow
+                      << " of " << task.height << " have=";
+            logStamp("", m_progressiveStamp.value_or(RenderStamp{}));
+            std::cerr << " want=";
+            logStamp("", task.stamp);
+            std::cerr << '\n';
+        }
+        logProgressiveSubmit(submissionTask.requestId,
+                             submissionTask.startLine,
+                             submissionTask.lineCount,
+                             task.width,
+                             task.height,
+                             sameSequence,
+                             task.stamp,
+                             m_progressiveStamp.has_value() ? &*m_progressiveStamp : nullptr);
+#endif
         return submissionTask;
     }
 
