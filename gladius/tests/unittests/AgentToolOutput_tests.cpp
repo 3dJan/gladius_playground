@@ -131,4 +131,18 @@ namespace gladius::design::tests
         EXPECT_TRUE(gladius::design::agent_tool_output::filterProgramListing(kProgram, {"nope"})
                       .empty());
     }
+
+    TEST(programFunctionNames, ListingWithTwoFunctions_NamesInOrder)
+    {
+        // Act
+        auto const names = gladius::design::agent_tool_output::programFunctionNames(kProgram);
+
+        // Assert
+        EXPECT_EQ(names, (std::vector<std::string>{"main", "helper_sphere"}));
+    }
+
+    TEST(programFunctionNames, EmptyListing_NoNames)
+    {
+        EXPECT_TRUE(gladius::design::agent_tool_output::programFunctionNames("").empty());
+    }
 } // namespace gladius::design::tests

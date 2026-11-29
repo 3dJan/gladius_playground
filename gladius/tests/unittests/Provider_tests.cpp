@@ -548,6 +548,19 @@ namespace gladius::agent::tests
         EXPECT_FALSE(orNoKey.isModelAvailable("openai/gpt-4o", false));
     }
 
+    TEST(ProviderProfile, HasModel_ModelRemovedFromProfile_IsFalseDespiteCredential)
+    {
+        // Arrange
+        ProviderProfile local{
+          "loc", "Local", ApiType::OpenAiCompatible, "http://localhost:11434/v1", {"qwen2.5"}};
+
+        // Assert: a stale selection naming an unlisted model must not be called even though the
+        // endpoint is local and would otherwise be usable.
+        EXPECT_TRUE(local.hasModel("qwen2.5"));
+        EXPECT_FALSE(local.hasModel("llama3-deleted"));
+        EXPECT_FALSE(local.hasModel(""));
+    }
+
     TEST(OsCredentialStore, StoreLoadDelete_RoundTripsSecret)
     {
         // Arrange
