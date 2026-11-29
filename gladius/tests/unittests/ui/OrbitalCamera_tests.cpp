@@ -1,5 +1,7 @@
 #include "ui/OrbitalCamera.h"
 
+#include <eigen3/Eigen/Geometry>
+
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -15,6 +17,178 @@ namespace gladius::ui::tests
             float const dz = lhs.z - rhs.z;
             return std::sqrt(dx * dx + dy * dy + dz * dz);
         }
+
+        /**
+         * @brief Bounding box centred on the origin with the given extent in every axis.
+         */
+        [[nodiscard]] BoundingBox makeBox(float halfExtent)
+        {
+            return BoundingBox{float4{-halfExtent, -halfExtent, -halfExtent, 0.0f},
+                               float4{halfExtent, halfExtent, halfExtent, 0.0f}};
+        }
+
+        /**
+         * @brief Largest normalised screen coordinate (in [-0.5, 0.5]) of any box corner.
+         *
+         * Reproduces the primary-ray convention of the renderer: a corner is visible when the
+         * returned value stays within half the projection scale of the request.
+         */
+        [[nodiscard]] float worstCaseScreenCoordinate(OrbitalCamera & camera,
+                                                      BoundingBox const & box,
+                                                      float aspectRatio)
+        {
+            auto const eyeValue = camera.getEyePosition();
+            auto const targetValue = camera.getLookAt();
+            Position const eye{eyeValue.x, eyeValue.y, eyeValue.z};
+            Position const target{targetValue.x, targetValue.y, targetValue.z};
+
+            Position forward = target - eye;
+            forward.normalize();
+            Position right = forward.cross(Position{0.0f, 0.0f, 1.0f});
+            right.normalize();
+            Position const up = right.cross(forward);
+
+            bool const orthographic =
+              camera.getProjectionMode() == compute::ProjectionMode::Orthographic;
+            float const eyeDistance = (target - eye).norm();
+
+            float worst = 0.0f;
+            for (int ix = 0; ix < 2; ++ix)
+            {
+                for (int iy = 0; iy < 2; ++iy)
+                {
+                    for (int iz = 0; iz < 2; ++iz)
+                    {
+                        Position const corner{(ix == 0 ? box.min.x : box.max.x),
+                                              (iy == 0 ? box.min.y : box.max.y),
+                                              (iz == 0 ? box.min.z : box.max.z)};
+                        Position const offset = corner - eye;
+                        float const u = std::abs(offset.dot(right));
+                        float const v = std::abs(offset.dot(up));
+                        if (orthographic)
+                        {
+                            // Orthographic rays keep their world offset; the request scale grows
+                            // with the eye distance, so normalise by it.
+                            worst = std::max({worst, u / eyeDistance, v * aspectRatio / eyeDistance});
+                        }
+                        else
+                        {
+                            // Both renderers map the screen to [-0.5, 0.5] in x and y, so a corner
+                            // is visible when u / w stays under 0.5 * horizontalScale and v / w
+                            // under 0.5 * verticalScale = 0.5 * horizontalScale / aspect.
+                            float const w = offset.dot(forward);
+                            worst = std::max({worst, u / w, v * aspectRatio / w});
+                        }
+                    }
+                }
+            }
+            return worst;
+        }
+    }
+
+    TEST(OrbitalCamera_AdjustDistanceToTarget, TallViewportWithNeutralFrustum_KeepsWholeBoxInsideFrame)
+    {
+        // Reproduces the web viewport of a phone-sized portrait panel: the old search collapsed
+        // onto the 10 mm minimum and pressed the eye against the model.
+        OrbitalCamera camera;
+        camera.setAngle(0.6f, -1.6f);
+        camera.centerView(makeBox(5.0f));
+        camera.adjustDistanceToTarget(makeBox(5.0f), 501.0f, 652.0f,
+                                      OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
+        camera.snapToTarget();
+
+        // The neutral convention only shows |u| / w <= 0.25, so a 10 mm cube needs well over the
+        // old 10 mm floor.
+        auto const eyeDistance = distance(camera.getEyePosition(), camera.getLookAt());
+        EXPECT_GT(eyeDistance, 20.0f);
+        EXPECT_LE(worstCaseScreenCoordinate(camera, makeBox(5.0f), 501.0f / 652.0f), 0.25f);
+    }
+
+    TEST(OrbitalCamera_AdjustDistanceToTarget, WideViewportWithNeutralFrustum_KeepsWholeBoxInsideFrame)
+    {
+        OrbitalCamera camera;
+        camera.setAngle(0.6f, -1.6f);
+        camera.centerView(makeBox(5.0f));
+        camera.adjustDistanceToTarget(makeBox(5.0f), 1600.0f, 900.0f,
+                                      OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
+        camera.snapToTarget();
+
+        EXPECT_LE(worstCaseScreenCoordinate(camera, makeBox(5.0f), 1600.0f / 900.0f), 0.25f);
+        EXPECT_LE(worstCaseScreenCoordinate(camera, makeBox(5.0f), 1600.0f / 900.0f), 0.24f);
+    }
+
+    TEST(OrbitalCamera_AdjustDistanceToTarget, OpenClFrustum_FitsSameBoxCloserThanOrEqualToNeutral)
+    {
+        BoundingBox const box = makeBox(5.0f);
+        OrbitalCamera openClCamera;
+        openClCamera.setAngle(0.6f, -1.6f);
+        openClCamera.centerView(box);
+        openClCamera.adjustDistanceToTarget(box, 1024.0f, 768.0f,
+                                            OrbitalCamera::OPENCL_PROJECTION_SCALE);
+        openClCamera.snapToTarget();
+
+        OrbitalCamera neutralCamera;
+        neutralCamera.setAngle(0.6f, -1.6f);
+        neutralCamera.centerView(box);
+        neutralCamera.adjustDistanceToTarget(box, 1024.0f, 768.0f,
+                                             OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
+        neutralCamera.snapToTarget();
+
+        auto const openClDistance = distance(openClCamera.getEyePosition(), openClCamera.getLookAt());
+        auto const neutralDistance = distance(neutralCamera.getEyePosition(), neutralCamera.getLookAt());
+        EXPECT_LT(openClDistance, neutralDistance);
+        EXPECT_LE(worstCaseScreenCoordinate(openClCamera, box, 1024.0f / 768.0f), 0.5f);
+    }
+
+    TEST(OrbitalCamera_AdjustDistanceToTarget, PendingPivotChange_UsesTargetPivotNotAnimatedPivot)
+    {
+        // Center View requests pivot and distance in one frame; the fit must already account for
+        // the pivot that snapToTarget() applies, otherwise the model leaves the frame.
+        BoundingBox const box = makeBox(5.0f);
+        OrbitalCamera staleCamera;
+        staleCamera.setLookAt({200.0f, 200.0f, 10.0f});
+        staleCamera.snapToTarget();
+        staleCamera.centerView(box);
+        staleCamera.adjustDistanceToTarget(box, 1024.0f, 768.0f,
+                                           OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
+        staleCamera.snapToTarget();
+
+        auto const targetValue = staleCamera.getLookAt();
+        EXPECT_FLOAT_EQ(targetValue.x, 0.0f);
+        EXPECT_FLOAT_EQ(targetValue.y, 0.0f);
+        EXPECT_FLOAT_EQ(targetValue.z, 0.0f);
+        EXPECT_LE(worstCaseScreenCoordinate(staleCamera, box, 1024.0f / 768.0f), 0.25f);
+    }
+
+    TEST(OrbitalCamera_AdjustDistanceToTarget, Orthographic_KeepsBoxInsideWorldSpan)
+    {
+        BoundingBox const box = makeBox(5.0f);
+        OrbitalCamera camera;
+        camera.setProjectionMode(compute::ProjectionMode::Orthographic);
+        camera.setAngle(0.6f, -1.6f);
+        camera.centerView(box);
+        camera.adjustDistanceToTarget(box, 800.0f, 600.0f,
+                                      OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
+        camera.snapToTarget();
+
+        // The request scale is getProjectionScale(0.5f) = eyeDist * 0.5, so the visible world half
+        // span is 0.25 * eyeDist: the same normalised bound as the perspective case.
+        EXPECT_LE(worstCaseScreenCoordinate(camera, box, 800.0f / 600.0f), 0.25f);
+        EXPECT_GT(distance(camera.getEyePosition(), camera.getLookAt()), 5.0f * std::sqrt(3.0f));
+    }
+
+    TEST(OrbitalCamera_AdjustDistanceToTarget, SmallModel_KeepsEyeOutsideTheModel)
+    {
+        BoundingBox const box = makeBox(0.05f);
+        OrbitalCamera camera;
+        camera.setAngle(0.6f, -1.6f);
+        camera.centerView(box);
+        camera.adjustDistanceToTarget(box, 800.0f, 600.0f,
+                                      OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
+        camera.snapToTarget();
+
+        auto const eyeDistance = distance(camera.getEyePosition(), camera.getLookAt());
+        EXPECT_GE(eyeDistance, 0.05f * std::sqrt(3.0f));
     }
 
     TEST(OrbitalCamera_Update, WithPendingZoom_InterpolatesTowardTargetDistance)

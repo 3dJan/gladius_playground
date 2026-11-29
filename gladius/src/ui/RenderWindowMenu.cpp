@@ -75,15 +75,10 @@ namespace gladius::ui
                           if (ImGui::MenuItem(reinterpret_cast<char const *>(
                                 ICON_FA_COMPRESS_ARROWS_ALT "\tCenter View")))
                           {
-                              auto const boundingBox = tryFetchBoundingBox(true);
-                              bool asyncActive = false;
-#if defined(GLADIUS_ENABLE_OPENCL)
-                              asyncActive = isAsyncBackendActive();
-#endif
-                              if (boundingBox.has_value() || asyncActive)
-                              {
-                                  centerView();
-                              }
+                              // Requesting the centering unconditionally is what the render loop
+                              // expects: it re-probes the bounding box every frame and keeps the
+                              // request pending until usable bounds arrive.
+                              centerView();
                           }
                       });
 

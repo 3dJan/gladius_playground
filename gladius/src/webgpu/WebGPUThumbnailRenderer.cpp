@@ -84,7 +84,8 @@ namespace gladius::webgpu
                 orbitalCamera.snapToTarget();
                 orbitalCamera.adjustDistanceToTarget(cameraBounds,
                                                      static_cast<float>(width),
-                                                     static_cast<float>(height));
+                                                     static_cast<float>(height),
+                                                     ui::OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
                 orbitalCamera.snapToTarget();
 
                 auto const eye = orbitalCamera.getEyePosition();

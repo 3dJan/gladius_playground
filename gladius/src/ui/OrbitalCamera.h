@@ -36,8 +36,22 @@ namespace gladius::ui
         void snapToTarget();
 
         void centerView(BoundingBox const & bbox);
-        void
-        adjustDistanceToTarget(BoundingBox const & bbox, float viewportWidth, float viewportHeight);
+
+        /// @brief Screen-coordinate multiplier the OpenCL kernel applies to primary rays.
+        static constexpr float OPENCL_PROJECTION_SCALE = 1.0f;
+        /// @brief Screen-coordinate multiplier the neutral compute backend applies to primary rays.
+        static constexpr float NEUTRAL_PROJECTION_SCALE = 0.5f;
+
+        /**
+         * @brief Fits m_eyeDistTarget so the whole bounding box is inside the rendered frustum.
+         * @param projectionScale The value the active renderer passes to getProjectionScale(): 1.0
+         *        for the OpenCL kernel (lensLength = 1.0) and 0.5 for the neutral compute backend.
+         */
+        void adjustDistanceToTarget(BoundingBox const & bbox,
+                                    float viewportWidth,
+                                    float viewportHeight,
+                                    float projectionScale = OPENCL_PROJECTION_SCALE);
+
         void setAngle(float pitch, float yaw);
         void rotate(float pitch, float yaw);
         [[nodiscard]] auto getProjectionMode() const noexcept -> compute::ProjectionMode;

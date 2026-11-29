@@ -864,6 +864,7 @@ namespace gladius::ui
             m_forceLowResRenderOnNextFrame.store(true, std::memory_order_release);
             m_lastLowResRenderTime = std::chrono::system_clock::now();
             m_dirty = true;
+            markViewportResizedForCentering();
         }
         else if (m_deferredResizePending)
         {
@@ -1028,6 +1029,7 @@ namespace gladius::ui
     {
         m_renderBackendSession.reset();
         m_dirty = true;
+        markModelModifiedForCentering();
         if (m_neutralSdfPrebakeSubmission)
         {
             m_neutralSdfPrebakeSubmission->requestCancellation();
@@ -1045,6 +1047,7 @@ namespace gladius::ui
     void RenderWindow::invalidateViewDueToParameterChange()
     {
         m_dirty = true;
+        markModelModifiedForCentering();
         queueRenderDecision(m_neutralRenderScheduler.workflow().notifyParameterChanged(true));
         m_neutralRenderScheduler.requestCancellationForStale();
         if (m_neutralSdfPrebakeSubmission)
@@ -1248,7 +1251,10 @@ namespace gladius::ui
     void RenderWindow::centerView()
     {
         m_centerViewRequested = true;
-        invalidateView();
+        m_centerViewBoundsRetries = 0u;
+        // Camera-only invalidation: the request stays pending until the render loop has usable
+        // bounds, and the scene does not have to be rebuilt for a camera change.
+        invalidateCameraView();
     }
 
     void RenderWindow::setTopView()
@@ -1324,14 +1330,12 @@ namespace gladius::ui
     void RenderWindow::resetZoom()
     {
         auto const boundingBox = tryFetchBoundingBox(true);
-        if (!boundingBox.has_value())
+        if (!boundingBox.has_value() || !isBoundingBoxUsableForCentering(*boundingBox))
         {
             return;
         }
 
-        m_camera.adjustDistanceToTarget(*boundingBox,
-                                        m_renderWindowSize_px.x,
-                                        m_renderWindowSize_px.y);
+        applyDistanceToCamera(*boundingBox, OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
         invalidateCameraView();
     }
 
@@ -1437,6 +1441,15 @@ namespace gladius::ui
         {
             m_configManager->setValue("renderWindow", "permanentCenteringEnabled", enabled);
             m_configManager->save();
+        }
+
+        if (enabled)
+        {
+            initializePermanentCenteringTracking();
+        }
+        else
+        {
+            resetPermanentCenteringTracking();
         }
     }
     bool RenderWindow::isPermanentCenteringEnabled() const { return m_permanentCenteringEnabled; }
@@ -1659,22 +1672,50 @@ namespace gladius::ui
         {
             return false;
         }
+
         auto const bounds = tryFetchBoundingBox(false);
-        if (!bounds.has_value())
+        bool const firstTimeBoundingBoxAvailable = !m_boundingBoxEverAvailable && bounds.has_value();
+        bool const shouldCenter =
+          m_centerViewRequested || shouldRecalculateCenter() || firstTimeBoundingBoxAvailable;
+        if (!shouldCenter)
         {
             return false;
         }
-        if (m_centerViewRequested || !m_boundingBoxEverAvailable)
+
+        bool const boundingBoxValid =
+          bounds.has_value() && isBoundingBoxUsableForCentering(*bounds);
+        if (!boundingBoxValid)
         {
-            m_camera.centerView(*bounds);
-            m_camera.adjustDistanceToTarget(*bounds, m_renderWindowSize_px.x, m_renderWindowSize_px.y);
-            m_camera.snapToTarget();
-            m_centerViewRequested = false;
-            m_boundingBoxEverAvailable = true;
-            m_renderWindowState.isMoving = false;
-            return true;
+            // Bounds for the current scene generation are not available yet. Keep the request
+            // pending and clear the failure latch of the bounds service a bounded number of times
+            // so the next frame probes again instead of staying latched for the whole generation.
+            auto constexpr maxCenterViewBoundsRetries = 8u;
+            if (m_centerViewRequested && m_neutralBoundsSubmission == nullptr &&
+                m_neutralBoundsFailed &&
+                m_centerViewBoundsRetries < maxCenterViewBoundsRetries)
+            {
+                ++m_centerViewBoundsRetries;
+                m_neutralBoundsFailed = false;
+            }
+            return false;
         }
-        return false;
+
+        applyCenteringToCamera(*bounds, OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
+        m_camera.snapToTarget();
+
+        if (m_permanentCenteringEnabled)
+        {
+            acknowledgeCentering();
+        }
+
+        m_centerViewRequested = false;
+        m_centerViewBoundsRetries = 0u;
+        m_boundingBoxEverAvailable = true;
+
+        // Camera changes must go through the workflow so the neutral backend renders the centered
+        // view instead of keeping the task that was created for the previous camera.
+        invalidateCameraView();
+        return true;
     }
 
     bool RenderWindow::isNeutralDocumentReady()
@@ -1734,8 +1775,4 @@ namespace gladius::ui
         }
     }
 
-    void RenderWindow::updateCameraStateTracking() { }
-    bool RenderWindow::shouldRecalculateCenter() { return m_centerViewRequested; }
-    RenderWindow::CameraState RenderWindow::getCurrentCameraState() { return {}; }
-    void RenderWindow::onCameraManuallyMoved() { }
 }

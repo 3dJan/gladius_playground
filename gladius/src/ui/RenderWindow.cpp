@@ -1727,12 +1727,9 @@ namespace gladius::ui
                               if (ImGui::MenuItem(reinterpret_cast<const char *>(
                                     ICON_FA_COMPRESS_ARROWS_ALT "\tCenter View")))
                               {
-                                  bool const asyncActive = isAsyncBackendActive();
-                                  auto const bbox = tryFetchBoundingBox(true);
-                                  if (bbox.has_value() || asyncActive)
-                                  {
-                                      centerView();
-                                  }
+                                  // The render loop keeps the request pending until it has usable
+                                  // bounds, so the menu never needs to probe them itself.
+                                  centerView();
                               }
                           });
 
@@ -2587,12 +2584,12 @@ namespace gladius::ui
     {
         // Zoom to fit all objects in view
         auto const bbox = tryFetchBoundingBox(true);
-        if (!bbox.has_value())
+        if (!bbox.has_value() || !isBoundingBoxUsableForCentering(*bbox))
         {
             return;
         }
 
-        m_camera.adjustDistanceToTarget(*bbox, m_renderWindowSize_px.x, m_renderWindowSize_px.y);
+        applyDistanceToCamera(*bbox, activeProjectionScale());
         invalidateCameraView();
     }
 
@@ -2789,93 +2786,17 @@ namespace gladius::ui
 
         if (enabled)
         {
-            // Initialize tracking state
-            updateCameraStateTracking();
-            m_modelModifiedSinceLastCenter = true; // Force initial centering
-            m_lastViewportSize = m_renderWindowSize_px;
-            m_viewportSizeChangedSinceLastCenter = false;
+            initializePermanentCenteringTracking();
         }
         else
         {
-            // Clear tracking state when disabled
-            m_lastCameraStateValid = false;
-            m_viewportSizeChangedSinceLastCenter = false;
+            resetPermanentCenteringTracking();
         }
     }
 
     bool RenderWindow::isPermanentCenteringEnabled() const
     {
         return m_permanentCenteringEnabled;
-    }
-
-    void RenderWindow::updateCameraStateTracking()
-    {
-        m_lastCameraState = getCurrentCameraState();
-        m_lastCameraStateValid = true;
-    }
-
-    bool RenderWindow::shouldRecalculateCenter()
-    {
-        if (!m_permanentCenteringEnabled)
-        {
-            return false;
-        }
-
-        // Always recalculate if model was modified
-        if (m_modelModifiedSinceLastCenter)
-        {
-            return true;
-        }
-
-        // Always recalculate if viewport size changed
-        if (m_viewportSizeChangedSinceLastCenter)
-        {
-            return true;
-        }
-
-        // Check if camera has moved
-        if (!m_lastCameraStateValid)
-        {
-            return true;
-        }
-
-        auto const currentState = getCurrentCameraState();
-        return currentState != m_lastCameraState;
-    }
-
-    RenderWindow::CameraState RenderWindow::getCurrentCameraState()
-    {
-        CameraState state;
-
-        // Get current camera parameters - we need to access these through the public API
-        auto const eyePos = m_camera.getEyePosition();
-        auto const lookAt = m_camera.getLookAt();
-
-        state.lookAt = Position{lookAt.x, lookAt.y, lookAt.z};
-
-        // For pitch/yaw and distance, we'd need to compute them from eye position and look at
-        // Since we don't have direct access, we'll use the eye position as a proxy for changes
-        Position const eyePosition{eyePos.x, eyePos.y, eyePos.z};
-        Position const lookAtPosition{lookAt.x, lookAt.y, lookAt.z};
-        Position const eyeToLookAt = lookAtPosition - eyePosition;
-
-        state.distance = eyeToLookAt.norm();
-
-        // Calculate pitch and yaw from the eye-to-lookat vector
-        state.pitch = std::asin(eyeToLookAt.z() / state.distance);
-        state.yaw = std::atan2(eyeToLookAt.y(), eyeToLookAt.x());
-
-        return state;
-    }
-
-    void RenderWindow::onCameraManuallyMoved()
-    {
-        // When camera is manually moved, disable permanent centering temporarily
-        // until the next model update or manual center request
-        if (m_permanentCenteringEnabled)
-        {
-            updateCameraStateTracking();
-        }
     }
 
     void RenderWindow::render(RenderWindowState & state)
@@ -3089,33 +3010,22 @@ namespace gladius::ui
             }
         }
 
-        bool boundingBoxValid = boundingBox.has_value();
+        bool const boundingBoxValid =
+          boundingBox.has_value() && isBoundingBoxUsableForCentering(*boundingBox);
+
         if (boundingBoxValid)
         {
-            auto const & bb = *boundingBox;
-            boundingBoxValid = (fabs(bb.max.x - bb.min.x > 0.f) &&
-                                fabs(bb.max.y - bb.min.y > 0.f) &&
-                                fabs(bb.max.z - bb.min.z > 0.f));
+            applyCenteringToCamera(*boundingBox, activeProjectionScale());
 
-            if (boundingBoxValid)
+            if (m_permanentCenteringEnabled)
             {
-                m_camera.centerView(bb);
-                m_camera.adjustDistanceToTarget(
-                  bb, m_renderWindowSize_px.x, m_renderWindowSize_px.y);
+                acknowledgeCentering();
+            }
 
-                if (m_permanentCenteringEnabled)
-                {
-                    updateCameraStateTracking();
-                    m_modelModifiedSinceLastCenter = false;
-                    m_viewportSizeChangedSinceLastCenter = false;
-                    m_lastViewportSize = m_renderWindowSize_px;
-                }
-
-                m_centerViewRequested = false;
-                if (firstTimeBoundingBoxAvailable)
-                {
-                    m_boundingBoxEverAvailable = true;
-                }
+            m_centerViewRequested = false;
+            if (firstTimeBoundingBoxAvailable)
+            {
+                m_boundingBoxEverAvailable = true;
             }
         }
 
@@ -3128,14 +3038,11 @@ namespace gladius::ui
 
         if (!boundingBoxValid)
         {
-            m_camera.setLookAt({200.0, 200.0, 50.0});
+            applyFallbackCenteringToCamera();
 
             if (m_permanentCenteringEnabled)
             {
-                updateCameraStateTracking();
-                m_modelModifiedSinceLastCenter = false;
-                m_viewportSizeChangedSinceLastCenter = false;
-                m_lastViewportSize = m_renderWindowSize_px;
+                acknowledgeCentering();
             }
         }
 
@@ -3285,47 +3192,34 @@ namespace gladius::ui
 
         if (shouldCenter)
         {
-            bool boundingBoxValid = m_core->getBoundingBox().has_value();
+            auto bb = m_core->getBoundingBox();
+            bool boundingBoxValid =
+              bb.has_value() && isBoundingBoxUsableForCentering(*bb);
+
             if (boundingBoxValid)
             {
-                auto bb = m_core->getBoundingBox().value();
-                boundingBoxValid =
-                  (fabs(bb.max.x - bb.min.x > 0.f) && fabs(bb.max.y - bb.min.y > 0.f) &&
-                   fabs(bb.max.z - bb.min.z > 0.f));
+                applyCenteringToCamera(*bb, activeProjectionScale());
 
-                if (boundingBoxValid)
+                if (m_permanentCenteringEnabled)
                 {
-                    m_camera.centerView(bb);
-                    m_camera.adjustDistanceToTarget(
-                      bb, m_renderWindowSize_px.x, m_renderWindowSize_px.y);
+                    acknowledgeCentering();
+                }
 
-                    if (m_permanentCenteringEnabled)
-                    {
-                        updateCameraStateTracking();
-                        m_modelModifiedSinceLastCenter = false;
-                        m_viewportSizeChangedSinceLastCenter = false;
-                        m_lastViewportSize = m_renderWindowSize_px;
-                    }
+                m_centerViewRequested = false;
 
-                    m_centerViewRequested = false;
-
-                    if (firstTimeBoundingBoxAvailable)
-                    {
-                        m_boundingBoxEverAvailable = true;
-                    }
+                if (firstTimeBoundingBoxAvailable)
+                {
+                    m_boundingBoxEverAvailable = true;
                 }
             }
 
             if (!boundingBoxValid)
             {
-                m_camera.setLookAt({200.0, 200.0, 50.0});
+                applyFallbackCenteringToCamera();
 
                 if (m_permanentCenteringEnabled)
                 {
-                    updateCameraStateTracking();
-                    m_modelModifiedSinceLastCenter = false;
-                    m_viewportSizeChangedSinceLastCenter = false;
-                    m_lastViewportSize = m_renderWindowSize_px;
+                    acknowledgeCentering();
                 }
             }
 
@@ -4863,12 +4757,12 @@ namespace gladius::ui
         // Reset to a reasonable default distance
         // We need to access the private members, so let's use the centerView logic
         auto const bbox = tryFetchBoundingBox(true);
-        if (!bbox.has_value())
+        if (!bbox.has_value() || !isBoundingBoxUsableForCentering(*bbox))
         {
             return;
         }
 
-        m_camera.adjustDistanceToTarget(*bbox, m_renderWindowSize_px.x, m_renderWindowSize_px.y);
+        applyDistanceToCamera(*bbox, activeProjectionScale());
         invalidateCameraView();
     }
 

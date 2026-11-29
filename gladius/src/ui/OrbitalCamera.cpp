@@ -14,6 +14,80 @@ namespace gladius::ui
 {
     namespace
     {
+        /// @brief Extra room, in mm, kept between the fitted eye and the model surface.
+        float constexpr MINIMUM_EYE_CLEARANCE = 1.0f;
+
+        struct ViewBasis
+        {
+            Position right;
+            Position up;
+            Position forward;
+        };
+
+        /**
+         * @brief Builds the camera basis the renderers use, without normalizing a degenerate axis.
+         * @details Matches computeModelViewPerspectiveMatrix(): forward points from the eye to the
+         *          pivot, right = forward x worldZ. At pitch = +/-90 deg that cross product
+         *          vanishes, so an arbitrary perpendicular axis is used instead of NaN.
+         */
+        [[nodiscard]] ViewBasis computeViewBasis(float pitch, float yaw)
+        {
+            Position forward{-std::cos(yaw) * std::cos(pitch),
+                             -std::sin(yaw) * std::cos(pitch),
+                             -std::sin(pitch)};
+            if (forward.squaredNorm() < 1e-12f)
+            {
+                forward = Position{0.f, 0.f, -1.f};
+            }
+            else
+            {
+                forward.normalize();
+            }
+
+            Position right = forward.cross(Position{0.f, 0.f, 1.f});
+            if (right.squaredNorm() < 1e-12f)
+            {
+                right = Position{1.f, 0.f, 0.f};
+            }
+            else
+            {
+                right.normalize();
+            }
+
+            Position const up = right.cross(forward).normalized();
+            return {right, up, forward};
+        }
+
+        /// @brief Returns the eight corners of the bounding box.
+        [[nodiscard]] std::array<Position, 8> boundingBoxCorners(BoundingBox const & bbox)
+        {
+            std::array<Position, 8> corners;
+            std::size_t index = 0;
+            for (float const x : {bbox.min.x, bbox.max.x})
+            {
+                for (float const y : {bbox.min.y, bbox.max.y})
+                {
+                    for (float const z : {bbox.min.z, bbox.max.z})
+                    {
+                        corners[index++] = Position{x, y, z};
+                    }
+                }
+            }
+            return corners;
+        }
+
+        /// @brief Distance from the pivot to the farthest bounding-box corner.
+        [[nodiscard]] float boundingBoxCircumradius(BoundingBox const & bbox,
+                                                    Position const & pivot)
+        {
+            float maxSquaredDistance = 0.0f;
+            for (Position const & corner : boundingBoxCorners(bbox))
+            {
+                maxSquaredDistance = std::max(maxSquaredDistance, (corner - pivot).squaredNorm());
+            }
+            return std::sqrt(maxSquaredDistance);
+        }
+
         /// @brief Returns the signed shortest angular difference from "from" to "to".
         [[nodiscard]] float shortestAngleDelta(float from, float to)
         {
@@ -197,123 +271,52 @@ namespace gladius::ui
 
     void OrbitalCamera::adjustDistanceToTarget(BoundingBox const & bbox,
                                                float viewportWidth,
-                                               float viewportHeight)
+                                               float viewportHeight,
+                                               float projectionScale)
     {
-        // Calculate the aspect ratio (matches the renderer exactly)
+        assert(projectionScale > 0.0f);
         float const aspectRatio = viewportHeight > 0.0f ? viewportWidth / viewportHeight : 1.0f;
+        auto const basis = computeViewBasis(m_pitchTarget, m_yawTarget);
 
-        // Use the same parameters as the OpenCL renderer
-        float constexpr lensLength = 1.0f; // matches renderer.cl
+        // Screen coordinates span [-0.5, 0.5] and each renderer multiplies them by its own
+        // projection scale, so a point is visible when its view-space components satisfy
+        // |u| <= halfSpanX * w (perspective) or |u| <= halfSpanX * distance (orthographic).
+        float const halfSpanX = 0.5f * projectionScale;
+        float const halfSpanY = halfSpanX / aspectRatio;
+        auto constexpr fitMargin = 1.05f;
 
-        // Get all 8 corners of the bounding box
-        std::array<Position, 8> corners = {{
-          {bbox.min.x, bbox.min.y, bbox.min.z}, // 0: min corner
-          {bbox.max.x, bbox.min.y, bbox.min.z}, // 1: +x
-          {bbox.min.x, bbox.max.y, bbox.min.z}, // 2: +y
-          {bbox.max.x, bbox.max.y, bbox.min.z}, // 3: +x+y
-          {bbox.min.x, bbox.min.y, bbox.max.z}, // 4: +z
-          {bbox.max.x, bbox.min.y, bbox.max.z}, // 5: +x+z
-          {bbox.min.x, bbox.max.y, bbox.max.z}, // 6: +y+z
-          {bbox.max.x, bbox.max.y, bbox.max.z}  // 7: max corner
-        }};
-
-        float maxRequiredDistance = 10.0f; // minimum distance
-
-        // For each corner, calculate the minimum camera distance required
-        for (Position const & corner : corners)
+        float requiredDistance = 0.0f;
+        for (Position const & corner : boundingBoxCorners(bbox))
         {
-            // Try different camera distances to find the minimum that makes this corner visible
-            float testDistance = 10.0f;
-            float stepSize = 100.0f;
-            bool foundValidDistance = false;
+            // The eye sits at lookAtTarget - distance * forward, so u and v stay constant while w
+            // grows with the distance: every visibility constraint is linear in the distance and
+            // never needs a negative one.
+            Position const offset = corner - m_lookAtTarget;
+            float const u = offset.dot(basis.right);
+            float const v = offset.dot(basis.up);
+            float const w = offset.dot(basis.forward);
 
-            // Binary search for the minimum distance
-            float minValid = 10000.0f;
-            float maxInvalid = 0.0f;
-
-            // First, find a range where the corner is visible
-            for (int coarseSearch = 0; coarseSearch < 20; ++coarseSearch)
+            if (m_projectionMode == compute::ProjectionMode::Perspective)
             {
-                // Calculate eye position at this test distance
-                Position const testEyePos = {
-                  m_lookAt.x() + testDistance * std::cos(m_yaw) * std::cos(m_pitch),
-                  m_lookAt.y() + testDistance * std::sin(m_yaw) * std::cos(m_pitch),
-                  m_lookAt.z() + testDistance * std::sin(m_pitch)};
-
-                // Create view matrix (matches computeModelViewPerspectiveMatrix exactly)
-                Position ww = m_lookAt - testEyePos;
-                ww.normalize();
-                Position const upVector = {0., 0., 1.};
-                Position uu = ww.cross(upVector);
-                uu.normalize();
-                Position vv = uu.cross(ww);
-                vv.normalize();
-
-                // Transform corner to view space (matches matrixVectorMul3f in OpenCL)
-                Position const cornerInViewSpace = {
-                  (corner - testEyePos).dot(uu), // u component (right)
-                  (corner - testEyePos).dot(vv), // v component (up)
-                  (corner - testEyePos).dot(ww)  // w component (forward)
-                };
-
-                // Skip if corner is behind camera
-                if (cornerInViewSpace.z() <= 0.0f)
-                {
-                    testDistance += stepSize;
-                    continue;
-                }
-
-                // Calculate screen position (matches renderer.cl logic exactly)
-                // In renderer: rayDirection = normalize(MVP * (screenPos.x,
-                // screenPos.y/aspectRatio, lensLength)) So: screenPos = inverse_transform of
-                // rayDirection
-                Position const rayDir = cornerInViewSpace.normalized();
-
-                // From rayDir, extract screen coordinates
-                // rayDir should equal normalize((screenPos.x, screenPos.y/aspectRatio, lensLength))
-                // So: screenPos.x = rayDir.x() * lensLength / rayDir.z()
-                //     screenPos.y = rayDir.y() * lensLength * aspectRatio / rayDir.z()
-                float const screenX = rayDir.x() * lensLength / rayDir.z();
-                float const screenY = rayDir.y() * lensLength * aspectRatio / rayDir.z();
-
-                // Check if corner is within visible screen bounds [-0.5, 0.5]
-                bool const isVisible = (std::abs(screenX) <= 0.5f) && (std::abs(screenY) <= 0.5f);
-
-                if (isVisible)
-                {
-                    minValid = std::min(minValid, testDistance);
-                    foundValidDistance = true;
-                    testDistance -= stepSize * 0.5f; // Try smaller distance
-                    stepSize *= 0.8f;                // Reduce step size for finer search
-                }
-                else
-                {
-                    maxInvalid = std::max(maxInvalid, testDistance);
-                    testDistance += stepSize; // Try larger distance
-                }
-
-                // Early termination if we found a tight bound
-                if (foundValidDistance && (minValid - maxInvalid) < 1.0f)
-                {
-                    break;
-                }
-            }
-
-            if (foundValidDistance)
-            {
-                maxRequiredDistance = std::max(maxRequiredDistance, minValid);
+                requiredDistance = std::max({requiredDistance,
+                                             fitMargin * (std::abs(u) / halfSpanX - w),
+                                             fitMargin * (std::abs(v) / halfSpanY - w)});
             }
             else
             {
-                // Fallback: use a conservative estimate based on bounding box size
-                float const bboxSize = std::max(
-                  {bbox.max.x - bbox.min.x, bbox.max.y - bbox.min.y, bbox.max.z - bbox.min.z});
-                maxRequiredDistance = std::max(maxRequiredDistance, bboxSize * 2.0f);
+                // Orthographic rays keep their world offset; the visible span grows with the
+                // distance because the request derives it from getProjectionScale().
+                requiredDistance = std::max(
+                  {requiredDistance,
+                   fitMargin * std::abs(u) / halfSpanX,
+                   fitMargin * std::abs(v) / halfSpanY});
             }
         }
 
-        // Ensure minimum distance
-        m_eyeDistTarget = std::max(10.0f, maxRequiredDistance);
+        // Never put the eye inside the model: the pivot is the bounding-box centre, so the
+        // circumscribed sphere around it is the smallest safe distance.
+        float const circumscribedRadius = boundingBoxCircumradius(bbox, m_lookAtTarget);
+        m_eyeDistTarget = std::max(requiredDistance, circumscribedRadius + MINIMUM_EYE_CLEARANCE);
     }
 
     void OrbitalCamera::setAngle(float pitch, float yaw)

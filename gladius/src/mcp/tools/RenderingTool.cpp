@@ -358,9 +358,11 @@ namespace gladius
                 // Update camera position
                 optimalCamera.snapToTarget();
 
-                // Adjust distance to fit the model in view (using reasonable viewport size)
+                // Adjust distance to fit the model in view (using reasonable viewport size).
+                // The document renders through the neutral backend, so frame for its frustum.
                 const float viewportSize = 512.0f;
-                optimalCamera.adjustDistanceToTarget(bbox, viewportSize, viewportSize);
+                optimalCamera.adjustDistanceToTarget(
+                  bbox, viewportSize, viewportSize, ui::OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
 
                 // Final update
                 optimalCamera.snapToTarget();

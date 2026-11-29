@@ -837,11 +837,12 @@ namespace gladius::agent::bench
                           (bounds.min.z + bounds.max.z) * 0.5f});
         camera.setAngle(pitch, yaw);
         camera.snapToTarget();
-        // Fit the whole model into the frame; the shipped thumbnail renderer frames the same way.
-        camera.adjustDistanceToTarget(
-          bounds, static_cast<float>(width), static_cast<float>(height));
-        // The fit is exact, so the object touches all four edges. Judge views read better (and the
-        // silhouette stays recognisable) with some empty space around it.
+        // Fit to the rendered dimensions using the neutral backend's projection scale.
+        camera.adjustDistanceToTarget(bounds,
+                                      static_cast<float>(width),
+                                      static_cast<float>(height),
+                                      ui::OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
+        // Keep some empty space around judge-view silhouettes.
         camera.zoom(kJudgeViewMargin);
         camera.snapToTarget();
 

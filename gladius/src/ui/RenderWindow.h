@@ -535,6 +535,27 @@ namespace gladius::ui
         bool shouldRecalculateCenter();
         CameraState getCurrentCameraState();
         void onCameraManuallyMoved();
+        /// @brief Clears the camera reference used by permanent centering.
+        void resetPermanentCenteringTracking();
+        /// @brief Marks the model as changed so permanent centering recenters on the next frame.
+        void markModelModifiedForCentering();
+        /// @brief Marks the viewport as resized so permanent centering recenters on the next frame.
+        void markViewportResizedForCentering();
+        /// @brief Enables centering and forces the initial recenter.
+        void initializePermanentCenteringTracking();
+        /// @brief Records that the view was just centered, clearing all dirty tracking flags.
+        void acknowledgeCentering();
+        /// @brief True when the box has a non-degenerate extent in all three axes.
+        [[nodiscard]] static bool isBoundingBoxUsableForCentering(BoundingBox const & boundingBox);
+        /// @brief Points the camera at @p boundingBox and fits it into the current viewport.
+        /// @param projectionScale Frustum convention of the active render backend.
+        void applyCenteringToCamera(BoundingBox const & boundingBox, float projectionScale);
+        /// @brief Fits @p boundingBox into the current viewport without moving the pivot.
+        void applyDistanceToCamera(BoundingBox const & boundingBox, float projectionScale);
+        /// @brief Centers on the default pivot used when no bounds are available.
+        void applyFallbackCenteringToCamera();
+        /// @brief Frustum convention of the render backend that currently owns the view.
+        [[nodiscard]] float activeProjectionScale() const noexcept;
         [[nodiscard]] bool isNeutralDocumentReady();
 
         /// @brief Translucency state of whichever render backend currently owns the view.
@@ -704,6 +725,8 @@ namespace gladius::ui
         std::optional<float> m_neutralBoundsErrorBound{};
         compute::RenderFreshnessStamp m_neutralBoundsFreshness{};
         bool m_neutralBoundsFailed{false};
+        /// @brief Bounds probes already retried for the pending center view request.
+        std::uint32_t m_centerViewBoundsRetries{0u};
         bool m_neutralBackendActive{false};
         async_rendering::ParameterInteractionPolicy m_neutralParameterInteractionPolicy;
         std::uint32_t m_neutralViewportWidth{0u};

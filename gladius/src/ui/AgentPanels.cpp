@@ -55,6 +55,8 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <string>
+#include <string_view>
 
 namespace gladius::ui
 {
@@ -154,48 +156,70 @@ namespace gladius::ui
 #endif
                   auto const clampedW = static_cast<std::uint32_t>(std::clamp(w, 64, 1024));
                   auto const clampedH = static_cast<std::uint32_t>(std::clamp(h, 64, 1024));
+                  std::string effectiveCam = cam;
+                  auto effectiveProjection = projection;
+                  constexpr std::string_view kPerspectivePrefix = "perspective:";
+                  constexpr std::string_view kOrthographicPrefix = "orthographic:";
+                  if (effectiveCam.rfind(kPerspectivePrefix, 0) == 0)
+                  {
+                      effectiveProjection = compute::ProjectionMode::Perspective;
+                      effectiveCam.erase(0, kPerspectivePrefix.size());
+                  }
+                  else if (effectiveCam.rfind(kOrthographicPrefix, 0) == 0)
+                  {
+                      effectiveProjection = compute::ProjectionMode::Orthographic;
+                      effectiveCam.erase(0, kOrthographicPrefix.size());
+                  }
                   auto const viewportBounds = compute::resolveViewportBounds(*m_document);
 
                   constexpr float kQuarterPi = 0.7853981633974483f;
                   std::pair<float, float> pitchYaw{kQuarterPi * 0.8f, -2.0f};
-                  if (cam == "front")
+                  if (effectiveCam == "front")
                       pitchYaw = {0.0f, -1.5707963f};
-                  else if (cam == "back")
+                  else if (effectiveCam == "back")
                       pitchYaw = {0.0f, 1.5707963f};
-                  else if (cam == "top")
+                  else if (effectiveCam == "top")
                       pitchYaw = {1.55f, -1.5707963f};
-                  else if (cam == "bottom")
+                  else if (effectiveCam == "bottom")
                       pitchYaw = {-1.55f, -1.5707963f};
-                  else if (cam == "side" || cam == "right")
+                  else if (effectiveCam == "side" || effectiveCam == "right")
                       pitchYaw = {0.0f, -3.1415927f};
-                  else if (cam == "left")
+                  else if (effectiveCam == "left")
                       pitchYaw = {0.0f, 0.0f};
 
                   auto const & b = viewportBounds.bounds;
                   BoundingBox bounds{float4{b.min[0], b.min[1], b.min[2], 0.0f},
                                      float4{b.max[0], b.max[1], b.max[2], 0.0f}};
-                  OrbitalCamera camera;
-                  camera.setLookAt({(bounds.min.x + bounds.max.x) * 0.5f,
-                                    (bounds.min.y + bounds.max.y) * 0.5f,
-                                    (bounds.min.z + bounds.max.z) * 0.5f});
-                  camera.setAngle(pitchYaw.first, pitchYaw.second);
-                  camera.snapToTarget();
-                  camera.adjustDistanceToTarget(
-                    bounds, static_cast<float>(clampedW), static_cast<float>(clampedH));
-                  camera.zoom(0.6f);
-                  camera.snapToTarget();
-                  auto const eye = camera.getEyePosition();
-                  auto const matrix = camera.computeModelViewPerspectiveMatrix();
                   std::optional<compute::RenderCamera> renderCam;
-                  renderCam = compute::RenderCamera{
-                    .eyePosition = {eye.x, eye.y, eye.z},
-                    .forwardDirection = {matrix.s8, matrix.s9, matrix.sa},
-                    .rightDirection = {matrix.s0, matrix.s1, matrix.s2},
-                    .upDirection = {matrix.s4, matrix.s5, matrix.s6},
-                    .projection = projection};
+                  if (effectiveCam != "default"
+                      || effectiveProjection == compute::ProjectionMode::Orthographic)
+                  {
+                      OrbitalCamera camera;
+                      camera.setLookAt({(bounds.min.x + bounds.max.x) * 0.5f,
+                                        (bounds.min.y + bounds.max.y) * 0.5f,
+                                        (bounds.min.z + bounds.max.z) * 0.5f});
+                      camera.setAngle(pitchYaw.first, pitchYaw.second);
+                      camera.setProjectionMode(effectiveProjection);
+                      camera.snapToTarget();
+                      camera.adjustDistanceToTarget(
+                        bounds,
+                        static_cast<float>(clampedW),
+                        static_cast<float>(clampedH),
+                        OrbitalCamera::NEUTRAL_PROJECTION_SCALE);
+                      camera.zoom(0.6f);
+                      camera.snapToTarget();
+                      auto const eye = camera.getEyePosition();
+                      auto const matrix = camera.computeModelViewPerspectiveMatrix();
+                      renderCam = compute::RenderCamera{
+                        .eyePosition = {eye.x, eye.y, eye.z},
+                        .forwardDirection = {matrix.s8, matrix.s9, matrix.sa},
+                        .rightDirection = {matrix.s0, matrix.s1, matrix.s2},
+                        .upDirection = {matrix.s4, matrix.s5, matrix.s6},
+                        .projection = effectiveProjection};
+                  }
 
                   compute::RenderSettingsSnapshot renderSettings{};
-                  if (projection == compute::ProjectionMode::Orthographic)
+                  if (effectiveProjection == compute::ProjectionMode::Orthographic)
                   {
                       auto const frame = compute::fitOrthographicFrame(
                         *renderCam, viewportBounds.bounds, clampedW, clampedH);
