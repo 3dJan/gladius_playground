@@ -423,6 +423,164 @@
         browserFilePicker.click();
       };
 
+      // Prompt reference images never reach the emscripten filesystem: their bytes are copied
+      // straight into WASM memory and handed to gladiusOnWebImageBytes, which the composer picks
+      // up on its next frame.
+      var imageAttachmentExtensions = ['png', 'jpg', 'jpeg', 'webp'];
+      var imageAttachmentMaxBytes = 8 * 1024 * 1024;
+      var imageFilePicker = document.createElement('input');
+      imageFilePicker.type = 'file';
+      imageFilePicker.accept = 'image/png,image/jpeg,image/webp';
+      imageFilePicker.tabIndex = -1;
+      imageFilePicker.setAttribute('aria-hidden', 'true');
+      imageFilePicker.style.position = 'fixed';
+      imageFilePicker.style.left = '-10000px';
+      imageFilePicker.style.width = '1px';
+      imageFilePicker.style.height = '1px';
+      imageFilePicker.style.opacity = '0';
+      document.body.appendChild(imageFilePicker);
+
+      function imageAttachmentExtension(candidate) {
+        var match = /\.([A-Za-z0-9]+)$/.exec(String(candidate || ''));
+        return match ? match[1].toLowerCase() : '';
+      }
+
+      function isImageAttachmentCandidate(file) {
+        if (!file) return false;
+        if (imageAttachmentExtensions.indexOf(imageAttachmentExtension(file.name)) !== -1) return true;
+        return /^image\/(png|jpe?g|webp)$/.test(String(file.type || ''));
+      }
+
+      function writeWasmString(value) {
+        var bytes = new TextEncoder().encode(String(value || ''));
+        var ptr = Module._malloc(bytes.length + 1);
+        Module.HEAPU8.set(bytes, ptr);
+        Module.HEAPU8[ptr + bytes.length] = 0;
+        return ptr;
+      }
+
+      function handImageToApplication(bytes, filename, mimeType, requestId) {
+        if (typeof Module === 'undefined' || !Module._gladiusOnWebImageBytes ||
+            !Module._malloc || !Module.HEAPU8) {
+          window.gladiusSetBrowserFileStatus(
+            'Gladius is not ready to receive images yet. Please try again.', true);
+          return;
+        }
+
+        var data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        if (!data || data.length === 0) {
+          window.gladiusSetBrowserFileStatus('The image is empty.', true);
+          return;
+        }
+
+        var namePtr = writeWasmString(filename);
+        var mimePtr = writeWasmString(mimeType);
+        var idPtr = writeWasmString(requestId);
+        var dataPtr = Module._malloc(data.length);
+        try {
+          Module.HEAPU8.set(data, dataPtr);
+          Module._gladiusOnWebImageBytes(idPtr, namePtr, mimePtr, dataPtr, data.length);
+        } finally {
+          Module._free(idPtr);
+          Module._free(mimePtr);
+          Module._free(namePtr);
+          Module._free(dataPtr);
+        }
+      }
+
+      function reportImageAttachmentFailure(requestId, message) {
+        var text = message || 'The browser could not load the image.';
+        window.gladiusSetBrowserFileStatus(text, true);
+        if (!requestId || typeof Module === 'undefined' || !Module._gladiusOnWebImageError ||
+            !Module._malloc || !Module.HEAPU8) {
+          return;
+        }
+        var idPtr = writeWasmString(requestId);
+        var errorPtr = writeWasmString(text);
+        try {
+          Module._gladiusOnWebImageError(idPtr, errorPtr);
+        } finally {
+          Module._free(idPtr);
+          Module._free(errorPtr);
+        }
+      }
+
+      function attachBrowserImage(file, requestId) {
+        var displayName = String((file && file.name) || 'image.png');
+        if (!isImageAttachmentCandidate(file)) {
+          window.gladiusSetBrowserFileStatus('Attached images must be PNG, JPEG or WebP.', true);
+          return;
+        }
+        if (file.size > imageAttachmentMaxBytes) {
+          window.gladiusSetBrowserFileStatus('Attached images must be 8 MB or smaller.', true);
+          return;
+        }
+        window.gladiusSetBrowserFileStatus('Attaching ' + displayName + '…', false);
+        file.arrayBuffer().then(function (buffer) {
+          handImageToApplication(buffer, displayName, String(file.type || ''), requestId);
+        }).catch(function () {
+          reportImageAttachmentFailure(requestId, 'Could not read ' + displayName + '.');
+        });
+      }
+
+      window.gladiusOpenBrowserImagePicker = function () {
+        imageFilePicker.value = '';
+        imageFilePicker.click();
+      };
+
+      imageFilePicker.addEventListener('change', function () {
+        var file = imageFilePicker.files && imageFilePicker.files[0];
+        imageFilePicker.value = '';
+        if (file) attachBrowserImage(file, '');
+      });
+
+      window.gladiusFetchImageFromUrl = function (url, requestId) {
+        var targetUrl;
+        try {
+          targetUrl = new URL(String(url || ''), window.location.href);
+        } catch (_) {
+          reportImageAttachmentFailure(requestId, 'The image URL is invalid.');
+          return;
+        }
+
+        if ((targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') ||
+            targetUrl.username || targetUrl.password) {
+          reportImageAttachmentFailure(requestId,
+            'The image URL must use HTTP(S) without embedded credentials.');
+          return;
+        }
+
+        var pathname = targetUrl.pathname || '';
+        var basename = pathname.slice(pathname.lastIndexOf('/') + 1);
+        try {
+          basename = decodeURIComponent(basename);
+        } catch (_) {
+          // Keep the encoded path segment if it is not valid percent-encoding.
+        }
+
+        window.gladiusSetBrowserFileStatus('Downloading image…', false);
+        fetch(targetUrl.href, {credentials: 'omit'}).then(function (response) {
+          if (!response.ok) {
+            throw new Error('The server returned HTTP ' + response.status + '.');
+          }
+          var declared = Number(response.headers.get('content-length') || 0);
+          if (declared > imageAttachmentMaxBytes) {
+            throw new Error('The image is larger than 8 MB.');
+          }
+          return response.arrayBuffer().then(function (buffer) {
+            return {buffer: buffer, mimeType: String(response.headers.get('content-type') || '')};
+          });
+        }).then(function (result) {
+          if (result.buffer.byteLength > imageAttachmentMaxBytes) {
+            throw new Error('The image is larger than 8 MB.');
+          }
+          handImageToApplication(result.buffer, basename || 'image', result.mimeType, requestId);
+        }).catch(function (error) {
+          var reason = error && error.message ? error.message : 'a network or CORS error.';
+          reportImageAttachmentFailure(requestId, 'Could not download the image: ' + reason);
+        });
+      };
+
       function getRemoteBrowserFilename(targetUrl) {
         var pathname = targetUrl.pathname || '';
         var candidate = pathname.slice(pathname.lastIndexOf('/') + 1);
@@ -541,19 +699,28 @@
 
         var files = event.dataTransfer && event.dataTransfer.files;
         var file = null;
+        var imageFile = null;
         if (files) {
           for (var index = 0; index < files.length; index += 1) {
             if (/\.3mf$/i.test(files[index].name || '')) {
               file = files[index];
               break;
             }
+            if (!imageFile && isImageAttachmentCandidate(files[index])) {
+              imageFile = files[index];
+            }
           }
         }
-        if (!file) {
-          window.gladiusSetBrowserFileStatus('Only .3mf files can be opened here.', true);
+        if (file) {
+          stageBrowserFile(file);
           return;
         }
-        stageBrowserFile(file);
+        if (imageFile) {
+          // A dropped image belongs to the prompt, not to the document being edited.
+          attachBrowserImage(imageFile, '');
+          return;
+        }
+        window.gladiusSetBrowserFileStatus('Only .3mf files and images can be dropped here.', true);
       });
 
       // Keep mouse releases on the canvas after a drag leaves its bounds. GLFW's

@@ -58,6 +58,7 @@
     "cmakerc",
     "zlib",
     "lodepng",
+    "stb",
     "minizip",
     "pugixml",
     {

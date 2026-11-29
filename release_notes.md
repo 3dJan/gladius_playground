@@ -54,6 +54,15 @@
   unchanged (OS keychain, edited in the settings field). Setup is no longer a dead end with zero
   providers configured - the setup wizard and "+ Profile" are always reachable. See
   `docs/web-api-credentials.md`.
+- **Reference images from a file, a URL or the clipboard**: the Design Agent prompt now offers three
+  ways to attach a reference image - the image button opens the platform's file chooser, a new link
+  button opens an inline "attach image from URL" field with its own Fetch / Cancel action, and
+  `Ctrl/Cmd+V` (or the paste button) attaches the clipboard image. On the web build all three work:
+  the file chooser is the browser's native one and the URL is downloaded by the page, so the "Attach
+  image" button is no longer a silent no-op there. Every path enforces the same rules (PNG, JPEG or
+  WebP, at most 8 MB, format taken from the bytes rather than the filename), dropped images are
+  attached to the prompt instead of being rejected, and JPEG/WebP previews now decode on every
+  platform.
 
 ### Improvements
 
