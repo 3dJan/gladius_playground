@@ -1,48 +1,57 @@
-// Attachment handling for the Design Agent composer: clipboard and file imports, the thumbnail strip
-// inside the prompt card and its enlarge/comment modal.
+// Attachment handling for the Design Agent composer: clipboard, native/browser file pickers and
+// image URLs, the thumbnail strip inside the prompt card and its enlarge/comment modal.
 
 #include "AgentPanels.h"
 #include "ClipboardImageHelper.h"
+#include "ImageAttachmentPolicy.h"
+#include "WebImageAttachmentBridge.h"
 #include "../Document.h"
 
 #include <IconsFontAwesome5.h>
 #include <imgui.h>
+#include <imgui_stdlib.h>
 #include <tinyfiledialogs/tinyfiledialogs.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gladius::ui
 {
-    void AgentPanels::renderImageControls(float buttonSize)
+    void AgentPanels::renderImageControls()
     {
-        if (ImGui::Button(reinterpret_cast<char const *>(ICON_FA_IMAGE),
-                          ImVec2(buttonSize, buttonSize)))
+        if (iconButton(ICON_FA_IMAGE, "Attach a reference image from a file"))
         {
-            char const * filters[] = {"*.png", "*.jpg", "*.jpeg"};
-            char const * selected =
-              tinyfd_openFileDialog("Attach Reference Image", "", 3, filters, "Image files", 0);
+#ifdef __EMSCRIPTEN__
+            // A browser has no filesystem path to hand back; the shell page opens its native
+            // chooser and pushes the bytes over, the same way the credential form does.
+            WebImageAttachmentBridge::requestBrowserImagePick();
+#else
+            char const * filters[] = {"*.png", "*.jpg", "*.jpeg", "*.webp"};
+            char const * selected
+              = tinyfd_openFileDialog("Attach Reference Image", "", 4, filters, "Image files", 0);
             if (selected != nullptr)
             {
                 (void) attachImageFile(selected);
             }
-        }
-        if (ImGui::IsItemHovered())
-        {
-            ImGui::SetTooltip("Attach a reference image to the next prompt");
+#endif
         }
         ImGui::SameLine();
-        if (ImGui::Button(reinterpret_cast<char const *>(ICON_FA_PASTE),
-                          ImVec2(buttonSize, buttonSize)))
+        if (iconButton(ICON_FA_LINK, "Attach a reference image from a URL"))
+        {
+            m_imageUrlRowOpen = !m_imageUrlRowOpen;
+            if (!m_imageUrlRowOpen)
+            {
+                cancelImageUrlRow();
+            }
+        }
+        ImGui::SameLine();
+        if (iconButton(ICON_FA_PASTE, "Attach the clipboard image (Ctrl/Cmd+V in the prompt field)"))
         {
             attachClipboardImage();
-        }
-        if (ImGui::IsItemHovered())
-        {
-            ImGui::SetTooltip("Attach the clipboard image (Ctrl/Cmd+V in the prompt field)");
         }
     }
 
@@ -53,9 +62,47 @@ namespace gladius::ui
         {
             return;
         }
+        (void) attachImageBytes(clip.filename, std::move(clip.pngBytes), clip.mimeType);
+    }
+
+    bool AgentPanels::attachImageBytes(std::string const & filename,
+                                       std::vector<std::byte> bytes,
+                                       std::string const & mimeType)
+    {
+        if (bytes.empty())
+        {
+            m_lastError = "The image is empty: " + filename;
+            return false;
+        }
+        if (!ImageAttachmentPolicy::isWithinAttachmentLimit(bytes.size()))
+        {
+            m_lastError = "The image is larger than "
+                        + ImageAttachmentPolicy::attachmentLimitDescription() + ": " + filename;
+            return false;
+        }
+        // The bytes decide what is sent to the provider; a name that claims something else must not
+        // make a JPEG go out as a PNG.
+        std::string const sniffed = ImageAttachmentPolicy::sniffImageMimeType(bytes);
+        std::string const resolved = ImageAttachmentPolicy::isSupportedImageMimeType(sniffed)
+                                       ? sniffed
+                                       : (ImageAttachmentPolicy::isSupportedImageMimeType(mimeType)
+                                            ? mimeType
+                                            : sniffed);
+        if (!ImageAttachmentPolicy::isSupportedImageMimeType(resolved))
+        {
+            m_lastError = "Attached images must be PNG, JPEG or WebP: " + filename;
+            return false;
+        }
+
         std::string const key = "att_" + std::to_string(m_nextAttachmentId++);
         m_pendingImages.push_back(PendingImageAttachment{
-          std::move(clip.filename), std::move(clip.pngBytes), std::move(clip.mimeType), "", key});
+          filename.empty() ? "image." + resolved.substr(resolved.find('/') + 1u) : filename,
+          std::move(bytes),
+          resolved,
+          "",
+          key});
+        m_lastError.clear();
+        return true;
     }
 
     void AgentPanels::insertClipboardOrFileImageIntoDocument()

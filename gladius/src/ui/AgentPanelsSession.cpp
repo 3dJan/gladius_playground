@@ -3,6 +3,7 @@
 
 #include "AgentRequestTuning.h"
 #include "ClipboardImageHelper.h"
+#include "ImageAttachmentPolicy.h"
 #include "WebCredentialDialog.h"
 #include "AgentDemoState.h"
 #include "OrbitalCamera.h"
@@ -84,23 +85,6 @@ namespace gladius::ui
             in.read(reinterpret_cast<char *>(bytes.data()), size);
             return bytes;
         }
-
-        std::string mimeTypeForPath(std::string const & path)
-        {
-            std::string ext = std::filesystem::path(path).extension().string();
-            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-            if (ext == ".jpg" || ext == ".jpeg")
-            {
-                return "image/jpeg";
-            }
-            if (ext == ".webp")
-            {
-                return "image/webp";
-            }
-            return "image/png";
-        }
     } // namespace
 
     bool AgentPanels::attachImageFile(std::filesystem::path const & path)
@@ -108,16 +92,12 @@ namespace gladius::ui
         auto bytes = readBinaryFile(path.string());
         if (bytes.empty())
         {
+            m_lastError = "Could not read the image: " + path.filename().string();
             return false;
         }
-        std::string const key = "att_" + std::to_string(m_nextAttachmentId++);
-        m_pendingImages.push_back(PendingImageAttachment{
-          path.filename().string(),
-          std::move(bytes),
-          mimeTypeForPath(path.string()),
-          "",
-          key});
-        return true;
+        return attachImageBytes(path.filename().string(),
+                                std::move(bytes),
+                                ImageAttachmentPolicy::mimeTypeForName(path.string()));
     }
 
     bool AgentPanels::attachPromptTextFile(std::filesystem::path const & path)

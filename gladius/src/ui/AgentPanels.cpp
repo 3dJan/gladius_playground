@@ -309,6 +309,11 @@ namespace gladius::ui
         {
             m_modelFetchThread.join();
         }
+        m_imageFetchCancel.requestCancellation();
+        if (m_imageFetchThread.joinable())
+        {
+            m_imageFetchThread.join();
+        }
 #endif
         saveSessionState();
         releaseTextures();

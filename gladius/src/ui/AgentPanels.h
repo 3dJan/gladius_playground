@@ -28,6 +28,7 @@
 #include "../tools/TransactionManager.h"
 #include "PromptInput.h"
 #include "AgentConversationView.h"
+#include "WebImageAttachmentBridge.h"
 #include "AgentPanelHeader.h"
 #include "AgentWorkflow.h"
 #include "AgentWorkflowAnimation.h"
@@ -99,6 +100,16 @@ namespace gladius::ui
 
         /// @brief Attach an image file (e.g. from drag-and-drop) to the pending prompt attachments
         bool attachImageFile(std::filesystem::path const & path);
+
+        /**
+         * @brief Attach already-loaded image bytes to the pending prompt attachments
+         * @details The single entry point every attach path uses: clipboard, native or browser file
+         *          picker, image URL and drag-and-drop. The format is taken from the bytes themselves
+         *          and the size is checked, so a rejected image is rejected the same way everywhere.
+         */
+        bool attachImageBytes(std::string const & filename,
+                              std::vector<std::byte> bytes,
+                              std::string const & mimeType);
 
         /// @brief Append a dropped .txt/.md instruction file to the prompt draft
         bool attachPromptTextFile(std::filesystem::path const & path);
@@ -267,6 +278,8 @@ namespace gladius::ui
             float errorLineHeight = 0.f;
             /// @brief Space for the limit banner, 0 while no execution limit stopped a run
             float limitBannerHeight = 0.f;
+            /// @brief Space for the "attach image from URL" row, 0 while it is closed
+            float imageUrlRowHeight = 0.f;
             float totalHeight = 0.f;
             std::size_t controlRows = 1u;
         };
@@ -313,7 +326,17 @@ namespace gladius::ui
         void continueAfterReply();
         void renderComposer(PromptInput::CardMetrics const & metrics);
         void renderComposerToolbar(PromptInput::ToolbarLayout const & layout, int row);
-        void renderImageControls(float buttonSize);
+        void renderImageControls();
+        /// @brief "Attach image from URL" row: the field, the attach action and its status
+        void renderImageUrlRow();
+        /// @brief Height the image URL row needs, 0 while it is closed
+        [[nodiscard]] float measureImageUrlRow() const;
+        /// @brief Starts the URL download on the platform's own transport
+        void requestImageUrlAttachment();
+        /// @brief Drops the URL row and any in-flight download for it
+        void cancelImageUrlRow();
+        /// @brief Picks up a downloaded URL image (desktop) or browser bridge image and attaches it
+        void pollImageAttachments();
         [[nodiscard]] float leadingControlsWidth();
         void renderFooter();
         void attachClipboardImage();
@@ -458,6 +481,26 @@ namespace gladius::ui
         std::string m_modelFetchStatus;
         std::string m_queriedModelsProfileId;
         std::vector<agent::ModelMetadata> m_queriedModels;
+        /// @brief Draft image URL typed into the composer's "attach image from URL" row
+        std::string m_imageUrlDraft;
+        /// @brief True while the image URL row is visible under the tool row
+        bool m_imageUrlRowOpen = false;
+        /// @brief True while a URL image is being downloaded (desktop thread or browser fetch)
+        std::atomic<bool> m_imageFetchRunning{false};
+        /// @brief Desktop URL download; the browser build downloads in the shell page instead
+        std::thread m_imageFetchThread;
+        /// @brief Cancels a desktop URL download when the row is closed
+        io::CancellationToken m_imageFetchCancel;
+        std::mutex m_imageFetchMutex;
+        /// @brief Downloaded image waiting to be attached, held between worker and UI thread
+        bool m_imageFetchPendingApply = false;
+        ImageAttachmentResult m_imageFetchResult;
+        /// @brief Id of the outstanding URL request, so a replaced one cannot attach late
+        std::string m_imageFetchRequestId;
+        /// @brief Counter used to mint m_imageFetchRequestId
+        unsigned long long m_imageFetchRequestCounter = 0;
+        /// @brief Progress or failure text shown in the URL row
+        std::string m_imageFetchStatus;
         char m_modelFilterBuf[128] = "";
         std::string m_credentialWarning;
         /// @brief Profile id (or kImageCredentialRequest) the open browser credential form belongs to

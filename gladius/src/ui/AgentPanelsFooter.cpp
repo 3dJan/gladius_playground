@@ -50,7 +50,9 @@ namespace gladius::ui
     std::vector<float> AgentPanels::measureIdleButtonWidths() const
     {
         float const size = measureControlRowHeight();
-        return {size, size, size, size, size};
+        // Attach-image, image-URL and paste-image come from renderImageControls; the rest of the
+        // idle tool row lives in renderControlRow.
+        return {size, size, size, size, size, size};
     }
 
     std::size_t AgentPanels::measureControlRows()
@@ -139,6 +141,7 @@ namespace gladius::ui
         metrics.replyCardHeight = measureReplyCard();
         metrics.userDecisionHeight = m_userDecisions.peek() ? userDecisionHeight() : 0.f;
         metrics.limitBannerHeight = measureLimitBanner();
+        metrics.imageUrlRowHeight = measureImageUrlRow();
 
         // The workflow keeps a preferred minimum height; whatever is left belongs to the composer.
         // When even that minimum would push the card past its floor, the scroll area shrinks: a
@@ -147,7 +150,7 @@ namespace gladius::ui
         float const overhead = metrics.statusLineHeight + metrics.controlRowsHeight
                              + metrics.confirmationHeight + metrics.userDecisionHeight
                              + metrics.errorLineHeight + metrics.replyCardHeight
-                             + metrics.limitBannerHeight;
+                             + metrics.limitBannerHeight + metrics.imageUrlRowHeight;
         float const contentHeight = std::max(0.f, ImGui::GetContentRegionAvail().y);
         float const workflowFloor
           = std::clamp(contentHeight - overhead - m_prompt.minimumCardHeight(),
@@ -478,7 +481,7 @@ namespace gladius::ui
         ImGui::SameLine();
         // Reference images attach to the next prompt. They live on this row so the composer card
         // stays a single chat field, the way the draft has it.
-        renderImageControls(measureControlRowHeight());
+        renderImageControls();
         ImGui::SameLine();
         if (iconButton(ICON_FA_COG, "Provider settings"))
         {
@@ -645,6 +648,7 @@ namespace gladius::ui
         renderStatusLine();
         renderErrorLine();
         renderControlRow();
+        renderImageUrlRow();
         renderConfirmation();
         renderUserDecision();
         renderReplyCard();

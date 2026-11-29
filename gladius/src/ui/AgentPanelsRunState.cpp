@@ -144,16 +144,13 @@ namespace gladius::ui
             ClipboardImageResult webClip;
             if (ClipboardImageHelper::consumePendingWebImage(webClip) && webClip.success)
             {
-                std::string const key = "att_" + std::to_string(m_nextAttachmentId++);
-                m_pendingImages.push_back(PendingImageAttachment{
-                  std::move(webClip.filename),
-                  std::move(webClip.pngBytes),
-                  std::move(webClip.mimeType),
-                  "",
-                  key});
+                (void) attachImageBytes(webClip.filename,
+                                        std::move(webClip.pngBytes),
+                                        webClip.mimeType);
             }
         }
 #endif
+        pollImageAttachments();
         if (m_documentModifiedPending.exchange(false) && m_onDocumentModified)
         {
             m_onDocumentModified();
