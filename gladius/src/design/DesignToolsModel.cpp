@@ -659,34 +659,44 @@ namespace gladius::design::detail
                           return {{"success", false},
                                   {"error", "minPoint and maxPoint must be [x,y,z] number arrays"}};
                       }
-                      auto const assemblyToken = ctx.document->waitForAssemblyToken();
-                      ctx.document->getAssembly()->updateInputsAndOutputs();
-                      auto const model = ctx.document->get3mfModel();
-                      if (model)
+                      // Everything in this scope inspects or mutates the node graph, so it runs
+                      // while the assembly token is held. updateDocumentFrom3mfModel() and
+                      // refreshModelBlocking() acquire their own locks and must stay outside,
+                      // otherwise the same thread re-locks the non-recursive assembly mutex.
+                      [&]()
                       {
+                          auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                          ctx.document->getAssembly()->updateInputsAndOutputs();
+                          auto const model = ctx.document->get3mfModel();
+                          if (!model)
+                          {
+                              return;
+                          }
                           int functionId = args.value("functionId", 0);
                           if (functionId == 0)
                           {
                               functionId = pickOutputChainFunction(model);
                           }
-                          if (functionId != 0)
+                          if (functionId == 0)
                           {
-                              auto function = io::findFunctionResource(
-                                model, static_cast<ResourceId>(functionId));
-                              if (function && functionReturnsShape(*ctx.document->getAssembly(), functionId))
-                              {
-                                  auto const scaffold = io::reconcileVolumetricOutputChain(
-                                    model, function, minPoint, maxPoint, logger);
-                                  chainWired = scaffold.success;
-                                  chainAction =
-                                    scaffold.action == io::VolumetricOutputChainAction::AlreadyWired
-                                      ? "already-wired"
-                                      : (scaffold.action == io::VolumetricOutputChainAction::Rebound
-                                           ? "rebound"
-                                           : "created");
-                              }
+                              return;
                           }
-                      }
+                          auto function = io::findFunctionResource(
+                            model, static_cast<ResourceId>(functionId));
+                          if (function
+                              && functionReturnsShape(*ctx.document->getAssembly(), functionId))
+                          {
+                              auto const scaffold = io::reconcileVolumetricOutputChain(
+                                model, function, minPoint, maxPoint, logger);
+                              chainWired = scaffold.success;
+                              chainAction =
+                                scaffold.action == io::VolumetricOutputChainAction::AlreadyWired
+                                  ? "already-wired"
+                                  : (scaffold.action == io::VolumetricOutputChainAction::Rebound
+                                       ? "rebound"
+                                       : "created");
+                          }
+                      }();
                       ctx.document->updateDocumentFrom3mfModel();
                   }
 
