@@ -643,6 +643,35 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(reqPrompt.find("Visual/Geometry requirements"), std::string::npos);
     }
 
+    TEST(ContextBuilder, RolePrompts_PlaneIntersectionVerificationIsNamed)
+    {
+        using gladius::agent::AgentRole;
+        using gladius::agent::RolePrompt;
+
+        // Arrange / Act: every role that inspects or judges geometry
+        auto const geometry = ContextBuilder::defaultSystemPrompt(true);
+        auto const full = ContextBuilder::defaultSystemPrompt(false);
+        auto const component = ContextBuilder::defaultSystemPrompt(RolePrompt{AgentRole::Component, true});
+        auto const review = ContextBuilder::defaultSystemPrompt(RolePrompt{AgentRole::Review, false});
+        auto const requirements = ContextBuilder::defaultSystemPrompt(RolePrompt{AgentRole::Requirements, false});
+
+        // Assert: the tool is named in the workflow and role instructions
+        EXPECT_NE(geometry.find("inspect_plane_intersection"), std::string::npos);
+        EXPECT_NE(full.find("inspect_plane_intersection"), std::string::npos);
+        EXPECT_NE(component.find("inspect_plane_intersection"), std::string::npos);
+        EXPECT_NE(review.find("inspect_plane_intersection"), std::string::npos);
+        // The exterior view alone is explicitly called out as insufficient for internals
+        EXPECT_NE(review.find("cannot prove them"), std::string::npos);
+
+        // The requirement engineer must record internal criteria as gate-checkable entries, which is
+        // the only way a plane-intersection measurement ever gates finish_design.
+        EXPECT_NE(requirements.find("plane_intersection"), std::string::npos);
+        EXPECT_NE(requirements.find("minFilledAreaMm2"), std::string::npos);
+
+        // A geometry-only run has no todo tools, so it must not be told to write checklist entries
+        EXPECT_EQ(geometry.find("minFilledAreaMm2"), std::string::npos);
+    }
+
     TEST(ContextBuilder, HistoryPolicy_ChunkedImageCompaction_PreservesPrefixBetweenChunks)
     {
         // Arrange: max 4 images, compact 2 oldest images per chunk when exceeded
