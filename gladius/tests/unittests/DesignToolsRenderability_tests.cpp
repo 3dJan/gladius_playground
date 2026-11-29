@@ -219,6 +219,56 @@ namespace gladius::design::tests
         EXPECT_EQ(collectRenderabilityFacts(harness.document.get()).levelSetCount, 0);
     }
 
+    TEST(SetProgramSnippets_EnsureOutputChain_BlankDocument, ToolCall_ReturnsWithoutDeadlock)
+    {
+        // Arrange: the snippet parses cleanly, so the call reaches the output-chain block.
+        // That block used to hold the assembly token while calling
+        // updateDocumentFrom3mfModel(), which re-locks it: the tool hung and the agent
+        // never issued another model request.
+        DocumentHarness harness;
+        (void)harness.executor.executeSync("begin_edit", nlohmann::json::object(), harness.cancellation);
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "set_program_snippets",
+          {{"snippets",
+            nlohmann::json::array({
+              "// Function: main (ID: 3) [root]\n(vec3 color, float shape) main_3(vec3 pos)\n{\n"
+              "    color = vec3(0.9, 0.4, 0.1);\n"
+              "    shape = length(in_pos) - 5.0;\n}\n"})},
+           {"ensureOutputChain", true},
+           {"minPoint", nlohmann::json::array({-24.0, -24.0, -24.0})},
+           {"maxPoint", nlohmann::json::array({24.0, 24.0, 24.0})}},
+          harness.cancellation);
+
+        // Assert: the call returns, the geometry applied, and the scene was re-synced from the
+        // 3MF model (the exact call that used to self-deadlock).
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_EQ(result.value("appliedFunctions", 0), 1);
+        EXPECT_TRUE(result.contains("outputChainWired"));
+    }
+
+    TEST(SetProgramSnippets_EnsureOutputChain_ColorOnlyRoot, ToolCall_ReportsUnwiredChain)
+    {
+        // Arrange: a root without a scalar shape output, so nothing can be sampled from it
+        DocumentHarness harness;
+        (void)harness.executor.executeSync("begin_edit", nlohmann::json::object(), harness.cancellation);
+
+        auto const result = harness.executor.executeSync(
+          "set_program_snippets",
+          {{"snippets",
+            nlohmann::json::array({
+              "// Function: main (ID: 3) [root]\n(vec3 color) main_3(vec3 pos)\n{\n"
+              "    color = pos;\n}\n"})},
+           {"ensureOutputChain", true}},
+          harness.cancellation);
+
+        // Assert: the geometry applied, the chain stayed unwired, and no level set was added
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_FALSE(result.value("outputChainWired", true));
+        EXPECT_EQ(collectRenderabilityFacts(harness.document.get()).levelSetCount, 0);
+    }
+
     TEST(GetModelSummary_BlankDocument, ToolCall_ReportsWhyNothingRenders)
     {
         DocumentHarness harness;

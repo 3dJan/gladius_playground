@@ -77,26 +77,32 @@ namespace gladius::agent
                 "4. Apply geometry with begin_edit / set_program_snippet / commit_edit, then verify.\n"
                 "5. Inspect with capture_viewport (1-2 views per major iteration, and compare against any user reference\n"
                 "   image or aesthetic/topology requirement before finishing).\n"
-                "6. Call finish_design when the geometry matches the request.\n";
+                "6. Verify internal geometry with inspect_plane_intersection: a cross-section is the only way to see walls,\n"
+                "   bores, channels and lattice internals. Use mode \"distance_field\" for measured 2D SDF slices (it also\n"
+                "   returns filled area mm^2, contour length mm and perimeter-to-area ratio) or \"shaded\" for the cut solid.\n"
+                "   Pass preset xy/xz/yz plus offsetMm to move along the normal, or originMm + normal for an arbitrary cut.\n"
+                "   One section per major iteration replaces a stack of viewport captures; measure_thickness only reports a\n"
+                "   single global minimum wall thickness, so use a section when thickness matters at a specific location.\n"
+                "7. Call finish_design when the geometry matches the request.\n";
 
             if (!geometryToolSurface)
             {
                 prompt +=
-                  "7. Capture quantified requirements with add_requirement: extract numerical values, units, and\n"
+                  "8. Capture quantified requirements with add_requirement: extract numerical values, units, and\n"
                   "   tolerances from natural language (e.g. capacity -> required surface area, flow rate, wall\n"
                   "   thickness, envelope) with explicit engineering assumptions. Also capture aesthetic,\n"
                   "   topological, or AM-showcasing intent (e.g. organic/branching load paths, TPMS/gyroid lattices,\n"
                   "   reference-image fidelity) as explicit Visual/Geometry requirements and checklist items.\n"
-                  "8. Select the target manufacturing process (set_manufacturing_process) when the user specifies one\n"
+                  "9. Select the target manufacturing process (set_manufacturing_process) when the user specifies one\n"
                   "   (e.g. dmls_alsi10mg, sls_pa12, fdm) so printability gates match the process.\n"
-                  "9. For non-trivial tasks, plan with create_todo_list / add_todo_item and track progress with update_todo_item.\n"
-                  "10. Inventory required parts with add_function (only use parentNodeId for true containment under a\n"
+                  "10. For non-trivial tasks, plan with create_todo_list / add_todo_item and track progress with update_todo_item.\n"
+                  "11. Inventory required parts with add_function (only use parentNodeId for true containment under a\n"
                   "    system/function_group; siblings in an assembly share the same parentNodeId — never chain\n"
                   "    each component as a child of the previous one). Explore solution principles (create_variant) and\n"
                   "    form configurations (create_configuration, activate_configuration, hybridize_configurations).\n"
-                  "11. When a reusable component is finished, score it (score_component_reusability); at >= 0.75 export\n"
+                  "12. When a reusable component is finished, score it (score_component_reusability); at >= 0.75 export\n"
                   "    it with export_library_item (non-destructive to the main document).\n"
-                  "12. Store concise reusable learnings with store_knowledge (search_knowledge when needed).\n";
+                  "13. Store concise reusable learnings with store_knowledge (search_knowledge when needed).\n";
             }
             return prompt;
         }
@@ -156,6 +162,11 @@ namespace gladius::agent
               "  rather than dropped.\n"
               "- Then create_todo_list with one checklist item per acceptance criterion, naming the concrete measurement\n"
               "  (span in mm, surface area in mm^2, wall thickness, void volume, surface pattern) instead of \"looks right\".\n"
+              "  For every internal feature (wall thickness at a location, bore or channel cross-section, lattice density,\n"
+              "  enclosed void volume) add a checklist entry with kind \"plane_intersection\" and a specification: the plane\n"
+              "  as preset xy/xz/yz plus offsetMm (or originMm and normal), and at least one threshold such as\n"
+              "  minFilledAreaMm2, maxContourLengthMm or minPerimeterToAreaRatio. Those entries are closed automatically\n"
+              "  by the deterministic gate on exactly that measurement; a \"manual\" entry cannot be verified.\n"
               "- Do not design geometry, do not write snippets, do not decompose. Report and stop.\n";
             break;
         case AgentRole::Decomposition:
@@ -185,7 +196,9 @@ namespace gladius::agent
               "- Honour its inherited interface contract: mating dimensions, envelope, frame origin, and sign discipline\n"
               "  are hard constraints, not suggestions. Never change another component's geometry.\n"
               "- Begin with list_library_items / import_library_item; only write math for what the library cannot give you.\n"
-              "- Apply it in one begin_edit / set_program_snippet / commit_edit cycle, then capture_viewport once to check.\n"
+              "- Apply it in one begin_edit / set_program_snippet / commit_edit cycle, then capture_viewport once to check\n"
+              "  the outside. Verify internals with inspect_plane_intersection (preset xy/xz/yz + offsetMm): wall,\n"
+              "  bore, and channel dimensions are only measurable on a cross-section, never on an exterior view.\n"
               "- Keep the function modifiable: take dimensions as parameters, keep the field continuous, and stay inside\n"
               "  the stated flat-node budget (inline helpers are cheap, long chains of them are not).\n"
               "- Report what you produced against each requirement and stop. Do not touch other nodes.\n";
@@ -195,7 +208,10 @@ namespace gladius::agent
               "ROLE - REVIEW GATE:\n"
               "Judge the component named in CURRENT STATE against its contract and checklist. You are an evaluator,\n"
               "not a designer: never edit geometry, never write snippets.\n"
-              "- Read the model (get_model_summary, get_program_snippet, get_node) and capture_viewport at most once.\n"
+              "- Read the model (get_model_summary, get_program_snippet, get_node), capture_viewport at most once, and\n"
+              "  inspect_plane_intersection at most once: cross-section metrics (filled area mm^2, contour length mm,\n"
+              "  perimeter-to-area ratio) are the evidence for wall, bore, channel and lattice claims. Exterior views\n"
+              "  cannot prove them, so reject on the measured number, not on how the render looks.\n"
               "- add_variant_feedback or reject_variant on evidence; update the requirement when the requirement itself\n"
               "  is what failed. Say precisely which dimension or property deviates and by how much.\n"
               "- End with a short verdict line: PASS, or REDO with the concrete correction the designer must apply.\n";
