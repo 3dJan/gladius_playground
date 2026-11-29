@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdio>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -138,10 +139,23 @@ namespace gladius::agent
         std::unordered_map<std::string, ModelMetadata> modelMetadata;
 
         /**
+         * @brief True if the model is part of this profile's configured model list
+         * @details Selections are persisted separately from the profiles, so a saved selection can
+         *          outlive the model it names (a model removed in Settings, or one that was never
+         *          added after a provider was recreated). Anything that resolves a selection must
+         *          check this, otherwise a stale model keeps being called while never being listed.
+         */
+        [[nodiscard]] bool hasModel(std::string const & model) const
+        {
+            return std::find(models.begin(), models.end(), model) != models.end();
+        }
+
+        /**
          * @brief True if this provider/model can be used right now (has a credential, is local, or is OpenRouter free)
          * @param hasCredential Whether a credential is currently available for this profile
          * @details The credential is passed in rather than stored here: ProviderProfile is a
-         *          persisted settings object and must never contain the API key.
+         *          persisted settings object and must never contain the API key. Does not say
+         *          whether the model is configured in this profile; see hasModel().
          */
         [[nodiscard]] bool isModelAvailable(std::string const & model, bool hasCredential) const
         {

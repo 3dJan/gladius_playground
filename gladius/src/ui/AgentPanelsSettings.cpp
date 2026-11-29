@@ -240,6 +240,26 @@ namespace gladius::ui
                 m_primarySelection = agent::ModelSelection::fromJson(pj);
             }
         }
+        // A saved selection can name a model that no longer exists in its profile, and is dropped
+        // here so it neither shows as selected nor gets called. It may still name a model that is
+        // configured but unusable right now (missing key), which is kept: it becomes selectable as
+        // soon as the credential is added.
+        auto const isStaleSelection = [this](agent::ModelSelection const & sel) {
+            if (sel.profileId.empty() || sel.model.empty())
+            {
+                return true;
+            }
+            auto const pit = std::find_if(m_providerProfiles.begin(),
+                                          m_providerProfiles.end(),
+                                          [&](agent::ProviderProfile const & p) {
+                                              return p.id == sel.profileId;
+                                          });
+            return pit == m_providerProfiles.end() || !pit->hasModel(sel.model);
+        };
+        if (isStaleSelection(m_primarySelection))
+        {
+            m_primarySelection = {};
+        }
         bool hasAnyAvailableModel = false;
         for (auto const & p : m_providerProfiles)
         {
@@ -272,6 +292,10 @@ namespace gladius::ui
                 m_orchestratorSelection = agent::ModelSelection::fromJson(oj);
             }
         }
+        if (isStaleSelection(m_orchestratorSelection))
+        {
+            m_orchestratorSelection = {};
+        }
 
         m_fallbackSelections.clear();
         auto const fbStr = m_configManager->getValue<std::string>("Agent", "fallbackSelections", "");
@@ -283,7 +307,10 @@ namespace gladius::ui
                 for (auto const & item : fj)
                 {
                     auto sel = agent::ModelSelection::fromJson(item);
-                    if (!sel.profileId.empty() && !sel.model.empty())
+                    if (!isStaleSelection(sel)
+                        && std::find(m_fallbackSelections.begin(),
+                                     m_fallbackSelections.end(),
+                                     sel) == m_fallbackSelections.end())
                     {
                         m_fallbackSelections.push_back(std::move(sel));
                     }

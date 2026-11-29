@@ -102,6 +102,22 @@ namespace gladius::design::agent_tool_output
             }
             return blocks;
         }
+
+        /// @brief Display name taken from a block's header line, empty when it has none
+        [[nodiscard]] std::string headerName(std::string const & block)
+        {
+            auto const start = block.find("(ID:");
+            if (start == std::string::npos)
+            {
+                return {};
+            }
+            std::string const before = block.substr(0, start);
+            auto const colon = before.find(':');
+            std::string name = before.substr(colon == std::string::npos ? 0 : colon + 1);
+            name.erase(0, name.find_first_not_of(" \t"));
+            name.erase(name.find_last_not_of(" \t") + 1);
+            return name;
+        }
     } // namespace
 
     nlohmann::json compactDesignGraph(nlohmann::json graph)
@@ -182,21 +198,6 @@ namespace gladius::design::agent_tool_output
             return snippet;
         }
 
-        auto const headerName = [](std::string const & block) -> std::string
-        {
-            auto const start = block.find("(ID:");
-            if (start == std::string::npos)
-            {
-                return {};
-            }
-            std::string const before = block.substr(0, start);
-            auto const colon = before.find(':');
-            std::string name = before.substr(colon == std::string::npos ? 0 : colon + 1);
-            name.erase(0, name.find_first_not_of(" \t"));
-            name.erase(name.find_last_not_of(" \t") + 1);
-            return name;
-        };
-
         std::string out;
         for (auto const & block : splitFunctions(snippet))
         {
@@ -207,5 +208,19 @@ namespace gladius::design::agent_tool_output
             }
         }
         return out;
+    }
+
+    std::vector<std::string> programFunctionNames(std::string const & snippet)
+    {
+        std::vector<std::string> names;
+        for (auto const & block : splitFunctions(snippet))
+        {
+            std::string const name = headerName(block);
+            if (!name.empty())
+            {
+                names.push_back(std::move(name));
+            }
+        }
+        return names;
     }
 } // namespace gladius::design::agent_tool_output

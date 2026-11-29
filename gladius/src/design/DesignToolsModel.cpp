@@ -402,10 +402,21 @@ namespace gladius::design::detail
                     agent_tool_output::filterProgramListing(snippet, wanted);
                   if (filtered.empty())
                   {
+                      std::vector<std::string> const available =
+                        agent_tool_output::programFunctionNames(snippet);
+                      std::string names;
+                      for (auto const & name : available)
+                      {
+                          if (!names.empty())
+                          {
+                              names += ", ";
+                          }
+                          names += name;
+                      }
                       return {{"success", false},
-                              {"error",
-                               "No function matched the requested names. Read the listing "
-                               "without 'functions' to see the names, then ask again."}};
+                              {"error", "No function matched the requested names. Available: "
+                                        + (names.empty() ? std::string("<none>") : names)},
+                              {"availableFunctions", available}};
                   }
                   return {{"success", true}, {"snippet", filtered}};
               }

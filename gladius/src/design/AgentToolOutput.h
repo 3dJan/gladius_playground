@@ -41,5 +41,13 @@ namespace gladius::design
          */
         [[nodiscard]] std::string filterProgramListing(std::string const & snippet,
                                                        std::vector<std::string> const & wanted);
+
+        /**
+         * @brief Lists the display names of every function in a program listing.
+         * @param snippet the full listing
+         * @return the names in listing order; lets a failed name lookup be reported without a
+         *         second tool call
+         */
+        [[nodiscard]] std::vector<std::string> programFunctionNames(std::string const & snippet);
     } // namespace agent_tool_output
 } // namespace gladius::design

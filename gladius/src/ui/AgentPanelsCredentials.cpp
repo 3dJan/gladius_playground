@@ -120,7 +120,7 @@ namespace gladius::ui
             auto pit = std::find_if(m_providerProfiles.begin(),
                                     m_providerProfiles.end(),
                                     [&](agent::ProviderProfile const & p) { return p.id == sel.profileId; });
-            if (pit == m_providerProfiles.end())
+            if (pit == m_providerProfiles.end() || !pit->hasModel(sel.model))
             {
                 continue;
             }
@@ -169,7 +169,7 @@ namespace gladius::ui
             auto pit = std::find_if(m_providerProfiles.begin(),
                                     m_providerProfiles.end(),
                                     [&](agent::ProviderProfile const & p) { return p.id == sel.profileId; });
-            if (pit == m_providerProfiles.end())
+            if (pit == m_providerProfiles.end() || !pit->hasModel(sel.model))
             {
                 continue;
             }
