@@ -625,4 +625,21 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         // Assert: scoping is live state only, so the cached prefix stays valid for the whole run
         EXPECT_EQ(unscoped.systemPrompt, request.systemPrompt);
     }
+
+    TEST(ContextBuilder, DefaultSystemPrompt_IncludesSdfPolarityAndAestheticGuidance)
+    {
+        // Arrange / Act
+        auto const prompt = ContextBuilder::defaultSystemPrompt(false);
+        auto const reqPrompt
+          = ContextBuilder::defaultSystemPrompt(gladius::agent::RolePrompt{
+            gladius::agent::AgentRole::Requirements, false});
+
+        // Assert: SDF conventions, external primitive inspection, and aesthetic/process guidance
+        EXPECT_NE(prompt.find("min(a, b)` is UNION"), std::string::npos);
+        EXPECT_NE(prompt.find("max(a, b)` is INTERSECTION"), std::string::npos);
+        EXPECT_NE(prompt.find("NOT built-in snippet keywords"), std::string::npos);
+        EXPECT_NE(prompt.find("set_manufacturing_process"), std::string::npos);
+        EXPECT_NE(prompt.find("reference-image fidelity"), std::string::npos);
+        EXPECT_NE(reqPrompt.find("Visual/Geometry requirements"), std::string::npos);
+    }
 } // namespace agent::tests

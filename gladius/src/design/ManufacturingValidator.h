@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <functional>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,18 +20,6 @@ namespace gladius
 
 namespace gladius::design
 {
-    /// @brief Configurable manufacturing constraints for deterministic printability evaluation
-    struct PrintabilityLimits
-    {
-        std::array<double, 3> maxBuildVolumeMm{250.0, 250.0, 250.0};
-        double minWallThicknessMm = 1.2;
-        double maxOverhangAngleDeg = 45.0;
-        double maxUnsupportedOverhangRatio = 0.25;
-        double maxBridgeLengthMm = 15.0;
-        double minClearanceMm = 0.2;
-        double bedZ_ToleranceMm = 0.5;
-    };
-
     /// @brief Lightweight triangle representation decoupled from GPU buffers for deterministic analysis
     struct MeshTriangle
     {
@@ -99,6 +88,6 @@ namespace gladius::design
         [[nodiscard]] static std::function<Evaluation(DesignGraph const &, Configuration const &)>
         makeValidationCallback(Document * & documentRef,
                                DesignCatalogue const & catalogue,
-                               PrintabilityLimits const & limits = {});
+                               std::optional<PrintabilityLimits> limitsOverride = std::nullopt);
     };
 } // namespace gladius::design

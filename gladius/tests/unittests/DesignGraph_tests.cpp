@@ -578,4 +578,47 @@ namespace gladius::design::tests
           io::CancellationToken{}));
         EXPECT_TRUE(siblingRes["success"].get<bool>());
     }
+
+    TEST(DesignGraph, SetManufacturingProcess_PersistsLimitsThroughJsonRoundTrip)
+    {
+        // Arrange
+        DesignGraph graph;
+        graph.setManufacturingProcess(ManufacturingProcess::DMLS_AlSi10Mg);
+        auto limits = graph.printabilityLimits();
+        limits.minWallThicknessMm = 1.0;
+        graph.setPrintabilityLimits(limits);
+
+        // Act
+        DesignGraph restored;
+        ASSERT_TRUE(restored.fromJson(graph.toJson()));
+
+        // Assert
+        EXPECT_EQ(restored.manufacturingProcess(), ManufacturingProcess::DMLS_AlSi10Mg);
+        EXPECT_DOUBLE_EQ(restored.printabilityLimits().minWallThicknessMm, 1.0);
+        EXPECT_DOUBLE_EQ(restored.printabilityLimits().maxBridgeLengthMm, 8.0);
+    }
+
+    TEST(DesignTools, SetManufacturingProcess_UpdatesGraphLimits)
+    {
+        // Arrange
+        DesignGraph graph;
+        DesignCatalogue catalogue;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        DesignToolContext ctx{graph, catalogue, tx, checkpoints};
+        tools::ToolRegistry registry;
+        registerDesignTools(registry, ctx, DesignToolSurface::Full);
+        auto tool = registry.getTool("set_manufacturing_process");
+        ASSERT_NE(tool, nullptr);
+
+        // Act
+        auto const res = coro::sync_wait(tool->execute(
+          {{"process", "sls_pa12"}, {"minWallThicknessMm", 0.9}}, io::CancellationToken{}));
+
+        // Assert
+        EXPECT_TRUE(res["success"].get<bool>());
+        EXPECT_EQ(graph.manufacturingProcess(), ManufacturingProcess::SLS_PA12);
+        EXPECT_DOUBLE_EQ(graph.printabilityLimits().minWallThicknessMm, 0.9);
+        EXPECT_DOUBLE_EQ(graph.printabilityLimits().maxUnsupportedOverhangRatio, 1.0);
+    }
 } // namespace gladius::design::tests

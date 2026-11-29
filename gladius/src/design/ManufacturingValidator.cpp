@@ -369,9 +369,23 @@ namespace gladius::design
                               (y >= 2 && -at(x, y - 1) == absD && -at(x, y - 2) < absD &&
                                -at(x, y + 1) < absD);
                             if (isLocalMax2D && (strictPeakX || strictPeakY) &&
-                                static_cast<double>(absD) > 0.25 * std::min(dx, dy))
+                                static_cast<double>(absD) >= 0.45 * std::min(dx, dy))
                             {
-                                minWallThickness = std::min(minWallThickness, 2.0 * static_cast<double>(absD));
+                                double const slopeX =
+                                  std::max(std::abs(static_cast<double>(at(x + 1, y) - d)),
+                                           std::abs(static_cast<double>(at(x - 1, y) - d))) /
+                                  std::max(dx, 1e-6);
+                                double const slopeY =
+                                  std::max(std::abs(static_cast<double>(at(x, y + 1) - d)),
+                                           std::abs(static_cast<double>(at(x, y - 1) - d))) /
+                                  std::max(dy, 1e-6);
+                                double const maxSlope = std::max(slopeX, slopeY);
+                                if (maxSlope >= 0.25)
+                                {
+                                    double const normSlope = std::clamp(maxSlope, 0.5, 2.0);
+                                    minWallThickness =
+                                      std::min(minWallThickness, (2.0 * static_cast<double>(absD)) / normSlope);
+                                }
                             }
                         }
                         else if (d > 0.0f)
@@ -714,8 +728,8 @@ namespace gladius::design
 
             try
             {
-                constexpr std::size_t kValidationSliceCount = 16u;
-                constexpr int kValidationGridResolution = 128;
+                constexpr std::size_t kValidationSliceCount = 24u;
+                constexpr int kValidationGridResolution = 192;
                 float const margin = 1.0f;
                 float4 const clippingArea{
                   static_cast<float>(report.boundingBoxMin[0]) - margin,
@@ -802,16 +816,18 @@ namespace gladius::design
     std::function<Evaluation(DesignGraph const &, Configuration const &)>
     ManufacturingValidator::makeValidationCallback(Document * & documentRef,
                                                    DesignCatalogue const & catalogue,
-                                                   PrintabilityLimits const & limits)
+                                                   std::optional<PrintabilityLimits> limitsOverride)
     {
-        return [&documentRef, &catalogue, limits](DesignGraph const & graph,
-                                                  Configuration const & cfg) -> Evaluation {
+        return [&documentRef, &catalogue, limitsOverride](DesignGraph const & graph,
+                                                          Configuration const & cfg) -> Evaluation {
             if (documentRef == nullptr)
             {
                 ManufacturingReport fallback;
                 return fallback.toEvaluation(graph, cfg, &catalogue);
             }
-            auto const report = analyzeDocument(*documentRef, graph, limits);
+            PrintabilityLimits const & effectiveLimits =
+              limitsOverride.has_value() ? *limitsOverride : graph.printabilityLimits();
+            auto const report = analyzeDocument(*documentRef, graph, effectiveLimits);
             return report.toEvaluation(graph, cfg, &catalogue);
         };
     }

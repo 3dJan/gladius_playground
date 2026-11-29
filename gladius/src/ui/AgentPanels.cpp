@@ -1598,6 +1598,14 @@ namespace gladius::ui
                 msg.parts.emplace_back(agent::TextContent{
                   "[Attached image '" + img.filename + "' comment: " + img.comment + "]"});
             }
+            if (!img.bytes.empty())
+            {
+                m_graph.addReferenceImage(
+                  userPrompt,
+                  img.comment.empty() ? img.filename : img.comment,
+                  img.bytes,
+                  img.mimeType.empty() ? "image/png" : img.mimeType);
+            }
             msg.parts.emplace_back(agent::ImageContent{std::move(img.bytes), std::move(img.mimeType)});
         }
         m_pendingImages.clear();
@@ -1707,10 +1715,24 @@ namespace gladius::ui
                           std::string const & goal,
                           std::vector<std::string> const & requirements,
                           std::vector<std::string> const & visualChecks,
-                          std::vector<std::pair<std::string, std::vector<std::byte>>> const & views)
+                          std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+                          std::vector<design::ReferenceImage> const & referenceImages)
                           -> design::VisualJudgeResult {
                           agent::VisionJudge judge(provider);
-                          auto const v = judge.judge(goal, requirements, visualChecks, views);
+                          std::vector<agent::VisionReferenceImage> refs;
+                          refs.reserve(referenceImages.size());
+                          for (auto const & ref : referenceImages)
+                          {
+                              if (!ref.pngBytes.empty())
+                              {
+                                  refs.push_back(agent::VisionReferenceImage{
+                                    ref.caption.empty() ? ref.prompt : ref.caption,
+                                    ref.pngBytes,
+                                    ref.mimeType});
+                              }
+                          }
+                          auto const v =
+                            judge.judge(goal, requirements, visualChecks, views, refs);
                           return design::VisualJudgeResult{
                             v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
                       };
@@ -1858,10 +1880,23 @@ namespace gladius::ui
                     std::string const & goal,
                     std::vector<std::string> const & requirements,
                     std::vector<std::string> const & visualChecks,
-                    std::vector<std::pair<std::string, std::vector<std::byte>>> const & views)
+                    std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+                    std::vector<design::ReferenceImage> const & referenceImages)
                     -> design::VisualJudgeResult {
                     agent::VisionJudge judge(provider);
-                    auto const v = judge.judge(goal, requirements, visualChecks, views);
+                    std::vector<agent::VisionReferenceImage> refs;
+                    refs.reserve(referenceImages.size());
+                    for (auto const & ref : referenceImages)
+                    {
+                        if (!ref.pngBytes.empty())
+                        {
+                            refs.push_back(agent::VisionReferenceImage{
+                              ref.caption.empty() ? ref.prompt : ref.caption,
+                              ref.pngBytes,
+                              ref.mimeType});
+                        }
+                    }
+                    auto const v = judge.judge(goal, requirements, visualChecks, views, refs);
                     return design::VisualJudgeResult{
                       v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
                 };

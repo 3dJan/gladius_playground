@@ -182,4 +182,48 @@ namespace gladius::compute::tests
         EXPECT_NEAR(metrics.contourLengthMm, 2.0 * 3.14159265 * kRadiusMm, 0.25);
         EXPECT_NEAR(metrics.perimeterToAreaRatio, 2.0 / kRadiusMm, 0.02);
     }
+
+    TEST(PlaneIntersectionTests, AnalyzeSdfSlices_ScaledSdf_NormalizesSlopeToPhysicalMm)
+    {
+        // Arrange: a 1.6 mm thick wall represented with a 1.6x scaled SDF (like a dense TPMS field)
+        float4 const clip{-4.0f, -4.0f, 4.0f, 4.0f};
+        auto makeScaledWallSlice = [&](float halfWidthMm, float fieldScale) {
+            slicer::SdfGrid grid;
+            grid.width = 97;
+            grid.height = 97;
+            grid.clippingArea = clip;
+            grid.values.resize(static_cast<std::size_t>(grid.width) * grid.height);
+            for (int y = 0; y < grid.height; ++y)
+            {
+                float const wy = clip.y + (clip.w - clip.y) * static_cast<float>(y) / (grid.height - 1);
+                for (int x = 0; x < grid.width; ++x)
+                {
+                    float const wx = clip.x + (clip.z - clip.x) * static_cast<float>(x) / (grid.width - 1);
+                    float const distMm = std::max(std::abs(wx) - halfWidthMm, std::abs(wy) - 3.5f);
+                    grid.values[static_cast<std::size_t>(y) * grid.width + static_cast<std::size_t>(x)] =
+                      distMm * fieldScale;
+                }
+            }
+            return grid;
+        };
+
+        std::vector<slicer::SdfGrid> slices;
+        std::vector<float> heights{0.0f, 2.0f, 4.0f};
+        for (int i = 0; i < 3; ++i)
+        {
+            slices.push_back(makeScaledWallSlice(0.8f, 1.6f));
+        }
+
+        design::PrintabilityLimits limits;
+        limits.minWallThicknessMm = 1.2;
+
+        // Act
+        auto const report = design::ManufacturingValidator::analyzeSdfSlices(
+          slices, heights, {-4.0, -4.0, 0.0}, {4.0, 4.0, 4.0}, limits);
+
+        // Assert: physical wall thickness is 1.6 mm (>= 1.2 mm), not 1.6 / 1.6 = 1.0 mm
+        EXPECT_TRUE(report.hasSdfPlaneMetrics);
+        EXPECT_NEAR(report.minWallThicknessMm, 1.6, 0.25);
+        EXPECT_TRUE(report.warnings.empty());
+    }
 } // namespace gladius::compute::tests

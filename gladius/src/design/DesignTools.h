@@ -51,12 +51,13 @@ namespace gladius::design
         std::string error;
     };
 
-    /// @brief Callback that evaluates rendered views against the design goal, requirements, and visual rubric
+    /// @brief Callback that evaluates rendered views against the design goal, requirements, visual rubric, and reference images
     using VisualJudgeCallback = std::function<VisualJudgeResult(
       std::string const & goal,
       std::vector<std::string> const & requirements,
       std::vector<std::string> const & visualChecks,
-      std::vector<std::pair<std::string, std::vector<std::byte>>> const & views)>;
+      std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+      std::vector<ReferenceImage> const & referenceImages)>;
 
     /// @brief How much of the tool surface a host exposes to its model
     /// @details Every tool definition is re-sent on every model turn, so the tool list itself is a

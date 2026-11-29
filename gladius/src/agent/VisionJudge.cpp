@@ -15,9 +15,14 @@ namespace gladius::agent
         constexpr char const * const kVisionJudgeSystemPrompt =
           "You are a strict, independent QA judge for 3D CAD models produced by a design agent.\n"
           "You are shown rendered views of the produced model together with the design goal, "
-          "requirements, and visual inspection criteria. Judge only what is visible in the images.\n"
+          "requirements, visual inspection criteria, and any user/concept reference images.\n"
+          "Judge only what is visible in the images.\n"
           "Faces that point away from the scene light are rendered dark; a dark area is not by "
           "itself evidence of a missing feature.\n"
+          "When reference images are provided, also verify that the produced model preserves the "
+          "reference morphology, topology, and key additive-manufacturing features (such as organic "
+          "branching load paths, lattice/TPMS webs, or sculpted contours) rather than substituting "
+          "a generic flat/rectilinear approximation.\n"
           "Answer with a single JSON object and nothing else, using exactly this shape:\n"
           "{\"passes\": true|false, \"confidence\": 0.0-1.0, \"observed\": \"<what you see>\", "
           "\"issues\": [\"<each reason the model fails, empty if none>\"]}\n"
@@ -121,7 +126,8 @@ namespace gladius::agent
       std::string const & goal,
       std::vector<std::string> const & requirements,
       std::vector<std::string> const & visualRubric,
-      std::vector<std::pair<std::string, std::vector<std::byte>>> const & views)
+      std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+      std::vector<VisionReferenceImage> const & referenceImages)
     {
         VisionVerdict verdict;
         if (views.empty())
@@ -147,7 +153,38 @@ namespace gladius::agent
                 prompt += "- " + item + "\n";
             }
         }
-        prompt += "\nThe following images are rendered views of the produced model (in order: ";
+
+        std::vector<VisionReferenceImage> usableRefs;
+        usableRefs.reserve(referenceImages.size());
+        for (auto const & ref : referenceImages)
+        {
+            if (!ref.bytes.empty())
+            {
+                usableRefs.push_back(ref);
+            }
+        }
+        if (!usableRefs.empty())
+        {
+            prompt += "\nThe first " + std::to_string(usableRefs.size())
+                      + " image(s) are user/concept reference images";
+            for (std::size_t i = 0; i < usableRefs.size(); ++i)
+            {
+                if (!usableRefs[i].caption.empty())
+                {
+                    prompt += (i == 0 ? " (" : ", ") + usableRefs[i].caption;
+                }
+            }
+            if (std::any_of(usableRefs.begin(), usableRefs.end(), [](VisionReferenceImage const & r) {
+                    return !r.caption.empty();
+                }))
+            {
+                prompt += ")";
+            }
+            prompt += ".\n";
+        }
+
+        prompt += "\nThe following " + std::to_string(views.size())
+                  + " image(s) are rendered views of the produced model (in order: ";
         for (std::size_t i = 0; i < views.size(); ++i)
         {
             if (i > 0)
@@ -161,6 +198,10 @@ namespace gladius::agent
         Conversation conversation;
         std::vector<Content> parts;
         parts.emplace_back(TextContent{std::move(prompt)});
+        for (auto const & ref : usableRefs)
+        {
+            parts.emplace_back(ImageContent{ref.bytes, ref.mimeType.empty() ? "image/png" : ref.mimeType});
+        }
         for (auto const & [viewName, png] : views)
         {
             (void) viewName;

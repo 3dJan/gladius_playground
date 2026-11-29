@@ -34,7 +34,8 @@ namespace gladius::design
                                                                "update_todo_item",
                                                                "list_todos",
                                                                "get_design_summary",
-                                                               "get_model_summary"};
+                                                               "get_model_summary",
+                                                               "set_manufacturing_process"};
 
         /// @brief Decomposer: builds the tree and its contracts, never touches geometry
         constexpr char const * const kDecompositionSurface[] = {"add_function",

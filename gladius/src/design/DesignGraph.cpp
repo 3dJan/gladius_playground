@@ -725,6 +725,15 @@ namespace gladius::design
             {"configurations", std::move(cfgsArr)},
             {"referenceImages", std::move(refsArr)},
             {"pendingRequirementChanges", m_pendingRequirementChanges},
+            {"manufacturingProcess", toString(m_manufacturingProcess)},
+            {"printabilityLimits",
+             {{"maxBuildVolumeMm", m_printabilityLimits.maxBuildVolumeMm},
+              {"minWallThicknessMm", m_printabilityLimits.minWallThicknessMm},
+              {"maxOverhangAngleDeg", m_printabilityLimits.maxOverhangAngleDeg},
+              {"maxUnsupportedOverhangRatio", m_printabilityLimits.maxUnsupportedOverhangRatio},
+              {"maxBridgeLengthMm", m_printabilityLimits.maxBridgeLengthMm},
+              {"minClearanceMm", m_printabilityLimits.minClearanceMm},
+              {"bedZ_ToleranceMm", m_printabilityLimits.bedZ_ToleranceMm}}},
             {"nextReqId", m_nextReqId},
             {"nextNodeId", m_nextNodeId},
             {"nextVariantId", m_nextVariantId},
@@ -757,6 +766,33 @@ namespace gladius::design
 
         m_phase = designPhaseFromString(json.value("phase", "ClarifyRequirements"));
         m_goal = json.value("goal", std::string{});
+        m_manufacturingProcess =
+          manufacturingProcessFromString(json.value("manufacturingProcess", std::string{"fdm"}));
+        m_printabilityLimits = printabilityLimitsForProcess(m_manufacturingProcess);
+        if (json.contains("printabilityLimits") && json["printabilityLimits"].is_object())
+        {
+            auto const & pl = json["printabilityLimits"];
+            if (pl.contains("maxBuildVolumeMm") && pl["maxBuildVolumeMm"].is_array()
+                && pl["maxBuildVolumeMm"].size() == 3)
+            {
+                m_printabilityLimits.maxBuildVolumeMm = {
+                  pl["maxBuildVolumeMm"][0].get<double>(),
+                  pl["maxBuildVolumeMm"][1].get<double>(),
+                  pl["maxBuildVolumeMm"][2].get<double>()};
+            }
+            m_printabilityLimits.minWallThicknessMm =
+              pl.value("minWallThicknessMm", m_printabilityLimits.minWallThicknessMm);
+            m_printabilityLimits.maxOverhangAngleDeg =
+              pl.value("maxOverhangAngleDeg", m_printabilityLimits.maxOverhangAngleDeg);
+            m_printabilityLimits.maxUnsupportedOverhangRatio =
+              pl.value("maxUnsupportedOverhangRatio", m_printabilityLimits.maxUnsupportedOverhangRatio);
+            m_printabilityLimits.maxBridgeLengthMm =
+              pl.value("maxBridgeLengthMm", m_printabilityLimits.maxBridgeLengthMm);
+            m_printabilityLimits.minClearanceMm =
+              pl.value("minClearanceMm", m_printabilityLimits.minClearanceMm);
+            m_printabilityLimits.bedZ_ToleranceMm =
+              pl.value("bedZ_ToleranceMm", m_printabilityLimits.bedZ_ToleranceMm);
+        }
 
         if (json.contains("requirements") && json["requirements"].is_array())
         {
@@ -942,6 +978,8 @@ namespace gladius::design
         m_configurations.clear();
         m_referenceImages.clear();
         m_pendingRequirementChanges.clear();
+        m_manufacturingProcess = ManufacturingProcess::FDM;
+        m_printabilityLimits = printabilityLimitsForProcess(ManufacturingProcess::FDM);
         m_nextReqId = 1;
         m_nextNodeId = 1;
         m_nextVariantId = 1;

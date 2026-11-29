@@ -457,7 +457,8 @@ namespace gladius::design::tests
             std::string const &,
             std::vector<std::string> const &,
             std::vector<std::string> const &,
-            std::vector<std::pair<std::string, std::vector<std::byte>>> const & views)
+            std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+            std::vector<ReferenceImage> const &)
           -> VisualJudgeResult {
             EXPECT_EQ(views.size(), 4u);
             if (shouldPass)
@@ -678,5 +679,72 @@ namespace gladius::design::tests
         EXPECT_TRUE(miss.value("success", false)) << miss.dump();
         EXPECT_EQ(miss.value("count", 999u), 0u);
         EXPECT_FALSE(miss.value("note", "").empty()) << "Empty result must say how to search";
+    }
+
+    TEST(FinishDesign_ReferenceImagesWithoutVisualChecklist, ForwardsReferenceImagesAndBlocksOnRejection)
+    {
+        // Arrange
+        DesignGraph graph;
+        DesignCatalogue catalogue;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        TodoStore todos;
+        graph.addReferenceImage(
+          "organic branching cooler",
+          "cooler.png",
+          {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}});
+
+        DesignToolContext ctx{
+          graph,
+          catalogue,
+          tx,
+          checkpoints,
+          nullptr,
+          [](int, int, std::string const &) {
+              return std::vector<std::byte>{std::byte{0x89}, std::byte{0x50},
+                                            std::byte{0x4E}, std::byte{0x47}};
+          },
+          nullptr,
+          nullptr,
+          nullptr,
+          &todos,
+          nullptr,
+          true,
+          0};
+
+        std::size_t forwardedRefCount = 0;
+        bool shouldPass = false;
+        ctx.visualJudge =
+          [&forwardedRefCount, &shouldPass](
+            std::string const &,
+            std::vector<std::string> const &,
+            std::vector<std::string> const &,
+            std::vector<std::pair<std::string, std::vector<std::byte>>> const &,
+            std::vector<ReferenceImage> const & refs)
+          -> VisualJudgeResult {
+            forwardedRefCount = refs.size();
+            if (shouldPass)
+            {
+                return {true, true, 0.95, "Matches organic branching reference", {}, ""};
+            }
+            return {true, false, 0.9, "Flat rectangular fin stack", {"Does not match reference"}, ""};
+        };
+
+        tools::ToolRegistry registry;
+        registerDesignTools(registry, ctx, DesignToolSurface::GeometryOnly);
+        tools::ToolExecutor executor(registry);
+        io::CancellationToken cancel;
+
+        // Act 1: judge rejects
+        auto const rejected = executor.executeSync("finish_design", nlohmann::json::object(), cancel);
+        EXPECT_EQ(forwardedRefCount, 1u);
+        EXPECT_FALSE(rejected.value("success", true)) << rejected.dump();
+        EXPECT_NE(rejected.value("error", "").find("reference image"), std::string::npos)
+          << rejected.dump();
+
+        // Act 2: judge passes
+        shouldPass = true;
+        auto const accepted = executor.executeSync("finish_design", nlohmann::json::object(), cancel);
+        EXPECT_TRUE(accepted.value("success", false)) << accepted.dump();
     }
 } // namespace gladius::design::tests

@@ -632,7 +632,8 @@ namespace gladius::design::detail
                           }
                       }
                   }
-                  if (!visualLabels.empty() && ctx.visualJudge && ctx.captureViewport)
+                  if ((!visualLabels.empty() || !ctx.graph.referenceImages().empty())
+                      && ctx.visualJudge && ctx.captureViewport)
                   {
                       std::vector<std::string> reqDescriptions;
                       reqDescriptions.reserve(ctx.graph.requirements().size());
@@ -649,8 +650,11 @@ namespace gladius::design::detail
                               views.emplace_back(preset, std::move(png));
                           }
                       }
-                      visualVerdict = ctx.visualJudge(
-                        ctx.graph.goal(), reqDescriptions, visualLabels, views);
+                      visualVerdict = ctx.visualJudge(ctx.graph.goal(),
+                                                      reqDescriptions,
+                                                      visualLabels,
+                                                      views,
+                                                      ctx.graph.referenceImages());
                       visualEvaluator = [&visualVerdict](ChecklistEntry const &) -> GateResult {
                           if (!visualVerdict.has_value() || !visualVerdict->available)
                           {
@@ -671,6 +675,23 @@ namespace gladius::design::detail
                             "Visual inspection rejected the geometry: " + visualVerdict->observed,
                             std::move(ev));
                       };
+
+                      if (visualLabels.empty() && visualVerdict.has_value()
+                          && visualVerdict->available && !visualVerdict->passes)
+                      {
+                          return {{"success", false},
+                                  {"valid", false},
+                                  {"error",
+                                   "Visual inspection against reference image(s) failed: "
+                                     + visualVerdict->observed},
+                                  {"visualVerdict",
+                                   {{"available", visualVerdict->available},
+                                    {"passes", visualVerdict->passes},
+                                    {"confidence", visualVerdict->confidence},
+                                    {"observed", visualVerdict->observed},
+                                    {"issues", visualVerdict->issues},
+                                    {"error", visualVerdict->error}}}};
+                      }
                   }
 
                   auto const gaps = ctx.todos->uncheckedDeterministicEntries(
@@ -814,12 +835,13 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "No active document"}};
               }
-              PrintabilityLimits limits;
+              PrintabilityLimits limits = ctx.graph.printabilityLimits();
               limits.minWallThicknessMm =
                 args.value("minWallThicknessMm", limits.minWallThicknessMm);
               auto const report =
                 ManufacturingValidator::analyzeDocument(*ctx.document, ctx.graph, limits);
               return {{"success", true},
+                      {"process", toString(ctx.graph.manufacturingProcess())},
                       {"hasMeshMetrics", report.hasMeshMetrics},
                       {"minWallThicknessMm", report.minWallThicknessMm},
                       {"thresholdMm", limits.minWallThicknessMm},
@@ -844,7 +866,7 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "No active document"}};
               }
-              PrintabilityLimits limits;
+              PrintabilityLimits limits = ctx.graph.printabilityLimits();
               limits.minWallThicknessMm =
                 args.value("minWallThicknessMm", limits.minWallThicknessMm);
               limits.maxOverhangAngleDeg =
@@ -855,7 +877,59 @@ namespace gladius::design::detail
               notifyDesignStateChanged(ctx, DesignPhase::Validate);
               nlohmann::json res = report.toJson();
               res["success"] = true;
+              res["process"] = toString(ctx.graph.manufacturingProcess());
               return res;
+          });
+
+        registry.registerSyncTool(
+          {"set_manufacturing_process",
+           "Set the target manufacturing process preset (fdm, dmls_alsi10mg, sls_pa12, sla) and optional printability limit overrides for validation and finish_design.",
+           {{"type", "object"},
+            {"properties",
+             {{"process",
+               {{"type", "string"},
+                {"enum", {"fdm", "dmls_alsi10mg", "metal_am", "dmls", "sls_pa12", "sls", "sla"}}}},
+              {"minWallThicknessMm", {{"type", "number"}}},
+              {"maxOverhangAngleDeg", {{"type", "number"}}},
+              {"maxUnsupportedOverhangRatio", {{"type", "number"}}},
+              {"maxBridgeLengthMm", {{"type", "number"}}},
+              {"minClearanceMm", {{"type", "number"}}},
+              {"maxBuildVolumeMm",
+               {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3}}}}},
+            {"required", {"process"}}},
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              std::string const procStr = args.value("process", "fdm");
+              ManufacturingProcess const process = manufacturingProcessFromString(procStr);
+              ctx.graph.setManufacturingProcess(process);
+              PrintabilityLimits limits = ctx.graph.printabilityLimits();
+              limits.minWallThicknessMm =
+                args.value("minWallThicknessMm", limits.minWallThicknessMm);
+              limits.maxOverhangAngleDeg =
+                args.value("maxOverhangAngleDeg", limits.maxOverhangAngleDeg);
+              limits.maxUnsupportedOverhangRatio =
+                args.value("maxUnsupportedOverhangRatio", limits.maxUnsupportedOverhangRatio);
+              limits.maxBridgeLengthMm = args.value("maxBridgeLengthMm", limits.maxBridgeLengthMm);
+              limits.minClearanceMm = args.value("minClearanceMm", limits.minClearanceMm);
+              if (args.contains("maxBuildVolumeMm") && args["maxBuildVolumeMm"].is_array()
+                  && args["maxBuildVolumeMm"].size() == 3)
+              {
+                  limits.maxBuildVolumeMm = {args["maxBuildVolumeMm"][0].get<double>(),
+                                             args["maxBuildVolumeMm"][1].get<double>(),
+                                             args["maxBuildVolumeMm"][2].get<double>()};
+              }
+              ctx.graph.setPrintabilityLimits(limits);
+              notifyDesignStateChanged(ctx);
+              return {{"success", true},
+                      {"process", toString(ctx.graph.manufacturingProcess())},
+                      {"limits",
+                       {{"minWallThicknessMm", limits.minWallThicknessMm},
+                        {"maxOverhangAngleDeg", limits.maxOverhangAngleDeg},
+                        {"maxUnsupportedOverhangRatio", limits.maxUnsupportedOverhangRatio},
+                        {"maxBridgeLengthMm", limits.maxBridgeLengthMm},
+                        {"minClearanceMm", limits.minClearanceMm},
+                        {"maxBuildVolumeMm", limits.maxBuildVolumeMm}}}};
           });
 
         registry.registerSyncTool(

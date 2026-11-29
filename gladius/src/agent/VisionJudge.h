@@ -24,6 +24,14 @@ namespace gladius::agent
         [[nodiscard]] nlohmann::json toJson() const;
     };
 
+    /// @brief Reference image passed to VisionJudge alongside rendered model views
+    struct VisionReferenceImage
+    {
+        std::string caption;
+        std::vector<std::byte> bytes;
+        std::string mimeType = "image/png";
+    };
+
     /// @brief Evaluates rendered viewport images in a fresh toolless conversation against a rubric
     class VisionJudge
     {
@@ -37,7 +45,8 @@ namespace gladius::agent
           std::string const & goal,
           std::vector<std::string> const & requirements,
           std::vector<std::string> const & visualRubric,
-          std::vector<std::pair<std::string, std::vector<std::byte>>> const & views);
+          std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+          std::vector<VisionReferenceImage> const & referenceImages = {});
 
         /// @brief Extracts the first JSON object from a model answer; null json when absent
         [[nodiscard]] static nlohmann::json extractJson(std::string const & text);

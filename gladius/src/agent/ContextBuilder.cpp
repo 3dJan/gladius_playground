@@ -42,6 +42,13 @@ namespace gladius::agent
             "- Keep `main` modular by calling helper functions.\n\n"
             "ROOT FUNCTION AND RESOURCE IDS (the model only renders when these are respected):\n"
             "- The rendered solid is whatever the root function writes to its `shape` output (negative inside, zero surface).\n"
+            "- SDF boolean polarity: `min(a, b)` is UNION, `max(a, b)` is INTERSECTION, and `max(a, -b)` is SUBTRACTION "
+            "(never invert `min`/`max`, and remember `b` must be positive outside / negative inside).\n"
+            "- Template and library primitives (e.g. `sphere`, `difference`, or imported helpers) are external functions, "
+            "NOT built-in snippet keywords: always inspect their signatures and parameter conventions (full extents vs "
+            "half-extents, axis orientation, sign) via `get_program_snippet` or `get_function_snippet` before sizing.\n"
+            "- Joint & perforation hygiene: give mated solids an explicit >= 1.5 mm overlap/embedment (never zero-thickness "
+            "coincident faces or tangencies), and inset hole/perforation gates from free edges by >= holeRadius + 2 mm.\n"
             "- The root is always `main (ID: 3)` and keeps its signature `(vec3 color, float shape) main_3(vec3 pos)`. "
             "Write both outputs: `color = vec3(0.1, 0.2, 1.0);` and your geometry into `shape`.\n"
             "- Never declare a function with ID 0 and never rename or drop the `shape` output, otherwise nothing is rendered.\n"
@@ -68,7 +75,8 @@ namespace gladius::agent
                 "3. Check the library before writing math: list_library_items, then import_library_item for\n"
                 "   anything that already exists (lattices, primitives, mechanical parts).\n"
                 "4. Apply geometry with begin_edit / set_program_snippet / commit_edit, then verify.\n"
-                "5. Inspect with capture_viewport at most once or twice; extra views rarely change the answer.\n"
+                "5. Inspect with capture_viewport (1-2 views per major iteration, and compare against any user reference\n"
+                "   image or aesthetic/topology requirement before finishing).\n"
                 "6. Call finish_design when the geometry matches the request.\n";
 
             if (!geometryToolSurface)
@@ -76,15 +84,19 @@ namespace gladius::agent
                 prompt +=
                   "7. Capture quantified requirements with add_requirement: extract numerical values, units, and\n"
                   "   tolerances from natural language (e.g. capacity -> required surface area, flow rate, wall\n"
-                  "   thickness, envelope) with explicit engineering assumptions.\n"
-                  "8. For non-trivial tasks, plan with create_todo_list / add_todo_item and track progress with update_todo_item.\n"
-                  "9. Inventory required parts with add_function (only use parentNodeId for true containment under a\n"
-                  "   system/function_group; siblings in an assembly share the same parentNodeId — never chain\n"
-                  "   each component as a child of the previous one). Explore solution principles (create_variant) and\n"
-                  "   form configurations (create_configuration, activate_configuration, hybridize_configurations).\n"
-                  "10. When a reusable component is finished, score it (score_component_reusability); at >= 0.75 export\n"
+                  "   thickness, envelope) with explicit engineering assumptions. Also capture aesthetic,\n"
+                  "   topological, or AM-showcasing intent (e.g. organic/branching load paths, TPMS/gyroid lattices,\n"
+                  "   reference-image fidelity) as explicit Visual/Geometry requirements and checklist items.\n"
+                  "8. Select the target manufacturing process (set_manufacturing_process) when the user specifies one\n"
+                  "   (e.g. dmls_alsi10mg, sls_pa12, fdm) so printability gates match the process.\n"
+                  "9. For non-trivial tasks, plan with create_todo_list / add_todo_item and track progress with update_todo_item.\n"
+                  "10. Inventory required parts with add_function (only use parentNodeId for true containment under a\n"
+                  "    system/function_group; siblings in an assembly share the same parentNodeId — never chain\n"
+                  "    each component as a child of the previous one). Explore solution principles (create_variant) and\n"
+                  "    form configurations (create_configuration, activate_configuration, hybridize_configurations).\n"
+                  "11. When a reusable component is finished, score it (score_component_reusability); at >= 0.75 export\n"
                   "    it with export_library_item (non-destructive to the main document).\n"
-                  "11. Store concise reusable learnings with store_knowledge (search_knowledge when needed).\n";
+                  "12. Store concise reusable learnings with store_knowledge (search_knowledge when needed).\n";
             }
             return prompt;
         }
@@ -139,7 +151,9 @@ namespace gladius::agent
               "  physical requirements (required heat-transfer surface area in mm^2, hydraulic channel cross-section,\n"
               "  minimum wall thickness, envelope bounds, port diameters) with explicit engineering assumptions.\n"
               "- Every requirement must be checkable on an implicit field: a dimension, a tolerance, a topology property,\n"
-              "  or a look. Vague wishes become quantified assumptions you state explicitly.\n"
+              "  or a look. Vague wishes and aesthetic/AM-showcasing intent (e.g. branching load paths, TPMS/gyroid\n"
+              "  structures, or reference-image morphology) must be captured as explicit Visual/Geometry requirements\n"
+              "  rather than dropped.\n"
               "- Then create_todo_list with one checklist item per acceptance criterion, naming the concrete measurement\n"
               "  (span in mm, surface area in mm^2, wall thickness, void volume, surface pattern) instead of \"looks right\".\n"
               "- Do not design geometry, do not write snippets, do not decompose. Report and stop.\n";

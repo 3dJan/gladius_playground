@@ -152,6 +152,27 @@ namespace gladius::design
 
         [[nodiscard]] std::optional<Configuration> activeConfiguration() const;
 
+        void setManufacturingProcess(ManufacturingProcess process)
+        {
+            m_manufacturingProcess = process;
+            m_printabilityLimits = printabilityLimitsForProcess(process);
+        }
+
+        [[nodiscard]] ManufacturingProcess manufacturingProcess() const noexcept
+        {
+            return m_manufacturingProcess;
+        }
+
+        void setPrintabilityLimits(PrintabilityLimits const & limits) noexcept
+        {
+            m_printabilityLimits = limits;
+        }
+
+        [[nodiscard]] PrintabilityLimits const & printabilityLimits() const noexcept
+        {
+            return m_printabilityLimits;
+        }
+
         /// @brief Tree lines for `nodeId` and its descendants only
         /// @details A scoped agent must not pay for the whole graph; sibling branches are cost
         ///          without signal for the component it has been given.
@@ -176,6 +197,8 @@ namespace gladius::design
         std::map<std::string, Configuration> m_configurations;
         std::vector<ReferenceImage> m_referenceImages;
         std::vector<std::string> m_pendingRequirementChanges;
+        ManufacturingProcess m_manufacturingProcess = ManufacturingProcess::FDM;
+        PrintabilityLimits m_printabilityLimits = printabilityLimitsForProcess(ManufacturingProcess::FDM);
         std::size_t m_nextReqId = 1;
         std::size_t m_nextNodeId = 1;
         std::size_t m_nextVariantId = 1;

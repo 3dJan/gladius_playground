@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <nlohmann/json.hpp>
@@ -274,4 +276,99 @@ namespace gladius::design
         std::vector<std::byte> previewPng;
         std::string userFeedback;
     };
+
+    /// @brief Target additive manufacturing process used to select printability defaults
+    enum class ManufacturingProcess
+    {
+        FDM,
+        DMLS_AlSi10Mg,
+        SLS_PA12,
+        SLA
+    };
+
+    /// @brief Configurable manufacturing constraints for deterministic printability evaluation
+    struct PrintabilityLimits
+    {
+        std::array<double, 3> maxBuildVolumeMm{250.0, 250.0, 250.0};
+        double minWallThicknessMm = 1.2;
+        double maxOverhangAngleDeg = 45.0;
+        double maxUnsupportedOverhangRatio = 0.25;
+        double maxBridgeLengthMm = 15.0;
+        double minClearanceMm = 0.2;
+        double bedZ_ToleranceMm = 0.5;
+    };
+
+    [[nodiscard]] inline char const * toString(ManufacturingProcess process) noexcept
+    {
+        switch (process)
+        {
+        case ManufacturingProcess::FDM:
+            return "fdm";
+        case ManufacturingProcess::DMLS_AlSi10Mg:
+            return "dmls_alsi10mg";
+        case ManufacturingProcess::SLS_PA12:
+            return "sls_pa12";
+        case ManufacturingProcess::SLA:
+            return "sla";
+        }
+        return "fdm";
+    }
+
+    [[nodiscard]] inline ManufacturingProcess manufacturingProcessFromString(std::string const & str)
+    {
+        std::string lower;
+        lower.reserve(str.size());
+        for (char const c : str)
+        {
+            lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        if (lower == "dmls_alsi10mg" || lower == "dmls" || lower == "metal_am" || lower == "lpbf")
+        {
+            return ManufacturingProcess::DMLS_AlSi10Mg;
+        }
+        if (lower == "sls_pa12" || lower == "sls" || lower == "mjf")
+        {
+            return ManufacturingProcess::SLS_PA12;
+        }
+        if (lower == "sla" || lower == "dlp" || lower == "resin")
+        {
+            return ManufacturingProcess::SLA;
+        }
+        return ManufacturingProcess::FDM;
+    }
+
+    [[nodiscard]] inline PrintabilityLimits printabilityLimitsForProcess(ManufacturingProcess process) noexcept
+    {
+        PrintabilityLimits limits;
+        switch (process)
+        {
+        case ManufacturingProcess::FDM:
+            break;
+        case ManufacturingProcess::DMLS_AlSi10Mg:
+            limits.maxBuildVolumeMm = {250.0, 250.0, 325.0};
+            limits.minWallThicknessMm = 0.8;
+            limits.maxOverhangAngleDeg = 45.0;
+            limits.maxUnsupportedOverhangRatio = 0.35;
+            limits.maxBridgeLengthMm = 8.0;
+            limits.minClearanceMm = 0.25;
+            break;
+        case ManufacturingProcess::SLS_PA12:
+            limits.maxBuildVolumeMm = {300.0, 300.0, 300.0};
+            limits.minWallThicknessMm = 0.8;
+            limits.maxOverhangAngleDeg = 90.0;
+            limits.maxUnsupportedOverhangRatio = 1.0;
+            limits.maxBridgeLengthMm = 250.0;
+            limits.minClearanceMm = 0.3;
+            break;
+        case ManufacturingProcess::SLA:
+            limits.maxBuildVolumeMm = {200.0, 200.0, 250.0};
+            limits.minWallThicknessMm = 0.6;
+            limits.maxOverhangAngleDeg = 45.0;
+            limits.maxUnsupportedOverhangRatio = 0.40;
+            limits.maxBridgeLengthMm = 10.0;
+            limits.minClearanceMm = 0.15;
+            break;
+        }
+        return limits;
+    }
 } // namespace gladius::design
