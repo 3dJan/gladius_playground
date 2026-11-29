@@ -80,7 +80,7 @@ namespace gladius::ui
         m_pendingImages.clear();
         m_inspectedImageIndex = -1;
 
-        if (steer.text.empty())
+        if (steer.text.empty() && steer.images.empty())
         {
             return;
         }

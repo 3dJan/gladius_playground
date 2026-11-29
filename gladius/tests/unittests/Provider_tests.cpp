@@ -317,6 +317,51 @@ namespace gladius::agent::tests
         EXPECT_EQ(payload["tools"].dump().find("cache_control"), std::string::npos);
     }
 
+    TEST(OpenAiProvider, BuildPayload_WithJpegImage_IncludesJpegDataUrl)
+    {
+        OpenAiProvider provider({"", "", "gpt-test"}, std::make_shared<MockHttpTransport>());
+        CompletionRequest request;
+        Message msg;
+        msg.role = MessageRole::User;
+        msg.parts.emplace_back(TextContent{"Describe this part"});
+        msg.parts.emplace_back(
+          ImageContent{{std::byte{0xff}, std::byte{0xd8}, std::byte{0xff}}, "image/jpeg"});
+        request.messages.push_back(std::move(msg));
+
+        auto const payload = provider.buildPayload(request);
+
+        ASSERT_EQ(payload["messages"].size(), 1u);
+        auto const & content = payload["messages"][0]["content"];
+        ASSERT_TRUE(content.is_array());
+        ASSERT_EQ(content.size(), 2u);
+        EXPECT_EQ(content[1]["type"], "image_url");
+        std::string const url = content[1]["image_url"]["url"].get<std::string>();
+        EXPECT_EQ(url.rfind("data:image/jpeg;base64,", 0), 0u);
+    }
+
+    TEST(AnthropicProvider, BuildPayload_WithJpegImage_IncludesJpegMediaType)
+    {
+        AnthropicProvider provider({"", "", "claude-test"}, std::make_shared<MockHttpTransport>());
+        CompletionRequest request;
+        Message msg;
+        msg.role = MessageRole::User;
+        msg.parts.emplace_back(TextContent{"Describe this part"});
+        msg.parts.emplace_back(
+          ImageContent{{std::byte{0xff}, std::byte{0xd8}, std::byte{0xff}}, "image/jpeg"});
+        request.messages.push_back(std::move(msg));
+
+        auto const payload = provider.buildPayload(request);
+
+        ASSERT_EQ(payload["messages"].size(), 1u);
+        auto const & content = payload["messages"][0]["content"];
+        ASSERT_TRUE(content.is_array());
+        ASSERT_EQ(content.size(), 2u);
+        EXPECT_EQ(content[1]["type"], "image");
+        EXPECT_EQ(content[1]["source"]["type"], "base64");
+        EXPECT_EQ(content[1]["source"]["media_type"], "image/jpeg");
+        EXPECT_FALSE(content[1]["source"]["data"].get<std::string>().empty());
+    }
+
     TEST(ModelDiscovery, FetchModels_OpenRouterWithoutApiKey_ReturnsOnlyFreeModels)
     {
         // Arrange

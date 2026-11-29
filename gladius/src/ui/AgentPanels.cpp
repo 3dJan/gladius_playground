@@ -30,7 +30,8 @@
 
 #include <IconsFontAwesome5.h>
 #include <imgui.h>
-#include <lodepng.h>
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
 #include <tinyfiledialogs/tinyfiledialogs.h>
 #if defined(GLADIUS_UI_BACKEND_OPENGL)
 #include <glad/glad.h>
@@ -47,9 +48,50 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 
 namespace gladius::ui
 {
+    bool decodeImageToRgba(std::vector<std::byte> const & imageBytes,
+                           std::vector<unsigned char> & rgbaOut,
+                           unsigned & widthOut,
+                           unsigned & heightOut)
+    {
+        rgbaOut.clear();
+        widthOut = 0;
+        heightOut = 0;
+        if (imageBytes.empty()
+            || imageBytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+        {
+            return false;
+        }
+        int w = 0;
+        int h = 0;
+        int channels = 0;
+        unsigned char * decoded = stbi_load_from_memory(
+          reinterpret_cast<stbi_uc const *>(imageBytes.data()),
+          static_cast<int>(imageBytes.size()),
+          &w,
+          &h,
+          &channels,
+          4);
+        if (decoded == nullptr || w <= 0 || h <= 0)
+        {
+            if (decoded != nullptr)
+            {
+                stbi_image_free(decoded);
+            }
+            return false;
+        }
+        std::size_t const totalBytes =
+          static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u;
+        rgbaOut.assign(decoded, decoded + totalBytes);
+        stbi_image_free(decoded);
+        widthOut = static_cast<unsigned>(w);
+        heightOut = static_cast<unsigned>(h);
+        return true;
+    }
+
     AgentPanels::AgentPanels()
         : m_executor(m_registry,
                      [this](tools::ToolDefinition const & def, nlohmann::json const & args) {
@@ -240,19 +282,19 @@ namespace gladius::ui
     }
 
     std::uintptr_t AgentPanels::getOrCreatePreviewTexture(std::string const & key,
-                                                          std::vector<std::byte> const & pngBytes,
+                                                          std::vector<std::byte> const & imageBytes,
                                                           int & outW,
                                                           int & outH)
     {
         outW = 0;
         outH = 0;
-        if (pngBytes.empty())
+        if (imageBytes.empty())
         {
             return 0;
         }
 #if defined(GLADIUS_UI_BACKEND_OPENGL)
         auto it = m_previewTextures.find(key);
-        if (it != m_previewTextures.end() && it->second.sourceBytes == pngBytes.size()
+        if (it != m_previewTextures.end() && it->second.sourceBytes == imageBytes.size()
             && it->second.glTextureId != 0)
         {
             outW = it->second.width;
@@ -263,9 +305,7 @@ namespace gladius::ui
         std::vector<unsigned char> rgba;
         unsigned w = 0;
         unsigned h = 0;
-        unsigned const err = lodepng::decode(
-          rgba, w, h, reinterpret_cast<unsigned char const *>(pngBytes.data()), pngBytes.size());
-        if (err != 0 || w == 0 || h == 0)
+        if (!decodeImageToRgba(imageBytes, rgba, w, h))
         {
             return 0;
         }
@@ -299,14 +339,14 @@ namespace gladius::ui
         entry.textureId = static_cast<std::uintptr_t>(texId);
         entry.width = static_cast<int>(w);
         entry.height = static_cast<int>(h);
-        entry.sourceBytes = pngBytes.size();
+        entry.sourceBytes = imageBytes.size();
         m_previewTextures[key] = std::move(entry);
         outW = static_cast<int>(w);
         outH = static_cast<int>(h);
         return static_cast<std::uintptr_t>(texId);
 #elif defined(GLADIUS_UI_BACKEND_WEBGPU)
         auto it = m_previewTextures.find(key);
-        if (it != m_previewTextures.end() && it->second.sourceBytes == pngBytes.size()
+        if (it != m_previewTextures.end() && it->second.sourceBytes == imageBytes.size()
             && it->second.textureId != 0)
         {
             outW = it->second.width;
@@ -324,9 +364,7 @@ namespace gladius::ui
         std::vector<unsigned char> rgba;
         unsigned w = 0;
         unsigned h = 0;
-        unsigned const err = lodepng::decode(
-          rgba, w, h, reinterpret_cast<unsigned char const *>(pngBytes.data()), pngBytes.size());
-        if (err != 0 || w == 0 || h == 0)
+        if (!decodeImageToRgba(imageBytes, rgba, w, h))
         {
             return 0;
         }
@@ -376,7 +414,7 @@ namespace gladius::ui
         entry.textureId = reinterpret_cast<std::uintptr_t>(entry.wgpuTextureView.Get());
         entry.width = static_cast<int>(w);
         entry.height = static_cast<int>(h);
-        entry.sourceBytes = pngBytes.size();
+        entry.sourceBytes = imageBytes.size();
 
         std::uintptr_t const id = entry.textureId;
         m_previewTextures[key] = std::move(entry);

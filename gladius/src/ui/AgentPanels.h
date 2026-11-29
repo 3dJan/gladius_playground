@@ -64,6 +64,12 @@ namespace gladius
 
 namespace gladius::ui
 {
+    /// @brief Decodes PNG, JPEG, or other supported image bytes into tightly-packed RGBA8 pixels.
+    [[nodiscard]] bool decodeImageToRgba(std::vector<std::byte> const & imageBytes,
+                                           std::vector<unsigned char> & rgbaOut,
+                                           unsigned & widthOut,
+                                           unsigned & heightOut);
+
     /// @brief Hosts the embedded Dear ImGui panels for the Gladius Native Design Agent
     class AgentPanels
     {
@@ -231,7 +237,7 @@ namespace gladius::ui
         void renderCredentialEditor(std::string const & profileId);
         void releaseTextures();
         std::uintptr_t getOrCreatePreviewTexture(std::string const & key,
-                                                 std::vector<std::byte> const & pngBytes,
+                                                 std::vector<std::byte> const & imageBytes,
                                                  int & outW,
                                                  int & outH);
 
