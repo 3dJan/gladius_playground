@@ -74,11 +74,14 @@ namespace gladius::ui
                 steer.text += "\n[Attached image '" + img.filename + "' comment: " + img.comment
                             + "]";
             }
+            if (m_imageViewer.isOpen() && m_imageViewer.currentKey() == img.previewKey)
+            {
+                m_imageViewer.close();
+            }
             steer.images.emplace_back(
               agent::ImageContent{std::move(img.bytes), std::move(img.mimeType)});
         }
         m_pendingImages.clear();
-        m_inspectedImageIndex = -1;
 
         if (steer.text.empty() && steer.images.empty())
         {

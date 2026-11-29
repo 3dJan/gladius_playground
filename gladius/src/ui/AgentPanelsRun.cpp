@@ -191,10 +191,13 @@ namespace gladius::ui
                   img.bytes,
                   img.mimeType.empty() ? "image/png" : img.mimeType);
             }
+            if (m_imageViewer.isOpen() && m_imageViewer.currentKey() == img.previewKey)
+            {
+                m_imageViewer.close();
+            }
             msg.parts.emplace_back(agent::ImageContent{std::move(img.bytes), std::move(img.mimeType)});
         }
         m_pendingImages.clear();
-        m_inspectedImageIndex = -1;
         m_conversation.append(std::move(msg));
         m_uiGraph = m_graph;
         m_uiTodos = m_todos;

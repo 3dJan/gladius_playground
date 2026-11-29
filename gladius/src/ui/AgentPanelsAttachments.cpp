@@ -88,6 +88,26 @@ namespace gladius::ui
 
     void AgentPanels::renderPendingAttachments()
     {
+        auto openInViewer = [this](PendingImageAttachment const & attachment)
+        {
+            std::string const key = attachment.previewKey;
+            m_imageViewer.openWithComment(
+              ImageViewerWindow::ImageEntry{
+                attachment.previewKey, attachment.filename, attachment.bytes, attachment.mimeType},
+              attachment.comment,
+              [this, key](std::string const & newComment)
+              {
+                  for (auto & pending : m_pendingImages)
+                  {
+                      if (pending.previewKey == key)
+                      {
+                          pending.comment = newComment;
+                          break;
+                      }
+                  }
+              });
+        };
+
         for (std::size_t i = 0; i < m_pendingImages.size(); ++i)
         {
             if (i > 0)
@@ -110,12 +130,11 @@ namespace gladius::ui
                                        static_cast<ImTextureID>(texId),
                                        ImVec2(thumb, thumb)))
                 {
-                    m_inspectedImageIndex = static_cast<int>(i);
-                    ImGui::OpenPopup("AttachedImageModal");
+                    openInViewer(att);
                 }
                 if (ImGui::IsItemHovered())
                 {
-                    ImGui::SetTooltip("%s\nClick to enlarge & add comment%s",
+                    ImGui::SetTooltip("%s\nClick to open image viewer & add comment%s",
                                       att.filename.c_str(),
                                       att.comment.empty()
                                         ? ""
@@ -124,61 +143,20 @@ namespace gladius::ui
             }
             else if (ImGui::SmallButton(att.filename.c_str()))
             {
-                m_inspectedImageIndex = static_cast<int>(i);
-                ImGui::OpenPopup("AttachedImageModal");
+                openInViewer(att);
             }
             ImGui::SameLine();
             if (ImGui::SmallButton("x"))
             {
-                if (m_inspectedImageIndex == static_cast<int>(i))
+                if (m_imageViewer.isOpen() && m_imageViewer.currentKey() == att.previewKey)
                 {
-                    m_inspectedImageIndex = -1;
+                    m_imageViewer.close();
                 }
                 m_pendingImages.erase(m_pendingImages.begin() + static_cast<long>(i));
                 ImGui::PopID();
                 break;
             }
             ImGui::PopID();
-        }
-
-        if (ImGui::BeginPopup("AttachedImageModal"))
-        {
-            if (m_inspectedImageIndex >= 0
-                && static_cast<std::size_t>(m_inspectedImageIndex) < m_pendingImages.size())
-            {
-                auto & att = m_pendingImages[static_cast<std::size_t>(m_inspectedImageIndex)];
-                ImGui::Text("File: %s (%zu bytes, %s)",
-                            att.filename.c_str(),
-                            att.bytes.size(),
-                            att.mimeType.c_str());
-                int w = 0;
-                int h = 0;
-                std::uintptr_t const texId = getOrCreatePreviewTexture(att.previewKey, att.bytes, w, h);
-                if (texId != 0u && w > 0 && h > 0)
-                {
-                    float const maxDim = 280.f;
-                    float const scale = std::min(maxDim / static_cast<float>(w),
-                                                 maxDim / static_cast<float>(h));
-                    ImGui::Image(static_cast<ImTextureID>(texId),
-                                 ImVec2(static_cast<float>(w) * scale,
-                                        static_cast<float>(h) * scale));
-                }
-                char commentBuf[512];
-                std::snprintf(commentBuf, sizeof(commentBuf), "%s", att.comment.c_str());
-                if (ImGui::InputText("Comment / Feedback", commentBuf, sizeof(commentBuf)))
-                {
-                    att.comment = commentBuf;
-                }
-                if (ImGui::Button("Close"))
-                {
-                    ImGui::CloseCurrentPopup();
-                }
-            }
-            else
-            {
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::EndPopup();
         }
     }
 

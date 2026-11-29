@@ -30,8 +30,14 @@
 
 #include <IconsFontAwesome5.h>
 #include <imgui.h>
+#if defined(__has_include) && __has_include(<stb_image.h>)
+#define GLADIUS_HAS_STB_IMAGE 1
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
+#else
+#define GLADIUS_HAS_STB_IMAGE 0
+#include <lodepng.h>
+#endif
 #include <tinyfiledialogs/tinyfiledialogs.h>
 #if defined(GLADIUS_UI_BACKEND_OPENGL)
 #include <glad/glad.h>
@@ -65,6 +71,7 @@ namespace gladius::ui
         {
             return false;
         }
+#if GLADIUS_HAS_STB_IMAGE
         int w = 0;
         int h = 0;
         int channels = 0;
@@ -90,6 +97,24 @@ namespace gladius::ui
         widthOut = static_cast<unsigned>(w);
         heightOut = static_cast<unsigned>(h);
         return true;
+#else
+        unsigned w = 0;
+        unsigned h = 0;
+        unsigned const err = lodepng::decode(
+          rgbaOut,
+          w,
+          h,
+          reinterpret_cast<unsigned char const *>(imageBytes.data()),
+          imageBytes.size());
+        if (err != 0 || w == 0 || h == 0)
+        {
+            rgbaOut.clear();
+            return false;
+        }
+        widthOut = w;
+        heightOut = h;
+        return true;
+#endif
     }
 
     AgentPanels::AgentPanels()

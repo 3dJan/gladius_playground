@@ -120,6 +120,98 @@ namespace gladius::ui
                                });
         }
 
+        std::string imageLabelFromBody(std::string const & body)
+        {
+            if (body.empty())
+            {
+                return "Attached image";
+            }
+            if (body.rfind("Image from ", 0) == 0)
+            {
+                std::size_t const end = body.find_first_of(".\n");
+                return end == std::string::npos ? body : body.substr(0, end);
+            }
+            return "Attached image";
+        }
+
+        std::vector<AgentConversationView::TurnImage> collectTurnImages(
+          agent::Message const & message,
+          std::size_t msgIdx,
+          std::string const & label)
+        {
+            std::vector<AgentConversationView::TurnImage> images;
+            for (std::size_t partIdx = 0; partIdx < message.parts.size(); ++partIdx)
+            {
+                if (auto const * img = std::get_if<agent::ImageContent>(&message.parts[partIdx]);
+                    img != nullptr && !img->data.empty())
+                {
+                    images.push_back(AgentConversationView::TurnImage{
+                      "conv_" + std::to_string(msgIdx) + "_" + std::to_string(partIdx),
+                      label,
+                      img->data,
+                      img->mimeType.empty() ? std::string("image/png") : img->mimeType});
+                }
+            }
+            return images;
+        }
+
+        struct ResolvedThumb
+        {
+            std::size_t imageIndex = 0;
+            std::uintptr_t textureId = 0;
+            float width = 0.f;
+            float height = 0.f;
+            float x = 0.f;
+            float y = 0.f;
+        };
+
+        float layoutThumbnails(std::vector<AgentConversationView::TurnImage> const & images,
+                               AgentConversationView::TextureResolver const & resolveTexture,
+                               float wrapWidth,
+                               float maxThumbSize,
+                               float gap,
+                               std::vector<ResolvedThumb> & outThumbs)
+        {
+            outThumbs.clear();
+            if (images.empty() || !resolveTexture)
+            {
+                return 0.f;
+            }
+            float curX = 0.f;
+            float curY = 0.f;
+            float rowHeight = 0.f;
+            for (std::size_t i = 0; i < images.size(); ++i)
+            {
+                int w = 0;
+                int h = 0;
+                std::uintptr_t const texId =
+                  resolveTexture(images[i].key, images[i].bytes, w, h);
+                if (texId == 0u || w <= 0 || h <= 0)
+                {
+                    continue;
+                }
+                float const scale =
+                  std::min(maxThumbSize / static_cast<float>(w),
+                           maxThumbSize / static_cast<float>(h));
+                float const thumbW = std::max(24.f, static_cast<float>(w) * scale);
+                float const thumbH = std::max(24.f, static_cast<float>(h) * scale);
+                if (curX > 0.f && curX + thumbW > wrapWidth)
+                {
+                    curX = 0.f;
+                    curY += rowHeight + gap;
+                    rowHeight = 0.f;
+                }
+                outThumbs.push_back(ResolvedThumb{i, texId, thumbW, thumbH, curX, curY});
+                curX += thumbW + gap;
+                rowHeight = std::max(rowHeight, thumbH);
+            }
+            if (outThumbs.empty())
+            {
+                return 0.f;
+            }
+            return curY + rowHeight;
+        }
+
         /// @brief Human readable names of the tools an assistant message asked for
         std::string toolCallSummary(agent::Message const & message)
         {
@@ -161,8 +253,10 @@ namespace gladius::ui
                                         bool includeToolTrace)
     {
         std::vector<Turn> turns;
-        for (auto const & message : conversation.messages())
+        auto const & messages = conversation.messages();
+        for (std::size_t msgIdx = 0; msgIdx < messages.size(); ++msgIdx)
         {
+            auto const & message = messages[msgIdx];
             switch (message.role)
             {
             case agent::MessageRole::Assistant:
@@ -172,6 +266,7 @@ namespace gladius::ui
                 turn.title = "Agent";
                 turn.body = joinTextParts(message);
                 turn.hasImage = hasImagePart(message);
+                turn.images = collectTurnImages(message, msgIdx, "Agent image");
                 if (turn.body.empty())
                 {
                     std::string const calls = toolCallSummary(message);
@@ -190,6 +285,7 @@ namespace gladius::ui
                 turn.title = "You";
                 turn.body = joinTextParts(message);
                 turn.hasImage = hasImagePart(message);
+                turn.images = collectTurnImages(message, msgIdx, imageLabelFromBody(turn.body));
                 if (!turn.body.empty() || turn.hasImage)
                 {
                     turns.push_back(std::move(turn));
@@ -207,6 +303,7 @@ namespace gladius::ui
                 turn.title = "System";
                 turn.body = joinTextParts(message);
                 turn.hasImage = hasImagePart(message);
+                turn.images = collectTurnImages(message, msgIdx, "System image");
                 if (!turn.body.empty() || turn.hasImage)
                 {
                     turns.push_back(std::move(turn));
@@ -268,6 +365,14 @@ namespace gladius::ui
 
     void AgentConversationView::render(std::vector<Turn> const & turns, bool & expanded)
     {
+        render(turns, expanded, {}, {});
+    }
+
+    void AgentConversationView::render(std::vector<Turn> const & turns,
+                                       bool & expanded,
+                                       TextureResolver const & resolveTexture,
+                                       ImageClickCallback const & onImageClicked)
+    {
         m_lastTurns.clear();
         if (turns.empty())
         {
@@ -299,7 +404,9 @@ namespace gladius::ui
                                             speakerChanged,
                                             i == first || speakerChanged,
                                             wrapWidth,
-                                            ellipsisWidth);
+                                            ellipsisWidth,
+                                            resolveTexture,
+                                            onImageClicked);
             ImGui::PopID();
             // Clicking a cut-off turn is the natural way to ask for the rest of it.
             if (clicked && !expanded)
@@ -342,7 +449,9 @@ namespace gladius::ui
                                            bool speakerChanged,
                                            bool showRole,
                                            float wrapWidth,
-                                           float ellipsisWidth)
+                                           float ellipsisWidth,
+                                           TextureResolver const & resolveTexture,
+                                           ImageClickCallback const & onImageClicked)
     {
         using namespace agentMetrics;
         ImGuiStyle const & style = ImGui::GetStyle();
@@ -362,13 +471,26 @@ namespace gladius::ui
             && agentWidgets::measureWrappedLines(turn.body.c_str(), measuredWidth).size()
                  > lines.size();
 
+        float const thumbMaxSize = fontSize * 5.5f;
+        float const thumbGap = fontSize * 0.4f;
+        std::vector<ResolvedThumb> resolvedThumbs;
+        float const thumbsBlockHeight = layoutThumbnails(
+          turn.images, resolveTexture, wrapWidth, thumbMaxSize, thumbGap, resolvedThumbs);
+        float const thumbTopPad = (thumbsBlockHeight > 0.f && !lines.empty()) ? fontSize * 0.25f : 0.f;
+
         float const bodyHeight = static_cast<float>(lines.size()) * lineHeight;
-        float const imageHeight = turn.hasImage ? lineHeight : 0.f;
+        float const imageHeight = thumbsBlockHeight > 0.f
+                                    ? (thumbTopPad + thumbsBlockHeight)
+                                    : (turn.hasImage ? lineHeight : 0.f);
         float const roleHeight = showRole ? lineHeight + fontSize * turnRoleLineGap : 0.f;
         float const rowHeight = roleHeight + bodyHeight + imageHeight + fontSize * turnPadding * 2.f;
 
         agentWidgets::ReservedRow const row = agentWidgets::reserveRow(rowHeight, "##turn");
-        bool const clicked = ImGui::IsItemClicked();
+        bool const rowClicked = ImGui::IsItemClicked();
+        if (!resolvedThumbs.empty())
+        {
+            ImGui::SetItemAllowOverlap();
+        }
         agentWidgets::drawRowBand(row, false, row.hovered);
         ImDrawList & drawList = *ImGui::GetWindowDrawList();
         float const contentTop = row.origin.y + fontSize * turnPadding;
@@ -398,7 +520,47 @@ namespace gladius::ui
                              ImGui::GetColorU32(bodyColor(turn.kind)),
                              "...");
         }
-        if (turn.hasImage)
+
+        bool imageClicked = false;
+        if (!resolvedThumbs.empty())
+        {
+            float const thumbOriginY = y + bodyHeight + thumbTopPad;
+            for (auto const & thumb : resolvedThumbs)
+            {
+                ImVec2 const thumbMin(m_textX + thumb.x, thumbOriginY + thumb.y);
+                ImVec2 const thumbMax(thumbMin.x + thumb.width, thumbMin.y + thumb.height);
+                ImGui::PushID(static_cast<int>(thumb.imageIndex));
+                ImGui::SetCursorScreenPos(thumbMin);
+                if (ImGui::InvisibleButton("##thumb", ImVec2(thumb.width, thumb.height)))
+                {
+                    imageClicked = true;
+                    if (onImageClicked)
+                    {
+                        onImageClicked(turn.images[thumb.imageIndex]);
+                    }
+                }
+                bool const thumbHovered = ImGui::IsItemHovered();
+                ImGui::PopID();
+
+                drawList.AddImageRounded(static_cast<ImTextureID>(thumb.textureId),
+                                         thumbMin,
+                                         thumbMax,
+                                         ImVec2(0.f, 0.f),
+                                         ImVec2(1.f, 1.f),
+                                         IM_COL32_WHITE,
+                                         4.f);
+                ImU32 const borderCol = thumbHovered
+                                          ? ImGui::GetColorU32(agentWidgets::accent())
+                                          : IM_COL32(255, 255, 255, 55);
+                drawList.AddRect(thumbMin, thumbMax, borderCol, 4.f, 0, thumbHovered ? 2.f : 1.f);
+                if (thumbHovered)
+                {
+                    ImGui::SetTooltip("%s\nClick to open image viewer",
+                                      turn.images[thumb.imageIndex].label.c_str());
+                }
+            }
+        }
+        else if (turn.hasImage)
         {
             agentWidgets::drawClippedText(drawList,
                                           ImVec2(m_textX, y + bodyHeight),
@@ -413,6 +575,6 @@ namespace gladius::ui
         agentWidgets::endReservedRow(row);
         float const breakSpacing = speakerChanged ? turnBreakSpacing : turnSpacing;
         ImGui::Dummy(ImVec2(0.f, fontSize * breakSpacing + style.ItemSpacing.y * 0.5f));
-        return clicked;
+        return rowClicked && !imageClicked;
     }
 } // namespace gladius::ui

@@ -32,6 +32,7 @@
 #include "AgentWorkflow.h"
 #include "AgentWorkflowAnimation.h"
 #include "AgentWorkflowView.h"
+#include "ImageViewerWindow.h"
 #include "WorkflowArtifacts.h"
 
 #include <atomic>
@@ -131,6 +132,8 @@ namespace gladius::ui
             std::string label;
             std::string detail;
             bool success = true;
+            std::optional<agent::ImageContent> image;
+            std::string imageKey;
         };
 
         struct PendingImageAttachment
@@ -425,7 +428,7 @@ namespace gladius::ui
         std::size_t m_lastActivePhaseIndex = kWorkflowPhaseCount;
 
         bool m_followUpRequest = false;
-        int m_inspectedImageIndex = -1;
+        ImageViewerWindow m_imageViewer;
 
         std::vector<agent::ProviderProfile> m_providerProfiles;
         int m_editingProfileIndex = 0;

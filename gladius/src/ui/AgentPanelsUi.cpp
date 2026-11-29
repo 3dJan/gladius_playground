@@ -142,6 +142,11 @@ namespace gladius::ui
         {
             renderProviderSetupWizard();
         }
+        m_imageViewer.render([this](std::string const & key,
+                                    std::vector<std::byte> const & bytes,
+                                    int & outW,
+                                    int & outH)
+                             { return getOrCreatePreviewTexture(key, bytes, outW, outH); });
     }
 
     void AgentPanels::renderWorkflowPanel()
@@ -263,7 +268,18 @@ namespace gladius::ui
             m_conversationView.renderEmptyHint();
             return;
         }
-        m_conversationView.render(turns, m_transcriptExpanded);
+        m_conversationView.render(
+          turns,
+          m_transcriptExpanded,
+          [this](std::string const & key,
+                 std::vector<std::byte> const & bytes,
+                 int & outW,
+                 int & outH) { return getOrCreatePreviewTexture(key, bytes, outW, outH); },
+          [this](AgentConversationView::TurnImage const & image)
+          {
+              m_imageViewer.open(ImageViewerWindow::ImageEntry{
+                image.key, image.label, image.bytes, image.mimeType});
+          });
     }
 
     void AgentPanels::renderDiagnosticsSection()
@@ -297,6 +313,35 @@ namespace gladius::ui
                 {
                     std::string const text = entry.label + "\n" + entry.detail;
                     ImGui::SetClipboardText(text.c_str());
+                }
+                if (entry.image.has_value() && !entry.image->data.empty())
+                {
+                    int imgW = 0;
+                    int imgH = 0;
+                    std::uintptr_t const texId = getOrCreatePreviewTexture(
+                      entry.imageKey, entry.image->data, imgW, imgH);
+                    if (texId != 0u && imgW > 0 && imgH > 0)
+                    {
+                        float const maxThumb = ImGui::GetFontSize() * 5.0f;
+                        float const scale = std::min(maxThumb / static_cast<float>(imgW),
+                                                     maxThumb / static_cast<float>(imgH));
+                        ImVec2 const thumbSize(std::max(24.f, static_cast<float>(imgW) * scale),
+                                               std::max(24.f, static_cast<float>(imgH) * scale));
+                        if (ImGui::ImageButton("##activityThumb",
+                                               static_cast<ImTextureID>(texId),
+                                               thumbSize))
+                        {
+                            m_imageViewer.open(ImageViewerWindow::ImageEntry{
+                              entry.imageKey,
+                              entry.detail.empty() ? entry.label : entry.detail,
+                              entry.image->data,
+                              entry.image->mimeType});
+                        }
+                        if (ImGui::IsItemHovered())
+                        {
+                            ImGui::SetTooltip("Click to open image viewer");
+                        }
+                    }
                 }
                 if ((!entry.success || m_showDeveloperTrace) && !entry.detail.empty())
                 {

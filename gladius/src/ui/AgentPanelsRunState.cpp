@@ -193,7 +193,11 @@ namespace gladius::ui
             }
             else if (auto const * ig = std::get_if<agent::ImageGeneratedEvent>(&ev))
             {
-                m_activityLog.push_back({"Generated reference image", ig->caption, true});
+                std::string const key = "act_" + std::to_string(m_nextAttachmentId++);
+                std::string const label =
+                  ig->caption.empty() ? "Generated image" : ("Image from " + ig->caption);
+                m_activityLog.push_back(
+                  ActivityEntry{label, ig->caption, true, ig->image, key});
             }
             else if (auto const * ud = std::get_if<agent::UserDecisionRequiredEvent>(&ev))
             {
