@@ -1,9 +1,10 @@
 # API credentials in the web build
 
-The web build of Gladius never stores a BYOK API key. The key is typed into a real
-HTML form, so the browser or its password manager can save and re-fill it, and while
-Gladius is running the key exists only in WebAssembly memory. Closing or reloading the
-page discards it.
+The web build of Gladius never persists a BYOK API key. The key is typed into a real
+HTML form, so the browser or its password manager can save and re-fill it. During use,
+the key has transient copies in the DOM, JavaScript, WebAssembly strings, and request
+handling. Closing or reloading the page removes Gladius's active session state, but
+does not guarantee secure erasure of old bytes from browser or process memory.
 
 This page describes the credential model, the security boundary, what persistence was
 checked, and how to verify password-manager interoperability by hand.
@@ -32,7 +33,7 @@ Password manager
     |
     | autofill into the DOM form
     v
-Gladius Web (WASM memory only, for this page load)
+Gladius Web (DOM / JavaScript / WASM / Fetch memory during this session)
     |
     | HTTPS request to the provider
     v
@@ -40,12 +41,15 @@ Provider API
 ```
 
 While Gladius is running, JavaScript and WASM in the same application can use the
-credential - that is what it is for. What the design guarantees is persistence:
+credential - that is what it is for. What the design guarantees is persistence, not memory zeroization:
 
-    after a page reload, Gladius-held credentials: NONE
+    after a page reload, Gladius's in-memory credential store: EMPTY
 
 The password manager may independently keep the credential; that choice belongs to the
-user and the browser, not to Gladius.
+user and the browser, not to Gladius. C++ strings and browser-managed strings or request
+buffers can leave transient copies that Gladius cannot reliably overwrite. Treat the
+browser session as trusted with the key while it is in use, and do not rely on reload as
+a secure memory wipe.
 
 ## Credential identity per provider
 
@@ -73,7 +77,9 @@ provider.
 ## Runtime behaviour
 
 - The key is entered into the DOM form, copied into WASM memory, and handed to the
-  credential store for the current session. The form fields are cleared immediately.
+  credential store for the current session. The form fields are cleared immediately and
+  the submitting JavaScript drops its local reference after hand-off; neither action
+  guarantees zeroization of browser-managed copies.
   The hand-over needs `_malloc`, `_free` and `HEAPU8` on the Emscripten `Module`, which
   [src/CMakeLists.txt](../gladius/src/CMakeLists.txt) exports explicitly; without those
   exports the form closes but the key never reaches the application.
@@ -148,12 +154,15 @@ Browser-specific hacks are intentionally absent. If one of the combinations abov
 record what the manager saw (field names, form structure) and fix the narrowest piece of
 markup; do not add per-browser code paths until a real failure is reproduced.
 
-### Local endpoints on the web build
+### Endpoint access on the web build
 
-A local endpoint such as `http://localhost:11434/v1` cannot be reached from a page served
-on another origin: the browser blocks it as mixed/insecure content or rejects it on CORS
-grounds. That is a browser limitation of the web build, not of the credential flow. Cloud
-providers (OpenAI, Anthropic, OpenRouter) work from the page.
+A local endpoint such as `http://localhost:11434/v1` may be blocked when the page is
+served from another origin, for example by mixed-content rules, localhost-access policy,
+or CORS. A hosted provider may also reject browser requests that it does not allow via
+CORS. Browsers often expose these cases as the same generic fetch failure, so Gladius
+cannot reliably identify which cause applies; inspect the browser's developer tools and
+the provider's CORS documentation. Browser requests go directly to the configured
+endpoint; Gladius does not proxy them through a relay.
 
 ## Known compatibility notes
 

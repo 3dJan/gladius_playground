@@ -11,6 +11,7 @@
 #include "ui/AgentConversationView.h"
 #include "ui/AgentPanelMetrics.h"
 #include "ui/AgentPanels.h"
+#include "ui/ImageViewerWindow.h"
 
 #include "../agent/Conversation.h"
 
@@ -395,6 +396,95 @@ namespace gladius::ui::tests
         // else occupies that row, so no glyph may start left of the turn column.
         EXPECT_GE(minVertexXInRowBand(ImGui::GetDrawData(), rowTop, rowBottom),
                   view.lastTextX() - 1.f);
+    }
+
+    TEST_F(TranscriptFrameFixture, BuildTurns_ExtractsUserAndToolImagesWithLabels)
+    {
+        agent::Conversation conversation;
+        conversation.appendUserImage({std::byte{0x89}, std::byte{0x50}}, "image/png");
+        conversation.appendUserLabeledImage(
+          "Image from inspect_plane_intersection. Inspect the geometry.",
+          {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}},
+          "image/png");
+
+        std::vector<AgentConversationView::Turn> const turns =
+          AgentConversationView::buildTurns(conversation, false);
+        ASSERT_EQ(turns.size(), 2u);
+        ASSERT_EQ(turns[0].images.size(), 1u);
+        EXPECT_EQ(turns[0].images[0].label, "Attached image");
+        EXPECT_EQ(turns[0].images[0].bytes.size(), 2u);
+
+        ASSERT_EQ(turns[1].images.size(), 1u);
+        EXPECT_EQ(turns[1].images[0].label, "Image from inspect_plane_intersection");
+        EXPECT_EQ(turns[1].images[0].bytes.size(), 3u);
+    }
+
+    TEST_F(TranscriptFrameFixture, RenderTurns_WithTextureResolver_ExpandsRowForThumbnails)
+    {
+        agent::Conversation conversation;
+        conversation.appendUserLabeledImage(
+          "Image from capture_viewport. Inspect.",
+          {std::byte{0x89}, std::byte{0x50}},
+          "image/png");
+
+        std::vector<AgentConversationView::Turn> const turns =
+          AgentConversationView::buildTurns(conversation, false);
+
+        AgentConversationView view;
+        ImGuiIO & io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(420.f, 600.f);
+        io.DeltaTime = 1.f / 60.f;
+
+        bool expanded = false;
+        auto resolver = [](std::string const &, std::vector<std::byte> const &, int & w, int & h) {
+            w = 200;
+            h = 100;
+            return std::uintptr_t{42u};
+        };
+
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(420.f, 600.f));
+        ImGui::Begin("Design Agent");
+        ImGui::BeginChild("WorkflowScroll", ImVec2(0.f, -120.f), true);
+        view.render(turns, expanded, resolver);
+        ImGui::EndChild();
+        ImGui::End();
+        ImGui::Render();
+
+        ASSERT_EQ(view.lastTurns().size(), 1u);
+        float const rowHeight = view.lastTurns()[0].max.y - view.lastTurns()[0].min.y;
+        EXPECT_GT(rowHeight, ImGui::GetTextLineHeightWithSpacing() * 2.5f);
+    }
+
+    TEST_F(TranscriptFrameFixture, ImageViewerWindow_OpenRenderAndClose)
+    {
+        ImageViewerWindow viewer;
+        EXPECT_FALSE(viewer.isOpen());
+
+        std::string updatedComment;
+        viewer.openWithComment(
+          ImageViewerWindow::ImageEntry{
+            "att_1", "ref.png", {std::byte{0x89}, std::byte{0x50}}, "image/png"},
+          "Initial comment",
+          [&](std::string const & c) { updatedComment = c; });
+
+        EXPECT_TRUE(viewer.isOpen());
+        EXPECT_EQ(viewer.currentKey(), "att_1");
+
+        ImGuiIO & io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(1024.f, 768.f);
+        io.DeltaTime = 1.f / 60.f;
+        ImGui::NewFrame();
+        viewer.render([](std::string const &, std::vector<std::byte> const &, int & w, int & h) {
+            w = 640;
+            h = 480;
+            return std::uintptr_t{99u};
+        });
+        ImGui::Render();
+
+        EXPECT_TRUE(viewer.isOpen());
+        viewer.close();
+        EXPECT_FALSE(viewer.isOpen());
     }
 
     TEST(AgentImageDecode, DecodeImageToRgba_SupportsJpegAndPngAndRejectsInvalidBytes)
