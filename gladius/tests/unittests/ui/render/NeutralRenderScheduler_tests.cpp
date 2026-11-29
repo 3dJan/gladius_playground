@@ -514,6 +514,94 @@ namespace gladius::ui::async_rendering::tests
         EXPECT_LE(uiFrames, NeutralRenderScheduler::TARGET_PROGRESSIVE_CHUNKS);
     }
 
+    TEST(NeutralRenderScheduler, ProgressiveProgress_WhileChunksArePending_RemainsActive)
+    {
+        NeutralRenderScheduler scheduler{makeRequest};
+        ImmediateRenderer renderer;
+        // Tall enough that the first chunk cannot fill the whole frame.
+        auto task = makeTask();
+        task.width = 32u;
+        task.height = 2000u;
+        task.startLine = 0u;
+        task.lineCount = task.height;
+
+        ASSERT_TRUE(scheduler.submit(task, renderer));
+        auto const result = scheduler.poll();
+        ASSERT_EQ(result.acceptedFrames.size(), 1u);
+        ASSERT_TRUE(scheduler.workflow().presentCandidate(result.acceptedFrames.front().candidate));
+
+        auto const progress = scheduler.progressiveProgress();
+        EXPECT_TRUE(progress.active);
+        EXPECT_EQ(progress.totalRows, task.height);
+        EXPECT_GT(progress.nextRow, 0u);
+        EXPECT_LT(progress.nextRow, task.height);
+    }
+
+    TEST(NeutralRenderScheduler, ProgressiveProgress_WithFullFrameProbeCompletingView_ClearsSequence)
+    {
+        NeutralRenderScheduler scheduler{makeRequest};
+        ImmediateRenderer renderer;
+        auto task = makeTask();
+        task.width = 32u;
+        task.height = 2000u;
+        task.startLine = 0u;
+        task.lineCount = task.height;
+
+        // Fill the first progressive chunk only; the sequence stays active.
+        ASSERT_TRUE(scheduler.submit(task, renderer));
+        auto chunk = scheduler.poll();
+        ASSERT_EQ(chunk.acceptedFrames.size(), 1u);
+        ASSERT_TRUE(scheduler.workflow().presentCandidate(chunk.acceptedFrames.front().candidate));
+        ASSERT_TRUE(scheduler.progressiveProgress().active);
+
+        // Auto mode replaces the remaining chunks with a single full-frame probe once the chunks
+        // are fast enough. That probe completes the view, so no chunk ever reports a completed
+        // frame and the progressive sequence must not stay active.
+        auto const probeTask = RenderTaskRequest{.requestId = 91u,
+                                                 .type = RenderTaskType::StaticFullFrameProbe,
+                                                 .stamp = scheduler.workflow().latestStamp(),
+                                                 .width = task.width,
+                                                 .height = task.height,
+                                                 .startLine = 0u,
+                                                 .lineCount = task.height};
+        ASSERT_TRUE(scheduler.submit(probeTask, renderer));
+        auto const probeResult = scheduler.poll();
+        ASSERT_EQ(probeResult.acceptedFrames.size(), 1u);
+        ASSERT_TRUE(scheduler.workflow().presentCandidate(probeResult.acceptedFrames.front().candidate));
+        ASSERT_TRUE(scheduler.workflow().isHighQualityFrameCurrent());
+
+        EXPECT_FALSE(scheduler.progressiveProgress().active);
+    }
+
+    TEST(NeutralRenderScheduler, ProgressiveProgress_WithRejectedFullFrameProbe_KeepsSequence)
+    {
+        NeutralRenderScheduler scheduler{makeRequest};
+        ImmediateRenderer renderer;
+        auto task = makeTask();
+        task.width = 32u;
+        task.height = 2000u;
+        task.startLine = 0u;
+        task.lineCount = task.height;
+
+        ASSERT_TRUE(scheduler.submit(task, renderer));
+        auto const chunk = scheduler.poll();
+        ASSERT_EQ(chunk.acceptedFrames.size(), 1u);
+        ASSERT_TRUE(scheduler.workflow().presentCandidate(chunk.acceptedFrames.front().candidate));
+        ASSERT_TRUE(scheduler.progressiveProgress().active);
+
+        // A probe for a stale view never completes the frame, so the sequence must survive for the
+        // chunks that follow.
+        auto const staleProbe = RenderTaskRequest{.requestId = 91u,
+                                                  .type = RenderTaskType::StaticFullFrameProbe,
+                                                  .stamp = RenderStamp{.sceneEpoch = 999u},
+                                                  .width = task.width,
+                                                  .height = task.height,
+                                                  .startLine = 0u,
+                                                  .lineCount = task.height};
+        ASSERT_FALSE(scheduler.submit(staleProbe, renderer));
+        EXPECT_TRUE(scheduler.progressiveProgress().active);
+    }
+
     TEST(NeutralRenderScheduler, SubmitAndPoll_WithLowResolutionTask_ReturnsAcceptedFrame)
     {
         NeutralRenderScheduler scheduler{makeRequest};

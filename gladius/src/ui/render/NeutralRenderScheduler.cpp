@@ -241,6 +241,15 @@ namespace gladius::ui::async_rendering
                             resetProgressiveSequence();
                         }
                     }
+                    else if (completion.taskResult.completedFrame &&
+                             completion.taskResult.type != RenderTaskType::LowResolutionPreview &&
+                             completion.taskResult.type != RenderTaskType::StreamingPreview)
+                    {
+                        // A full-frame path (realtime frame or static probe) covered the whole view,
+                        // so no chunk will ever report the remaining rows. Leaving the sequence active
+                        // would strand the progress bar at a partial row.
+                        resetProgressiveSequence();
+                    }
                     result.acceptedFrames.push_back(
                       AcceptedNeutralFrame{.frame = std::move(*completion.frame), .candidate = *candidate});
                 }
