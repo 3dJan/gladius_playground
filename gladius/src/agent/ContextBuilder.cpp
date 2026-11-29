@@ -346,11 +346,17 @@ namespace gladius::agent
         {
             live << "- Deterministic validation results:\n" << snapshot.validationSummary;
         }
-        if (!scoped && !snapshot.relevantCatalogueSummary.empty())
+        bool const lateModelingPhase =
+          !snapshot.isFollowUpRequest
+          && (snapshot.designPhase == "DevelopComponents"
+              || snapshot.designPhase == "IntegrateSystem"
+              || snapshot.designPhase == "Validate");
+        if (!scoped && !lateModelingPhase && !snapshot.relevantCatalogueSummary.empty())
         {
             live << "- Relevant catalogue entries:\n" << snapshot.relevantCatalogueSummary;
         }
-        if (!m_geometryToolSurface && !scoped && !snapshot.availableSkillsSummary.empty())
+        if (!m_geometryToolSurface && !scoped && !lateModelingPhase
+            && !snapshot.availableSkillsSummary.empty())
         {
             live << "- Available skills (use load_skill to read detailed guidance):\n"
                  << snapshot.availableSkillsSummary;
@@ -364,7 +370,8 @@ namespace gladius::agent
             live << "- Assigned acceptance checklist (all must pass before you report back):\n"
                  << snapshot.assignedChecklistSummary;
         }
-        if (!m_geometryToolSurface && !scoped && !snapshot.knowledgeSummary.empty())
+        if (!m_geometryToolSurface && !scoped && !lateModelingPhase
+            && !snapshot.knowledgeSummary.empty())
         {
             live << "- Relevant past learnings (from KnowledgeStore):\n" << snapshot.knowledgeSummary;
         }
@@ -493,8 +500,33 @@ namespace gladius::agent
             }
         }
 
+        bool const imagesAllowed = privacy.allowViewportImages || privacy.allowReferenceImages;
+        std::size_t imagesToCompact = 0;
+        if (imagesAllowed && m_policy.maxImagesInHistory > 0)
+        {
+            std::size_t totalImages = 0;
+            for (std::size_t i = firstSent; i < messages.size(); ++i)
+            {
+                for (auto const & part : messages[i].parts)
+                {
+                    if (std::holds_alternative<ImageContent>(part))
+                    {
+                        ++totalImages;
+                    }
+                }
+            }
+            if (totalImages > m_policy.maxImagesInHistory)
+            {
+                std::size_t const excess = totalImages - m_policy.maxImagesInHistory;
+                std::size_t const chunk = std::max<std::size_t>(1, m_policy.imagePruneChunk);
+                imagesToCompact = ((excess + chunk - 1) / chunk) * chunk;
+                imagesToCompact = std::min(imagesToCompact, totalImages);
+            }
+        }
+
         std::vector<Message> filtered;
         filtered.reserve(messages.size() - firstSent);
+        std::size_t compactedSoFar = 0;
         for (std::size_t i = firstSent; i < messages.size(); ++i)
         {
             Message const & msg = messages[i];
@@ -504,9 +536,22 @@ namespace gladius::agent
             {
                 if (std::holds_alternative<ImageContent>(part))
                 {
-                    bool const allowed = privacy.allowViewportImages || privacy.allowReferenceImages;
-                    if (!allowed)
+                    if (!imagesAllowed)
                     {
+                        continue;
+                    }
+                    if (compactedSoFar < imagesToCompact)
+                    {
+                        ++compactedSoFar;
+                        if (privacy.allowConversationText)
+                        {
+                            out.parts.push_back(
+                              TextContent{"[Earlier viewport image omitted to save context]"});
+                        }
+                        if (stats != nullptr)
+                        {
+                            ++stats->imagesCompacted;
+                        }
                         continue;
                     }
                     out.parts.push_back(part);

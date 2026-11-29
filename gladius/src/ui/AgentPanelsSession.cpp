@@ -120,11 +120,17 @@ namespace gladius::ui
         }
         try
         {
+            nlohmann::json traceHistoryJson = nlohmann::json::array();
+            {
+                std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
+                traceHistoryJson = m_sessionTraceHistory.toJson();
+            }
             nlohmann::json state = {
               {"version", 1},
               {"designGraph", uiGraph().toJson()},
               {"conversation", m_conversation.toJson()},
-              {"todos", uiTodos().toJson()}};
+              {"todos", uiTodos().toJson()},
+              {"traceHistory", std::move(traceHistoryJson)}};
             m_document->setAgentSessionJson(state.dump());
         }
         catch (...)
@@ -148,6 +154,10 @@ namespace gladius::ui
             state["designGraph"] = uiGraph().toJson();
             state["conversation"] = m_conversation.toJson();
             state["todos"] = uiTodos().toJson();
+            {
+                std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
+                state["traceHistory"] = m_sessionTraceHistory.toJson();
+            }
             if (m_document && m_document->getAssembly())
             {
                 state["programSnippet"] =
@@ -185,6 +195,14 @@ namespace gladius::ui
         m_replyExpanded = false;
         m_streamingBuffer.clear();
         m_lastActivePhaseIndex = kWorkflowPhaseCount;
+        if (!m_running.load())
+        {
+            m_liveTraceRecorder.reset();
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
+            m_sessionTraceHistory.clear();
+        }
         applyDemoSession();
         m_uiGraph = m_graph;
         m_uiTodos = m_todos;
@@ -236,6 +254,11 @@ namespace gladius::ui
             {
                 (void) m_todos.fromJson(state["todos"]);
             }
+            if (state.contains("traceHistory"))
+            {
+                std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
+                m_sessionTraceHistory.fromJson(state["traceHistory"]);
+            }
         }
         catch (...)
         {
@@ -279,6 +302,11 @@ namespace gladius::ui
             if (state.contains("todos"))
             {
                 (void) m_todos.fromJson(state["todos"]);
+            }
+            if (state.contains("traceHistory"))
+            {
+                std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
+                m_sessionTraceHistory.fromJson(state["traceHistory"]);
             }
             m_uiGraph = m_graph;
             m_uiTodos = m_todos;

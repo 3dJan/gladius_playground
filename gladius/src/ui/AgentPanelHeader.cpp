@@ -169,6 +169,10 @@ namespace gladius::ui
 
         if (ImGui::BeginPopup("agentMenuPopup"))
         {
+            if (ImGui::MenuItem(ICON_FA_CHART_BAR " Statistics"))
+            {
+                commands.statsRequested = true;
+            }
             if (ImGui::MenuItem(ICON_FA_COG " Settings"))
             {
                 commands.settingsRequested = true;

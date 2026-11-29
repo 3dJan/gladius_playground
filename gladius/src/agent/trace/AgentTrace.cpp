@@ -145,6 +145,7 @@ namespace gladius::agent::trace
 
     void AgentTraceRecorder::emit(nlohmann::json record)
     {
+        std::lock_guard<std::mutex> lock(*m_mutex);
         record["tMs"] = mark();
         if (!m_runId.empty())
         {
@@ -200,8 +201,15 @@ namespace gladius::agent::trace
         return m_records;
     }
 
+    std::vector<nlohmann::json> AgentTraceRecorder::recordsSnapshot() const
+    {
+        std::lock_guard<std::mutex> lock(*m_mutex);
+        return m_records;
+    }
+
     std::size_t AgentTraceRecorder::recordCount() const noexcept
     {
+        std::lock_guard<std::mutex> lock(*m_mutex);
         return m_records.size();
     }
 

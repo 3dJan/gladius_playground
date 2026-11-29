@@ -642,4 +642,42 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(prompt.find("reference-image fidelity"), std::string::npos);
         EXPECT_NE(reqPrompt.find("Visual/Geometry requirements"), std::string::npos);
     }
+
+    TEST(ContextBuilder, HistoryPolicy_ChunkedImageCompaction_PreservesPrefixBetweenChunks)
+    {
+        // Arrange: max 4 images, compact 2 oldest images per chunk when exceeded
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxImagesInHistory = 4;
+        policy.imagePruneChunk = 2;
+        builder.setContextPolicy(policy);
+
+        Conversation conversation;
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        std::vector<std::byte> const img{std::byte{0x10}, std::byte{0x20}};
+
+        for (int i = 0; i < 5; ++i)
+        {
+            conversation.appendUserImage(std::vector<std::byte>(img), "image/png");
+        }
+        gladius::agent::ContextBuildStats stats5;
+        auto const req5 = builder.build(conversation, registry, privacy, {}, &stats5);
+
+        // Turn with 6 images: excess=2 fits inside the same chunk of 2 compacted images!
+        conversation.appendUserImage(std::vector<std::byte>(img), "image/png");
+        gladius::agent::ContextBuildStats stats6;
+        auto const req6 = builder.build(conversation, registry, privacy, {}, &stats6);
+
+        // Assert: 2 images compacted at 5 and still 2 compacted at 6 -> prefix stays byte-identical
+        EXPECT_EQ(stats5.imagesCompacted, 2u);
+        EXPECT_EQ(stats5.imagesKept, 3u);
+        EXPECT_EQ(stats6.imagesCompacted, 2u);
+        EXPECT_EQ(stats6.imagesKept, 4u);
+        for (std::size_t i = 0; i < req5.conversationMessages; ++i)
+        {
+            EXPECT_EQ(partsSignature(req6.messages[i]), partsSignature(req5.messages[i]))
+              << "prefix message " << i << " must stay byte-identical between compaction chunks";
+        }
+    }
 } // namespace agent::tests

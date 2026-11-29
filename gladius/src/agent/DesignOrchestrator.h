@@ -149,6 +149,9 @@ namespace gladius::agent
         /// @brief Provide a provider factory for production `AgentLoop` leaf runs
         void setProviderFactory(std::function<std::unique_ptr<IAiProvider>()> factory);
 
+        /// @brief Provide an optional stronger provider factory for orchestrator/retry problem solving
+        void setOrchestratorProviderFactory(std::function<std::unique_ptr<IAiProvider>()> factory);
+
         /// @brief Forward leaf-agent events to the owning host when supplied
         void setEventQueue(AgentEventQueue * eventQueue) noexcept
         {
@@ -194,6 +197,7 @@ namespace gladius::agent
         compute::IBackendRuntime * m_runtime = nullptr;
         LeafRunner m_leafRunner;
         std::function<std::unique_ptr<IAiProvider>()> m_providerFactory;
+        std::function<std::unique_ptr<IAiProvider>()> m_orchestratorProviderFactory;
         AgentEventQueue * m_eventQueue = nullptr;
     };
 } // namespace gladius::agent

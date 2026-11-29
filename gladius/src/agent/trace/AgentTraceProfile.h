@@ -20,6 +20,78 @@ namespace gladius::agent::trace
         std::int64_t totalResultBytes = 0;
 
         [[nodiscard]] nlohmann::json toJson() const;
+        static ToolProfileEntry fromJson(nlohmann::json const & j);
+    };
+
+    /// @brief Per-turn point for time, token, and cache-hit plotting
+    struct TurnProfilePoint
+    {
+        std::size_t turnIndex = 0;
+        std::int64_t durationMs = 0;
+        std::int64_t ttftMs = 0;
+        std::int64_t inputTokens = 0;
+        std::int64_t cacheReadTokens = 0;
+        std::int64_t cacheWriteTokens = 0;
+        std::int64_t outputTokens = 0;
+        std::int64_t totalPromptTokens = 0;
+        double cacheHitRate = 0.0;
+        std::string model;
+        std::string provider;
+        std::string taskId;
+        std::string phase;
+        std::string role;
+        bool escalated = false;
+        bool cacheRewind = false;
+
+        [[nodiscard]] nlohmann::json toJson() const;
+        static TurnProfilePoint fromJson(nlohmann::json const & j);
+    };
+
+    /// @brief Aggregated metrics grouped by task / design phase
+    struct TaskProfileEntry
+    {
+        std::string taskId;
+        std::string phase;
+        std::string role;
+        std::size_t turns = 0;
+        std::size_t toolCalls = 0;
+        std::size_t failedToolCalls = 0;
+        std::int64_t totalMs = 0;
+        std::int64_t modelMs = 0;
+        std::int64_t toolMs = 0;
+        std::int64_t inputTokens = 0;
+        std::int64_t cacheReadTokens = 0;
+        std::int64_t cacheWriteTokens = 0;
+        std::int64_t outputTokens = 0;
+        std::int64_t totalPromptTokens = 0;
+        double cacheHitRate = 0.0;
+
+        [[nodiscard]] nlohmann::json toJson() const;
+        static TaskProfileEntry fromJson(nlohmann::json const & j);
+    };
+
+    /// @brief Aggregated metrics grouped by model/provider, focused on cache efficiency
+    struct ModelCacheProfileEntry
+    {
+        std::string model;
+        std::string provider;
+        std::size_t turns = 0;
+        std::size_t escalatedTurns = 0;
+        std::int64_t totalMs = 0;
+        std::int64_t prefillMs = 0;
+        std::int64_t generateMs = 0;
+        std::int64_t inputTokens = 0;
+        std::int64_t cacheReadTokens = 0;
+        std::int64_t cacheWriteTokens = 0;
+        std::int64_t outputTokens = 0;
+        std::int64_t totalPromptTokens = 0;
+        double cacheHitRate = 0.0;
+        std::size_t cacheMissTurns = 0;
+        std::size_t cacheRewindTurns = 0;
+        double meanDecodeTokensPerSec = 0.0;
+
+        [[nodiscard]] nlohmann::json toJson() const;
+        static ModelCacheProfileEntry fromJson(nlohmann::json const & j);
     };
 
     /**
@@ -64,6 +136,10 @@ namespace gladius::agent::trace
         std::int64_t lastTurnPromptTokens = 0;
         std::int64_t peakTurnPromptTokens = 0;
         std::int64_t totalPromptTokens = 0;
+        std::int64_t totalInputTokens = 0;
+        std::int64_t totalOutputTokens = 0;
+        std::int64_t totalCacheReadTokens = 0;
+        std::int64_t totalCacheWriteTokens = 0;
         /// @brief Re-sent history: sum of per-turn prompt tokens divided by the final turn's prompt
         double contextTax = 0.0;
         /// @brief Share of prompt tokens the provider served from its prompt cache
@@ -77,6 +153,10 @@ namespace gladius::agent::trace
         /// @details The cached prefix can only shrink if bytes that were sent before changed, which
         ///          is how history rewriting shows up in the numbers: prompt grows, cache read does not.
         std::size_t cacheRewindTurns = 0;
+        /// @brief Number of times the active model changed between consecutive turns
+        std::size_t modelSwitches = 0;
+        /// @brief Turns executed on the escalated problem-solver model
+        std::size_t escalatedTurns = 0;
         /// @brief Viewport images actually sent in the last turn
         std::size_t imagesInHistoryLastTurn = 0;
         std::size_t imagesKept = 0;
@@ -89,6 +169,9 @@ namespace gladius::agent::trace
         std::size_t largestToolResultTurn = 0;
 
         std::vector<ToolProfileEntry> tools;
+        std::vector<TurnProfilePoint> turnTimeline;
+        std::vector<TaskProfileEntry> tasks;
+        std::vector<ModelCacheProfileEntry> models;
 
         // Waste attribution
         std::size_t truncatedTurns = 0;
@@ -108,6 +191,41 @@ namespace gladius::agent::trace
         std::size_t truncationNudges = 0;
 
         [[nodiscard]] nlohmann::json toJson() const;
+        static AgentTraceProfile fromJson(nlohmann::json const & j);
+    };
+
+    /// @brief One recorded run inside a session's statistics history
+    struct SessionRunRecord
+    {
+        std::string runId;
+        std::string label;
+        std::int64_t timestampMs = 0;
+        AgentTraceProfile profile;
+
+        [[nodiscard]] nlohmann::json toJson() const;
+        static SessionRunRecord fromJson(nlohmann::json const & j);
+    };
+
+    /// @brief Accumulates run profiles across a Design Agent session and persists with the session
+    class SessionTraceHistory
+    {
+      public:
+        void clear();
+        void addRun(SessionRunRecord run);
+
+        [[nodiscard]] std::vector<SessionRunRecord> const & runs() const noexcept
+        {
+            return m_runs;
+        }
+
+        /// @brief Merged profile across all recorded runs in this session
+        [[nodiscard]] AgentTraceProfile aggregate() const;
+
+        [[nodiscard]] nlohmann::json toJson() const;
+        void fromJson(nlohmann::json const & j);
+
+      private:
+        std::vector<SessionRunRecord> m_runs;
     };
 
     /**

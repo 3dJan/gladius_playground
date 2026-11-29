@@ -2,6 +2,7 @@
 #include "agent/KnowledgeStore.h"
 #include "agent/SkillLoader.h"
 #include "agent/providers/FallbackProvider.h"
+#include "agent/trace/AgentTraceProfile.h"
 
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -32,12 +33,13 @@ namespace gladius::agent::tests
         class ScriptedProvider final : public IAiProvider
         {
           public:
+            std::string customName = "scripted";
             std::queue<CompletionResponse> responses;
             std::vector<CompletionRequest> capturedRequests;
 
             std::string name() const override
             {
-                return "scripted";
+                return customName;
             }
 
             coro::task<CompletionResponse> complete(CompletionRequest const & request,
@@ -1264,5 +1266,64 @@ namespace gladius::agent::tests
         EXPECT_TRUE(loader.findSkill("library-reuse").has_value());
         EXPECT_TRUE(loader.findSkill("morphological-design").has_value());
         EXPECT_FALSE(loader.summarizeForPrompt().empty());
+    }
+    TEST(AgentLoop, Run_RepeatedToolFailures_EscalatesToProblemSolverProvider)
+    {
+        // Arrange: cheap worker fails twice on a broken tool; problem solver succeeds
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"failing_tool", "Fails", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &)
+          { return nlohmann::json{{"success", false}, {"error", "bad arg"}}; });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider cheapWorker;
+        cheapWorker.customName = "cheap-model";
+        cheapWorker.responses.push(CompletionResponse{
+          "Attempt 1", {ToolCall{"c1", "failing_tool", {}}}, "tool_calls", true, ""});
+        cheapWorker.responses.push(CompletionResponse{
+          "Attempt 2", {ToolCall{"c2", "failing_tool", {}}}, "tool_calls", true, ""});
+
+        ScriptedProvider problemSolver;
+        problemSolver.customName = "expensive-model";
+        problemSolver.responses.push(
+          CompletionResponse{"Solved by stronger model.", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Solve a hard task");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        trace::AgentTraceRecorder recorder;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(conv,
+                                                  cheapWorker,
+                                                  registry,
+                                                  executor,
+                                                  ctxBuilder,
+                                                  policy,
+                                                  queue,
+                                                  limits,
+                                                  cancel,
+                                                  nullptr,
+                                                  nullptr,
+                                                  nullptr,
+                                                  &recorder,
+                                                  nullptr,
+                                                  nullptr,
+                                                  nullptr,
+                                                  &problemSolver));
+
+        // Assert
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(cheapWorker.capturedRequests.size(), 2u);
+        EXPECT_EQ(problemSolver.capturedRequests.size(), 1u);
+        auto const profile = trace::analyzeTrace(recorder.records());
+        EXPECT_EQ(profile.escalatedTurns, 1u);
+        EXPECT_EQ(profile.modelSwitches, 1u);
     }
 } // namespace gladius::agent::tests

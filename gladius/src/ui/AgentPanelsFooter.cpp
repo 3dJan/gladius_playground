@@ -51,8 +51,8 @@ namespace gladius::ui
     {
         float const size = measureControlRowHeight();
         // Attach-image, image-URL and paste-image come from renderImageControls; the rest of the
-        // idle tool row lives in renderControlRow.
-        return {size, size, size, size, size, size};
+        // idle tool row lives in renderControlRow (clear, insert-image, stats, settings).
+        return {size, size, size, size, size, size, size};
     }
 
     std::size_t AgentPanels::measureControlRows()
@@ -457,6 +457,14 @@ namespace gladius::ui
         m_replyExpanded = false;
         m_streamingBuffer.clear();
         m_workflowAnimation.reset();
+        if (!m_running.load())
+        {
+            m_liveTraceRecorder.reset();
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
+            m_sessionTraceHistory.clear();
+        }
     }
 
     void AgentPanels::renderControlRow()
@@ -482,6 +490,11 @@ namespace gladius::ui
         // Reference images attach to the next prompt. They live on this row so the composer card
         // stays a single chat field, the way the draft has it.
         renderImageControls();
+        ImGui::SameLine();
+        if (iconButton(ICON_FA_CHART_BAR, "Design Agent statistics (time, tokens, cache)"))
+        {
+            m_showStatsWindow = !m_showStatsWindow;
+        }
         ImGui::SameLine();
         if (iconButton(ICON_FA_COG, "Provider settings"))
         {

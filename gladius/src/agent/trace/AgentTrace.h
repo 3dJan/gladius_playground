@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -83,6 +85,8 @@ namespace gladius::agent::trace
                          nlohmann::json fields = {});
 
         [[nodiscard]] std::vector<nlohmann::json> const & records() const noexcept;
+        /// @brief Thread-safe copy of all records emitted so far (safe for live UI polling)
+        [[nodiscard]] std::vector<nlohmann::json> recordsSnapshot() const;
         [[nodiscard]] std::size_t recordCount() const noexcept;
         /// @brief JSONL sink path, empty when the recorder only keeps records in memory
         [[nodiscard]] std::filesystem::path const & outputFile() const noexcept
@@ -98,6 +102,7 @@ namespace gladius::agent::trace
       private:
         void emit(nlohmann::json record);
 
+        mutable std::unique_ptr<std::mutex> m_mutex = std::make_unique<std::mutex>();
         std::filesystem::path m_outputFile;
         std::ofstream m_stream;
         std::vector<nlohmann::json> m_records;

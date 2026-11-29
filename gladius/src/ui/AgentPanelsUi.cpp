@@ -138,6 +138,19 @@ namespace gladius::ui
         {
             renderProviderSettingsPanel();
         }
+        if (m_showStatsWindow)
+        {
+            agent::trace::SessionTraceHistory historyCopy;
+            {
+                std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
+                historyCopy = m_sessionTraceHistory;
+            }
+            m_statsWindow.render(m_showStatsWindow,
+                                 m_liveTraceRecorder.get(),
+                                 m_running.load(),
+                                 historyCopy,
+                                 m_providerProfiles);
+        }
         if (m_showSetupWizard)
         {
             renderProviderSetupWizard();
@@ -183,6 +196,10 @@ namespace gladius::ui
         if (headerCommands.settingsRequested)
         {
             m_showSettings = !m_showSettings;
+        }
+        if (headerCommands.statsRequested)
+        {
+            m_showStatsWindow = !m_showStatsWindow;
         }
         if (headerCommands.clearSessionRequested)
         {

@@ -81,12 +81,163 @@ namespace gladius::agent::trace
                 {"totalResultBytes", totalResultBytes}};
     }
 
+    ToolProfileEntry ToolProfileEntry::fromJson(nlohmann::json const & j)
+    {
+        ToolProfileEntry e;
+        e.name = j.value("name", "");
+        e.calls = j.value("calls", std::size_t{0});
+        e.failures = j.value("failures", std::size_t{0});
+        e.totalMs = j.value("totalMs", std::int64_t{0});
+        e.maxMs = j.value("maxMs", std::int64_t{0});
+        e.totalResultBytes = j.value("totalResultBytes", std::int64_t{0});
+        return e;
+    }
+
+    nlohmann::json TurnProfilePoint::toJson() const
+    {
+        return {{"turnIndex", turnIndex},
+                {"durationMs", durationMs},
+                {"ttftMs", ttftMs},
+                {"inputTokens", inputTokens},
+                {"cacheReadTokens", cacheReadTokens},
+                {"cacheWriteTokens", cacheWriteTokens},
+                {"outputTokens", outputTokens},
+                {"totalPromptTokens", totalPromptTokens},
+                {"cacheHitRate", cacheHitRate},
+                {"model", model},
+                {"provider", provider},
+                {"taskId", taskId},
+                {"phase", phase},
+                {"role", role},
+                {"escalated", escalated},
+                {"cacheRewind", cacheRewind}};
+    }
+
+    TurnProfilePoint TurnProfilePoint::fromJson(nlohmann::json const & j)
+    {
+        TurnProfilePoint p;
+        p.turnIndex = j.value("turnIndex", std::size_t{0});
+        p.durationMs = j.value("durationMs", std::int64_t{0});
+        p.ttftMs = j.value("ttftMs", std::int64_t{0});
+        p.inputTokens = j.value("inputTokens", std::int64_t{0});
+        p.cacheReadTokens = j.value("cacheReadTokens", std::int64_t{0});
+        p.cacheWriteTokens = j.value("cacheWriteTokens", std::int64_t{0});
+        p.outputTokens = j.value("outputTokens", std::int64_t{0});
+        p.totalPromptTokens = j.value("totalPromptTokens", std::int64_t{0});
+        p.cacheHitRate = j.value("cacheHitRate", 0.0);
+        p.model = j.value("model", "");
+        p.provider = j.value("provider", "");
+        p.taskId = j.value("taskId", "");
+        p.phase = j.value("phase", "");
+        p.role = j.value("role", "");
+        p.escalated = j.value("escalated", false);
+        p.cacheRewind = j.value("cacheRewind", false);
+        return p;
+    }
+
+    nlohmann::json TaskProfileEntry::toJson() const
+    {
+        return {{"taskId", taskId},
+                {"phase", phase},
+                {"role", role},
+                {"turns", turns},
+                {"toolCalls", toolCalls},
+                {"failedToolCalls", failedToolCalls},
+                {"totalMs", totalMs},
+                {"modelMs", modelMs},
+                {"toolMs", toolMs},
+                {"inputTokens", inputTokens},
+                {"cacheReadTokens", cacheReadTokens},
+                {"cacheWriteTokens", cacheWriteTokens},
+                {"outputTokens", outputTokens},
+                {"totalPromptTokens", totalPromptTokens},
+                {"cacheHitRate", cacheHitRate}};
+    }
+
+    TaskProfileEntry TaskProfileEntry::fromJson(nlohmann::json const & j)
+    {
+        TaskProfileEntry t;
+        t.taskId = j.value("taskId", "");
+        t.phase = j.value("phase", "");
+        t.role = j.value("role", "");
+        t.turns = j.value("turns", std::size_t{0});
+        t.toolCalls = j.value("toolCalls", std::size_t{0});
+        t.failedToolCalls = j.value("failedToolCalls", std::size_t{0});
+        t.totalMs = j.value("totalMs", std::int64_t{0});
+        t.modelMs = j.value("modelMs", std::int64_t{0});
+        t.toolMs = j.value("toolMs", std::int64_t{0});
+        t.inputTokens = j.value("inputTokens", std::int64_t{0});
+        t.cacheReadTokens = j.value("cacheReadTokens", std::int64_t{0});
+        t.cacheWriteTokens = j.value("cacheWriteTokens", std::int64_t{0});
+        t.outputTokens = j.value("outputTokens", std::int64_t{0});
+        t.totalPromptTokens = j.value("totalPromptTokens", std::int64_t{0});
+        t.cacheHitRate = j.value("cacheHitRate", 0.0);
+        return t;
+    }
+
+    nlohmann::json ModelCacheProfileEntry::toJson() const
+    {
+        return {{"model", model},
+                {"provider", provider},
+                {"turns", turns},
+                {"escalatedTurns", escalatedTurns},
+                {"totalMs", totalMs},
+                {"prefillMs", prefillMs},
+                {"generateMs", generateMs},
+                {"inputTokens", inputTokens},
+                {"cacheReadTokens", cacheReadTokens},
+                {"cacheWriteTokens", cacheWriteTokens},
+                {"outputTokens", outputTokens},
+                {"totalPromptTokens", totalPromptTokens},
+                {"cacheHitRate", cacheHitRate},
+                {"cacheMissTurns", cacheMissTurns},
+                {"cacheRewindTurns", cacheRewindTurns},
+                {"meanDecodeTokensPerSec", meanDecodeTokensPerSec}};
+    }
+
+    ModelCacheProfileEntry ModelCacheProfileEntry::fromJson(nlohmann::json const & j)
+    {
+        ModelCacheProfileEntry m;
+        m.model = j.value("model", "");
+        m.provider = j.value("provider", "");
+        m.turns = j.value("turns", std::size_t{0});
+        m.escalatedTurns = j.value("escalatedTurns", std::size_t{0});
+        m.totalMs = j.value("totalMs", std::int64_t{0});
+        m.prefillMs = j.value("prefillMs", std::int64_t{0});
+        m.generateMs = j.value("generateMs", std::int64_t{0});
+        m.inputTokens = j.value("inputTokens", std::int64_t{0});
+        m.cacheReadTokens = j.value("cacheReadTokens", std::int64_t{0});
+        m.cacheWriteTokens = j.value("cacheWriteTokens", std::int64_t{0});
+        m.outputTokens = j.value("outputTokens", std::int64_t{0});
+        m.totalPromptTokens = j.value("totalPromptTokens", std::int64_t{0});
+        m.cacheHitRate = j.value("cacheHitRate", 0.0);
+        m.cacheMissTurns = j.value("cacheMissTurns", std::size_t{0});
+        m.cacheRewindTurns = j.value("cacheRewindTurns", std::size_t{0});
+        m.meanDecodeTokensPerSec = j.value("meanDecodeTokensPerSec", 0.0);
+        return m;
+    }
+
     nlohmann::json AgentTraceProfile::toJson() const
     {
         nlohmann::json tools = nlohmann::json::array();
         for (auto const & tool : this->tools)
         {
             tools.push_back(tool.toJson());
+        }
+        nlohmann::json timelineJson = nlohmann::json::array();
+        for (auto const & pt : turnTimeline)
+        {
+            timelineJson.push_back(pt.toJson());
+        }
+        nlohmann::json tasksJson = nlohmann::json::array();
+        for (auto const & t : tasks)
+        {
+            tasksJson.push_back(t.toJson());
+        }
+        nlohmann::json modelsJson = nlohmann::json::array();
+        for (auto const & m : models)
+        {
+            modelsJson.push_back(m.toJson());
         }
         auto const pct = [wall = wallMs](std::int64_t value)
         {
@@ -128,11 +279,17 @@ namespace gladius::agent::trace
                   {"lastTurnPromptTokens", lastTurnPromptTokens},
                   {"peakTurnPromptTokens", peakTurnPromptTokens},
                   {"totalPromptTokens", totalPromptTokens},
+                  {"totalInputTokens", totalInputTokens},
+                  {"totalOutputTokens", totalOutputTokens},
+                  {"totalCacheReadTokens", totalCacheReadTokens},
+                  {"totalCacheWriteTokens", totalCacheWriteTokens},
                   {"contextTax", std::round(contextTax * 100.0) / 100.0},
                   {"promptCacheHitRate", std::round(promptCacheHitRate * 1000.0) / 1000.0},
                   {"systemPromptMutations", systemPromptMutations},
                   {"cacheMissTurns", cacheMissTurns},
                   {"cacheRewindTurns", cacheRewindTurns},
+                  {"modelSwitches", modelSwitches},
+                  {"escalatedTurns", escalatedTurns},
                   {"imagesInHistoryLastTurn", imagesInHistoryLastTurn},
                   {"imagesKept", imagesKept},
                   {"prunedMessages", prunedMessages},
@@ -141,6 +298,9 @@ namespace gladius::agent::trace
                   {"largestToolResultBytes", largestToolResultBytes},
                   {"largestToolResultTurn", largestToolResultTurn}}},
                 {"tools", std::move(tools)},
+                {"turnTimeline", std::move(timelineJson)},
+                {"tasks", std::move(tasksJson)},
+                {"models", std::move(modelsJson)},
                 {"waste",
                  {{"truncatedTurns", truncatedTurns},
                   {"failedToolCalls", failedToolCalls},
@@ -192,6 +352,11 @@ namespace gladius::agent::trace
         std::vector<std::int64_t> ttftSamples;
         std::vector<std::int64_t> toolDurations;
         std::map<std::string, ToolProfileEntry> toolEntries;
+        std::map<std::string, TaskProfileEntry> taskEntries;
+        std::map<std::string, ModelCacheProfileEntry> modelEntries;
+        std::map<std::string, std::size_t> modelDecodeCount;
+        std::map<std::string, std::int64_t> previousCacheReadByModel;
+        std::string previousModelKey;
         std::int64_t cacheReadTokens = 0;
         std::int64_t previousCacheReadTokens = 0;
         std::size_t decodableTurns = 0;
@@ -234,7 +399,9 @@ namespace gladius::agent::trace
                                                                         : 0;
 
                 std::int64_t const promptTokens = readNestedInt(record, "usage", "totalPromptTokens");
+                std::int64_t const inputTokens = readNestedInt(record, "usage", "inputTokens");
                 std::int64_t const cacheReadForTurn = readNestedInt(record, "usage", "cacheReadTokens");
+                std::int64_t const cacheWriteForTurn = readNestedInt(record, "usage", "cacheWriteTokens");
                 if (cacheReadForTurn <= 0)
                 {
                     ++profile.cacheMissTurns;
@@ -242,7 +409,8 @@ namespace gladius::agent::trace
                 // The cached prefix can only get shorter if bytes that were sent before changed. On a
                 // growing conversation that is the signature of history being rewritten in place, and
                 // it costs a full re-prefill on every one of those turns.
-                if (profile.turns > 1 && cacheReadForTurn < previousCacheReadTokens)
+                bool const isCacheRewind = profile.turns > 1 && cacheReadForTurn < previousCacheReadTokens;
+                if (isCacheRewind)
                 {
                     ++profile.cacheRewindTurns;
                 }
@@ -265,7 +433,11 @@ namespace gladius::agent::trace
                 }
                 std::int64_t const outputTokens = readNestedInt(record, "usage", "outputTokens");
                 profile.totalPromptTokens += promptTokens;
-                cacheReadTokens += readNestedInt(record, "usage", "cacheReadTokens");
+                profile.totalInputTokens += inputTokens;
+                profile.totalOutputTokens += outputTokens;
+                profile.totalCacheReadTokens += cacheReadForTurn;
+                profile.totalCacheWriteTokens += cacheWriteForTurn;
+                cacheReadTokens += cacheReadForTurn;
                 if (turnIndex == 1)
                 {
                     profile.firstTurnPromptTokens = promptTokens;
@@ -285,6 +457,106 @@ namespace gladius::agent::trace
                 {
                     profile.meanDecodeTokensPerSec += decode;
                     ++decodableTurns;
+                }
+
+                std::string const modelName = readString(record, "model");
+                std::string const providerName = readString(record, "provider");
+                std::string const roleName = readString(record, "role");
+                std::string const phaseName = readString(record, "phase");
+                std::string taskId = readString(record, "taskId");
+                if (taskId.empty())
+                {
+                    taskId = !phaseName.empty() ? phaseName : (!roleName.empty() ? roleName : "default");
+                }
+                bool const escalated = record.value("escalated", false);
+                if (escalated)
+                {
+                    ++profile.escalatedTurns;
+                }
+                std::string const modelKey = modelName.empty() ? providerName : modelName;
+                if (!previousModelKey.empty() && !modelKey.empty() && modelKey != previousModelKey)
+                {
+                    ++profile.modelSwitches;
+                }
+                if (!modelKey.empty())
+                {
+                    previousModelKey = modelKey;
+                }
+
+                TurnProfilePoint pt;
+                pt.turnIndex = static_cast<std::size_t>(turnIndex);
+                pt.durationMs = durationMs;
+                pt.ttftMs = prefillMs;
+                pt.inputTokens = inputTokens;
+                pt.cacheReadTokens = cacheReadForTurn;
+                pt.cacheWriteTokens = cacheWriteForTurn;
+                pt.outputTokens = outputTokens;
+                pt.totalPromptTokens = promptTokens;
+                pt.cacheHitRate = promptTokens > 0
+                                    ? static_cast<double>(cacheReadForTurn) / static_cast<double>(promptTokens)
+                                    : 0.0;
+                pt.model = modelName;
+                pt.provider = providerName;
+                pt.taskId = taskId;
+                pt.phase = phaseName;
+                pt.role = roleName;
+                pt.escalated = escalated;
+                pt.cacheRewind = isCacheRewind;
+                profile.turnTimeline.push_back(std::move(pt));
+
+                auto & taskEntry = taskEntries[taskId];
+                taskEntry.taskId = taskId;
+                if (taskEntry.phase.empty())
+                {
+                    taskEntry.phase = phaseName;
+                }
+                if (taskEntry.role.empty())
+                {
+                    taskEntry.role = roleName;
+                }
+                ++taskEntry.turns;
+                taskEntry.totalMs += durationMs;
+                taskEntry.modelMs += completionMs > 0 ? completionMs : durationMs - buildMs;
+                taskEntry.inputTokens += inputTokens;
+                taskEntry.cacheReadTokens += cacheReadForTurn;
+                taskEntry.cacheWriteTokens += cacheWriteForTurn;
+                taskEntry.outputTokens += outputTokens;
+                taskEntry.totalPromptTokens += promptTokens;
+
+                std::string const effectiveModel = modelKey.empty() ? "unknown" : modelKey;
+                auto & modelEntry = modelEntries[effectiveModel];
+                modelEntry.model = effectiveModel;
+                if (modelEntry.provider.empty())
+                {
+                    modelEntry.provider = providerName;
+                }
+                ++modelEntry.turns;
+                if (escalated)
+                {
+                    ++modelEntry.escalatedTurns;
+                }
+                modelEntry.totalMs += completionMs > 0 ? completionMs : durationMs;
+                modelEntry.prefillMs += std::min(prefillMs, completionMs);
+                modelEntry.generateMs += completionMs > prefillMs ? completionMs - prefillMs : 0;
+                modelEntry.inputTokens += inputTokens;
+                modelEntry.cacheReadTokens += cacheReadForTurn;
+                modelEntry.cacheWriteTokens += cacheWriteForTurn;
+                modelEntry.outputTokens += outputTokens;
+                modelEntry.totalPromptTokens += promptTokens;
+                if (cacheReadForTurn <= 0)
+                {
+                    ++modelEntry.cacheMissTurns;
+                }
+                auto prevIt = previousCacheReadByModel.find(effectiveModel);
+                if (prevIt != previousCacheReadByModel.end() && cacheReadForTurn < prevIt->second)
+                {
+                    ++modelEntry.cacheRewindTurns;
+                }
+                previousCacheReadByModel[effectiveModel] = cacheReadForTurn;
+                if (decode > 0.0)
+                {
+                    modelEntry.meanDecodeTokensPerSec += decode;
+                    ++modelDecodeCount[effectiveModel];
                 }
 
                 profile.thinkingChars += static_cast<std::size_t>(readInt(record, "thinkingChars"));
@@ -366,6 +638,21 @@ namespace gladius::agent::trace
                     profile.largestToolResultBytes = resultBytes;
                     profile.largestToolResultTurn = static_cast<std::size_t>(readInt(record, "turnIndex"));
                 }
+                std::string const toolPhase = readString(record, "phase");
+                std::string const toolRole = readString(record, "role");
+                std::string toolTaskId = readString(record, "taskId");
+                if (toolTaskId.empty())
+                {
+                    toolTaskId = !toolPhase.empty() ? toolPhase : (!toolRole.empty() ? toolRole : "default");
+                }
+                auto & taskEntry = taskEntries[toolTaskId];
+                taskEntry.taskId = toolTaskId;
+                ++taskEntry.toolCalls;
+                if (!success)
+                {
+                    ++taskEntry.failedToolCalls;
+                }
+                taskEntry.toolMs += durationMs;
             }
             else if (type == "phase")
             {
@@ -416,6 +703,52 @@ namespace gladius::agent::trace
                           return a.totalMs > b.totalMs;
                       }
                       return a.name < b.name;
+                  });
+
+        for (auto & [id, entry] : taskEntries)
+        {
+            (void) id;
+            if (entry.totalPromptTokens > 0)
+            {
+                entry.cacheHitRate = static_cast<double>(entry.cacheReadTokens)
+                                     / static_cast<double>(entry.totalPromptTokens);
+            }
+            profile.tasks.push_back(std::move(entry));
+        }
+        std::sort(profile.tasks.begin(),
+                  profile.tasks.end(),
+                  [](TaskProfileEntry const & a, TaskProfileEntry const & b)
+                  {
+                      if (a.totalMs != b.totalMs)
+                      {
+                          return a.totalMs > b.totalMs;
+                      }
+                      return a.taskId < b.taskId;
+                  });
+
+        for (auto & [key, entry] : modelEntries)
+        {
+            if (entry.totalPromptTokens > 0)
+            {
+                entry.cacheHitRate = static_cast<double>(entry.cacheReadTokens)
+                                     / static_cast<double>(entry.totalPromptTokens);
+            }
+            if (auto cntIt = modelDecodeCount.find(key);
+                cntIt != modelDecodeCount.end() && cntIt->second > 0)
+            {
+                entry.meanDecodeTokensPerSec /= static_cast<double>(cntIt->second);
+            }
+            profile.models.push_back(std::move(entry));
+        }
+        std::sort(profile.models.begin(),
+                  profile.models.end(),
+                  [](ModelCacheProfileEntry const & a, ModelCacheProfileEntry const & b)
+                  {
+                      if (a.turns != b.turns)
+                      {
+                          return a.turns > b.turns;
+                      }
+                      return a.model < b.model;
                   });
 
         if (profile.totalPromptTokens > 0 && profile.lastTurnPromptTokens > 0)
@@ -504,5 +837,349 @@ namespace gladius::agent::trace
                 << "ms, max " << tool.maxMs << "ms, failures " << tool.failures;
         }
         return out.str();
+    }
+
+    AgentTraceProfile AgentTraceProfile::fromJson(nlohmann::json const & j)
+    {
+        AgentTraceProfile p;
+        if (!j.is_object())
+        {
+            return p;
+        }
+        p.wallMs = j.value("wallMs", std::int64_t{0});
+        p.turns = j.value("turns", std::size_t{0});
+        p.toolCalls = j.value("toolCalls", std::size_t{0});
+
+        if (j.contains("timeSplit") && j["timeSplit"].is_object())
+        {
+            auto const & ts = j["timeSplit"];
+            p.contextBuildMs = ts.value("contextBuildMs", std::int64_t{0});
+            p.modelMs = ts.value("modelMs", std::int64_t{0});
+            p.modelPrefillMs = ts.value("modelPrefillMs", std::int64_t{0});
+            p.modelThinkingMs = ts.value("modelThinkingMs", std::int64_t{0});
+            p.modelGenerateMs = ts.value("modelGenerateMs", std::int64_t{0});
+            p.toolMs = ts.value("toolMs", std::int64_t{0});
+            p.harnessMs = ts.value("harnessMs", std::int64_t{0});
+            p.unaccountedMs = ts.value("unaccountedMs", std::int64_t{0});
+        }
+        if (j.contains("turnTimings") && j["turnTimings"].is_object())
+        {
+            auto const & tt = j["turnTimings"];
+            p.turnDurationP50Ms = tt.value("durationP50Ms", std::int64_t{0});
+            p.turnDurationP95Ms = tt.value("durationP95Ms", std::int64_t{0});
+            p.turnDurationMaxMs = tt.value("durationMaxMs", std::int64_t{0});
+            p.ttftP50Ms = tt.value("ttftP50Ms", std::int64_t{0});
+            p.ttftP95Ms = tt.value("ttftP95Ms", std::int64_t{0});
+            p.meanDecodeTokensPerSec = tt.value("meanDecodeTokensPerSec", 0.0);
+            p.meanPrefillTokensPerSec = tt.value("meanPrefillTokensPerSec", 0.0);
+            p.thinkingChars = tt.value("thinkingChars", std::size_t{0});
+            p.textChars = tt.value("textChars", std::size_t{0});
+            p.toolJsonChars = tt.value("toolJsonChars", std::size_t{0});
+        }
+        if (j.contains("context") && j["context"].is_object())
+        {
+            auto const & ctx = j["context"];
+            p.firstTurnPromptTokens = ctx.value("firstTurnPromptTokens", std::int64_t{0});
+            p.lastTurnPromptTokens = ctx.value("lastTurnPromptTokens", std::int64_t{0});
+            p.peakTurnPromptTokens = ctx.value("peakTurnPromptTokens", std::int64_t{0});
+            p.totalPromptTokens = ctx.value("totalPromptTokens", std::int64_t{0});
+            p.totalInputTokens = ctx.value("totalInputTokens", std::int64_t{0});
+            p.totalOutputTokens = ctx.value("totalOutputTokens", std::int64_t{0});
+            p.totalCacheReadTokens = ctx.value("totalCacheReadTokens", std::int64_t{0});
+            p.totalCacheWriteTokens = ctx.value("totalCacheWriteTokens", std::int64_t{0});
+            p.contextTax = ctx.value("contextTax", 0.0);
+            p.promptCacheHitRate = ctx.value("promptCacheHitRate", 0.0);
+            p.systemPromptMutations = ctx.value("systemPromptMutations", std::size_t{0});
+            p.cacheMissTurns = ctx.value("cacheMissTurns", std::size_t{0});
+            p.cacheRewindTurns = ctx.value("cacheRewindTurns", std::size_t{0});
+            p.modelSwitches = ctx.value("modelSwitches", std::size_t{0});
+            p.escalatedTurns = ctx.value("escalatedTurns", std::size_t{0});
+            p.imagesInHistoryLastTurn = ctx.value("imagesInHistoryLastTurn", std::size_t{0});
+            p.imagesKept = ctx.value("imagesKept", std::size_t{0});
+            p.prunedMessages = ctx.value("prunedMessages", std::size_t{0});
+            p.historyPrunes = ctx.value("historyPrunes", std::size_t{0});
+            if (ctx.contains("promptBytesByComponent") && ctx["promptBytesByComponent"].is_object())
+            {
+                p.promptBytesByComponent = ctx["promptBytesByComponent"];
+            }
+            p.largestToolResultBytes = ctx.value("largestToolResultBytes", std::int64_t{0});
+            p.largestToolResultTurn = ctx.value("largestToolResultTurn", std::size_t{0});
+        }
+        if (j.contains("tools") && j["tools"].is_array())
+        {
+            for (auto const & item : j["tools"])
+            {
+                p.tools.push_back(ToolProfileEntry::fromJson(item));
+            }
+        }
+        if (j.contains("turnTimeline") && j["turnTimeline"].is_array())
+        {
+            for (auto const & item : j["turnTimeline"])
+            {
+                p.turnTimeline.push_back(TurnProfilePoint::fromJson(item));
+            }
+        }
+        if (j.contains("tasks") && j["tasks"].is_array())
+        {
+            for (auto const & item : j["tasks"])
+            {
+                p.tasks.push_back(TaskProfileEntry::fromJson(item));
+            }
+        }
+        if (j.contains("models") && j["models"].is_array())
+        {
+            for (auto const & item : j["models"])
+            {
+                p.models.push_back(ModelCacheProfileEntry::fromJson(item));
+            }
+        }
+        if (j.contains("waste") && j["waste"].is_object())
+        {
+            auto const & w = j["waste"];
+            p.truncatedTurns = w.value("truncatedTurns", std::size_t{0});
+            p.failedToolCalls = w.value("failedToolCalls", std::size_t{0});
+            p.deniedToolCalls = w.value("deniedToolCalls", std::size_t{0});
+            p.turnsAfterFailure = w.value("turnsAfterFailure", std::size_t{0});
+            p.turnsAfterFailureMs = w.value("turnsAfterFailureMs", std::int64_t{0});
+            p.turnsAfterFailurePromptTokens = w.value("turnsAfterFailurePromptTokens", std::int64_t{0});
+            p.turnsWithoutToolCalls = w.value("turnsWithoutToolCalls", std::size_t{0});
+            p.readOnlyTurnsMs = w.value("readOnlyTurnsMs", std::int64_t{0});
+            p.judgeMs = w.value("judgeMs", std::int64_t{0});
+            p.mutatingToolCalls = w.value("mutatingToolCalls", std::size_t{0});
+            p.autonomousNudges = w.value("autonomousNudges", std::size_t{0});
+            p.truncationNudges = w.value("truncationNudges", std::size_t{0});
+        }
+        return p;
+    }
+
+    nlohmann::json SessionRunRecord::toJson() const
+    {
+        return {{"runId", runId},
+                {"label", label},
+                {"timestampMs", timestampMs},
+                {"profile", profile.toJson()}};
+    }
+
+    SessionRunRecord SessionRunRecord::fromJson(nlohmann::json const & j)
+    {
+        SessionRunRecord r;
+        r.runId = j.value("runId", "");
+        r.label = j.value("label", "");
+        r.timestampMs = j.value("timestampMs", std::int64_t{0});
+        if (j.contains("profile"))
+        {
+            r.profile = AgentTraceProfile::fromJson(j["profile"]);
+        }
+        return r;
+    }
+
+    void SessionTraceHistory::clear()
+    {
+        m_runs.clear();
+    }
+
+    void SessionTraceHistory::addRun(SessionRunRecord run)
+    {
+        m_runs.push_back(std::move(run));
+    }
+
+    AgentTraceProfile SessionTraceHistory::aggregate() const
+    {
+        AgentTraceProfile agg;
+        std::map<std::string, ToolProfileEntry> toolMap;
+        std::map<std::string, TaskProfileEntry> taskMap;
+        std::map<std::string, ModelCacheProfileEntry> modelMap;
+        std::size_t turnOffset = 0;
+
+        for (auto const & run : m_runs)
+        {
+            auto const & p = run.profile;
+            agg.wallMs += p.wallMs;
+            agg.turns += p.turns;
+            agg.toolCalls += p.toolCalls;
+            agg.contextBuildMs += p.contextBuildMs;
+            agg.modelMs += p.modelMs;
+            agg.modelPrefillMs += p.modelPrefillMs;
+            agg.modelThinkingMs += p.modelThinkingMs;
+            agg.modelGenerateMs += p.modelGenerateMs;
+            agg.toolMs += p.toolMs;
+            agg.harnessMs += p.harnessMs;
+            agg.unaccountedMs += p.unaccountedMs;
+
+            agg.turnDurationMaxMs = std::max(agg.turnDurationMaxMs, p.turnDurationMaxMs);
+            if (agg.firstTurnPromptTokens == 0)
+            {
+                agg.firstTurnPromptTokens = p.firstTurnPromptTokens;
+            }
+            if (p.lastTurnPromptTokens > 0)
+            {
+                agg.lastTurnPromptTokens = p.lastTurnPromptTokens;
+            }
+            agg.peakTurnPromptTokens = std::max(agg.peakTurnPromptTokens, p.peakTurnPromptTokens);
+            agg.totalPromptTokens += p.totalPromptTokens;
+            agg.totalInputTokens += p.totalInputTokens;
+            agg.totalOutputTokens += p.totalOutputTokens;
+            agg.totalCacheReadTokens += p.totalCacheReadTokens;
+            agg.totalCacheWriteTokens += p.totalCacheWriteTokens;
+            agg.systemPromptMutations += p.systemPromptMutations;
+            agg.cacheMissTurns += p.cacheMissTurns;
+            agg.cacheRewindTurns += p.cacheRewindTurns;
+            agg.modelSwitches += p.modelSwitches;
+            agg.escalatedTurns += p.escalatedTurns;
+            agg.imagesKept += p.imagesKept;
+            agg.prunedMessages += p.prunedMessages;
+            agg.historyPrunes += p.historyPrunes;
+            agg.truncatedTurns += p.truncatedTurns;
+            agg.failedToolCalls += p.failedToolCalls;
+            agg.deniedToolCalls += p.deniedToolCalls;
+            agg.turnsAfterFailure += p.turnsAfterFailure;
+            agg.turnsAfterFailureMs += p.turnsAfterFailureMs;
+            agg.turnsAfterFailurePromptTokens += p.turnsAfterFailurePromptTokens;
+            agg.readOnlyTurnsMs += p.readOnlyTurnsMs;
+            agg.judgeMs += p.judgeMs;
+            agg.turnsWithoutToolCalls += p.turnsWithoutToolCalls;
+            agg.mutatingToolCalls += p.mutatingToolCalls;
+            agg.autonomousNudges += p.autonomousNudges;
+            agg.truncationNudges += p.truncationNudges;
+
+            for (auto pt : p.turnTimeline)
+            {
+                pt.turnIndex += turnOffset;
+                agg.turnTimeline.push_back(std::move(pt));
+            }
+            turnOffset += p.turns;
+
+            for (auto const & tool : p.tools)
+            {
+                auto & dst = toolMap[tool.name];
+                dst.name = tool.name;
+                dst.calls += tool.calls;
+                dst.failures += tool.failures;
+                dst.totalMs += tool.totalMs;
+                dst.maxMs = std::max(dst.maxMs, tool.maxMs);
+                dst.totalResultBytes += tool.totalResultBytes;
+            }
+            for (auto const & task : p.tasks)
+            {
+                auto & dst = taskMap[task.taskId];
+                dst.taskId = task.taskId;
+                if (dst.phase.empty())
+                {
+                    dst.phase = task.phase;
+                }
+                if (dst.role.empty())
+                {
+                    dst.role = task.role;
+                }
+                dst.turns += task.turns;
+                dst.toolCalls += task.toolCalls;
+                dst.failedToolCalls += task.failedToolCalls;
+                dst.totalMs += task.totalMs;
+                dst.modelMs += task.modelMs;
+                dst.toolMs += task.toolMs;
+                dst.inputTokens += task.inputTokens;
+                dst.cacheReadTokens += task.cacheReadTokens;
+                dst.cacheWriteTokens += task.cacheWriteTokens;
+                dst.outputTokens += task.outputTokens;
+                dst.totalPromptTokens += task.totalPromptTokens;
+            }
+            for (auto const & mdl : p.models)
+            {
+                auto & dst = modelMap[mdl.model];
+                dst.model = mdl.model;
+                if (dst.provider.empty())
+                {
+                    dst.provider = mdl.provider;
+                }
+                dst.turns += mdl.turns;
+                dst.escalatedTurns += mdl.escalatedTurns;
+                dst.totalMs += mdl.totalMs;
+                dst.prefillMs += mdl.prefillMs;
+                dst.generateMs += mdl.generateMs;
+                dst.inputTokens += mdl.inputTokens;
+                dst.cacheReadTokens += mdl.cacheReadTokens;
+                dst.cacheWriteTokens += mdl.cacheWriteTokens;
+                dst.outputTokens += mdl.outputTokens;
+                dst.totalPromptTokens += mdl.totalPromptTokens;
+                dst.cacheMissTurns += mdl.cacheMissTurns;
+                dst.cacheRewindTurns += mdl.cacheRewindTurns;
+            }
+        }
+
+        if (agg.totalPromptTokens > 0)
+        {
+            agg.promptCacheHitRate =
+              static_cast<double>(agg.totalCacheReadTokens) / static_cast<double>(agg.totalPromptTokens);
+        }
+        if (agg.lastTurnPromptTokens > 0 && agg.totalPromptTokens > 0)
+        {
+            agg.contextTax =
+              static_cast<double>(agg.totalPromptTokens) / static_cast<double>(agg.lastTurnPromptTokens);
+        }
+
+        for (auto & [k, v] : toolMap)
+        {
+            (void) k;
+            agg.tools.push_back(std::move(v));
+        }
+        std::sort(agg.tools.begin(),
+                  agg.tools.end(),
+                  [](ToolProfileEntry const & a, ToolProfileEntry const & b)
+                  { return a.totalMs > b.totalMs; });
+
+        for (auto & [k, v] : taskMap)
+        {
+            (void) k;
+            if (v.totalPromptTokens > 0)
+            {
+                v.cacheHitRate = static_cast<double>(v.cacheReadTokens)
+                                 / static_cast<double>(v.totalPromptTokens);
+            }
+            agg.tasks.push_back(std::move(v));
+        }
+        std::sort(agg.tasks.begin(),
+                  agg.tasks.end(),
+                  [](TaskProfileEntry const & a, TaskProfileEntry const & b)
+                  { return a.totalMs > b.totalMs; });
+
+        for (auto & [k, v] : modelMap)
+        {
+            (void) k;
+            if (v.totalPromptTokens > 0)
+            {
+                v.cacheHitRate = static_cast<double>(v.cacheReadTokens)
+                                 / static_cast<double>(v.totalPromptTokens);
+            }
+            agg.models.push_back(std::move(v));
+        }
+        std::sort(agg.models.begin(),
+                  agg.models.end(),
+                  [](ModelCacheProfileEntry const & a, ModelCacheProfileEntry const & b)
+                  { return a.turns > b.turns; });
+
+        return agg;
+    }
+
+    nlohmann::json SessionTraceHistory::toJson() const
+    {
+        nlohmann::json arr = nlohmann::json::array();
+        for (auto const & run : m_runs)
+        {
+            arr.push_back(run.toJson());
+        }
+        return arr;
+    }
+
+    void SessionTraceHistory::fromJson(nlohmann::json const & j)
+    {
+        m_runs.clear();
+        if (!j.is_array())
+        {
+            return;
+        }
+        for (auto const & item : j)
+        {
+            m_runs.push_back(SessionRunRecord::fromJson(item));
+        }
     }
 } // namespace gladius::agent::trace

@@ -64,35 +64,39 @@ namespace gladius::ui
             return std::make_unique<agent::OpenAiProvider>(std::move(config));
         }
 
-#ifndef __EMSCRIPTEN__
-        /**
-         * @brief Creates a run recorder when `GLADIUS_AGENT_TRACE` names an output file.
-         * @details Lets an interactive session produce the same trace the benchmark writes, so a
-         *          harness problem seen live can be profiled without re-running it as a test.
-         */
+        /// @brief Creates an always-on run recorder, with optional JSONL sink when `GLADIUS_AGENT_TRACE` is set
         std::unique_ptr<agent::trace::AgentTraceRecorder> makeSessionTraceRecorder()
         {
-            char const * const path = std::getenv("GLADIUS_AGENT_TRACE");
-            if (path == nullptr || *path == '\0')
+            std::filesystem::path outputPath;
+#ifndef __EMSCRIPTEN__
+            if (char const * const path = std::getenv("GLADIUS_AGENT_TRACE");
+                path != nullptr && *path != '\0')
             {
-                return nullptr;
+                outputPath = std::filesystem::path{path};
             }
-            auto recorder =
-              std::make_unique<agent::trace::AgentTraceRecorder>(std::filesystem::path{path});
+#endif
+            auto recorder = std::make_unique<agent::trace::AgentTraceRecorder>(std::move(outputPath));
+#ifndef __EMSCRIPTEN__
             if (char const * const dump = std::getenv("GLADIUS_AGENT_TRACE_PROMPT");
                 dump != nullptr && *dump == '1')
             {
                 recorder->setPromptDumpEnabled(true);
             }
+#endif
             recorder->setRunId("interactive");
             recorder->recordRunMeta({{"source", "interactive"}});
             return recorder;
         }
 
+#ifndef __EMSCRIPTEN__
         /// @brief Writes the Perfetto timeline and logs the profile of an interactive session trace
         void finishSessionTrace(agent::trace::AgentTraceRecorder & recorder)
         {
-            auto const profile = agent::trace::analyzeTrace(recorder.records());
+            if (recorder.outputFile().empty())
+            {
+                return;
+            }
+            auto const profile = agent::trace::analyzeTrace(recorder.recordsSnapshot());
             std::string timelineError;
             recorder.writeTimeline(recorder.timelinePath(), timelineError);
             std::clog << "[agent-trace] " << agent::trace::formatProfileSummary(profile) << '\n';
@@ -228,7 +232,9 @@ namespace gladius::ui
         // thread and the browser coroutine both get the finished list and never look a key up
         // from a settings object.
         auto const resolvedCandidates = buildRunCandidates();
+        auto const orchestratorCandidates = buildOrchestratorCandidates();
         auto const profilesCopy = m_providerProfiles;
+        m_liveTraceRecorder = makeSessionTraceRecorder();
         int const legacyProviderIdx = m_providerIndex;
         agent::ProviderConfig legacyCfg;
         legacyCfg.endpoint = m_endpointBuf;
@@ -262,6 +268,7 @@ namespace gladius::ui
            selections = std::move(selections),
            profilesCopy = std::move(profilesCopy),
            resolvedCandidates = std::move(resolvedCandidates),
+           orchestratorCandidates = std::move(orchestratorCandidates),
            legacyCfg = std::move(legacyCfg),
            legacyProviderIdx,
            promptForKnowledge = std::move(promptForKnowledge)]() {
@@ -280,6 +287,18 @@ namespace gladius::ui
               }
 
               agent::FallbackProvider provider(std::move(candidates));
+              std::unique_ptr<agent::FallbackProvider> orchestratorProvider;
+              if (!orchestratorCandidates.empty())
+              {
+                  std::vector<agent::FallbackProvider::Candidate> orchCands;
+                  for (auto & rc : orchestratorCandidates)
+                  {
+                      orchCands.push_back(agent::FallbackProvider::Candidate{
+                        rc.label, makeProvider(rc.apiType, std::move(rc.config))});
+                  }
+                  orchestratorProvider =
+                    std::make_unique<agent::FallbackProvider>(std::move(orchCands));
+              }
               agent::AgentLimits runLimits = m_limits;
               if (!selections.empty())
               {
@@ -336,7 +355,7 @@ namespace gladius::ui
                       m_toolCtx->visualJudge = {};
                   }
               }
-              auto trace = makeSessionTraceRecorder();
+              auto * trace = m_liveTraceRecorder.get();
               agent::AgentRunResult const runResult = coro::sync_wait(loop.run(
                 m_conversation,
                 provider,
@@ -360,7 +379,7 @@ namespace gladius::ui
                     co_return ok;
                 },
                 [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
-                trace.get(),
+                trace,
                 &m_runControl,
                 [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
                     if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
@@ -371,7 +390,8 @@ namespace gladius::ui
                     }
                     return std::nullopt;
                 },
-                &m_steering));
+                &m_steering,
+                orchestratorProvider.get()));
               if (m_toolCtx != nullptr)
               {
                   m_toolCtx->visualJudge = {};
@@ -385,6 +405,21 @@ namespace gladius::ui
               if (trace != nullptr)
               {
                   finishSessionTrace(*trace);
+                  agent::trace::SessionRunRecord runRec;
+                  runRec.runId = "run_" + std::to_string(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count());
+                  runRec.label = promptForKnowledge.size() > 40
+                                   ? (promptForKnowledge.substr(0, 37) + "...")
+                                   : (promptForKnowledge.empty() ? "Design run" : promptForKnowledge);
+                  runRec.timestampMs =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+                  runRec.profile = agent::trace::analyzeTrace(trace->recordsSnapshot());
+                  std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
+                  m_sessionTraceHistory.addRun(std::move(runRec));
               }
               publishUiSnapshot();
               m_running.store(false);
@@ -503,6 +538,19 @@ namespace gladius::ui
                 m_toolCtx->visualJudge = {};
             }
         }
+        auto const orchestratorCandidates = buildOrchestratorCandidates();
+        std::unique_ptr<agent::FallbackProvider> orchestratorProvider;
+        if (!orchestratorCandidates.empty())
+        {
+            std::vector<agent::FallbackProvider::Candidate> orchCands;
+            for (auto & rc : orchestratorCandidates)
+            {
+                orchCands.push_back(agent::FallbackProvider::Candidate{
+                  rc.label, makeProvider(rc.apiType, std::move(rc.config))});
+            }
+            orchestratorProvider = std::make_unique<agent::FallbackProvider>(std::move(orchCands));
+        }
+        auto * trace = m_liveTraceRecorder.get();
         agent::AgentRunResult const runResult = co_await loop.run(
           m_conversation,
           provider,
@@ -518,7 +566,7 @@ namespace gladius::ui
               co_return co_await WebConfirmAwaitable{this};
           },
           [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
-          nullptr,
+          trace,
           &m_runControl,
           [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
               if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
@@ -529,7 +577,25 @@ namespace gladius::ui
               }
               return std::nullopt;
           },
-          &m_steering);
+          &m_steering,
+          orchestratorProvider.get());
+        if (trace != nullptr)
+        {
+            agent::trace::SessionRunRecord runRec;
+            runRec.runId = "web_run_" + std::to_string(
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count());
+            runRec.label = promptForKnowledge.size() > 40
+                             ? (promptForKnowledge.substr(0, 37) + "...")
+                             : (promptForKnowledge.empty() ? "Design run" : promptForKnowledge);
+            runRec.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::system_clock::now().time_since_epoch())
+                                   .count();
+            runRec.profile = agent::trace::analyzeTrace(trace->recordsSnapshot());
+            std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
+            m_sessionTraceHistory.addRun(std::move(runRec));
+        }
         if (m_toolCtx != nullptr)
         {
             m_toolCtx->visualJudge = {};

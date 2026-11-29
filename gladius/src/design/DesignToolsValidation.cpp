@@ -378,14 +378,38 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "Projection must be orthographic or perspective"}};
               }
-              auto const capture = ctx.captureViewport(w, h, cam, projectionMode);
+              ViewportCaptureResult capture;
+              bool fromCache = false;
+              for (auto const & entry : ctx.cache.viewportCache)
+              {
+                  if (entry.revision == ctx.cache.assemblyRevision && entry.width == w
+                      && entry.height == h && entry.cameraPreset == cam
+                      && entry.projection == projectionMode)
+                  {
+                      capture = entry.result;
+                      fromCache = true;
+                      break;
+                  }
+              }
+              if (!fromCache)
+              {
+                  capture = ctx.captureViewport(w, h, cam, projectionMode);
+                  if (!capture.png.empty())
+                  {
+                      ctx.cache.viewportCache.push_back(
+                        {ctx.cache.assemblyRevision, w, h, cam, projectionMode, capture});
+                  }
+              }
               if (capture.png.empty())
               {
                   return {{"success", false},
                           {"error", capture.error.empty() ? "Viewport capture returned empty image"
                                                           : capture.error}};
               }
-              ++ctx.viewportReviewsUsed;
+              if (!fromCache)
+              {
+                  ++ctx.viewportReviewsUsed;
+              }
               if (!targetVariantId.empty())
               {
                   ctx.graph.setVariantPreview(targetVariantId, capture.png);

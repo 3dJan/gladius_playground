@@ -107,6 +107,33 @@ namespace gladius::design
         nlohmann::json evidence = nlohmann::json::object();
     };
 
+    /// @brief Revision-keyed intermediate cache for read-only tool queries and viewport captures
+    struct DesignToolCache
+    {
+        std::uint64_t assemblyRevision = 0;
+        std::uint64_t cachedSnippetRevision = 0;
+        std::string cachedProgramSnippet;
+        std::uint64_t cachedSummaryRevision = 0;
+        nlohmann::json cachedModelSummary;
+
+        struct ViewportCacheEntry
+        {
+            std::uint64_t revision = 0;
+            int width = 0;
+            int height = 0;
+            std::string cameraPreset;
+            compute::ProjectionMode projection = compute::ProjectionMode::Orthographic;
+            ViewportCaptureResult result;
+        };
+        std::vector<ViewportCacheEntry> viewportCache;
+
+        void invalidate() noexcept
+        {
+            ++assemblyRevision;
+            viewportCache.clear();
+        }
+    };
+
     /// @brief Shared context for design-space, transaction, checkpoint, and evaluation tools
     struct DesignToolContext
     {
@@ -148,6 +175,8 @@ namespace gladius::design
         std::function<void()> onDesignStateChanged{};
         /// @brief Optional interactive rubric vision judge evaluated during finish_design
         VisualJudgeCallback visualJudge{};
+        /// @brief Intermediate result cache invalidated on model mutations
+        DesignToolCache cache{};
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

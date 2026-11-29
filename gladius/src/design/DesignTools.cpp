@@ -24,7 +24,8 @@ namespace gladius::design
                                                               "import_library_item",
                                                               "inspect_plane_intersection",
                                                               "list_library_items",
-                                                              "set_program_snippet"};
+                                                              "set_program_snippet",
+                                                              "set_program_snippets"};
 
         /// @brief Requirement engineer: writes requirements and the acceptance checklist only
         constexpr char const * const kRequirementsSurface[] = {"add_requirement",
@@ -67,6 +68,7 @@ namespace gladius::design
                                                             "measure_thickness",
                                                             "report_component",
                                                             "set_program_snippet",
+                                                            "set_program_snippets",
                                                             "update_todo_item"};
 
         /// @brief Review gate: reads, one capture and verdicts; geometry stays untouched

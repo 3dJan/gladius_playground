@@ -330,6 +330,67 @@ namespace gladius::ui
         }
 
         ImGui::Separator();
+        ImGui::Text("Dual-Model Routing (Cost & Cache Optimization)");
+        std::string orchPreview = "Same as Primary (no escalation)";
+        if (!m_orchestratorSelection.profileId.empty() && !m_orchestratorSelection.model.empty())
+        {
+            std::string profName = m_orchestratorSelection.profileId;
+            for (auto const & prof : m_providerProfiles)
+            {
+                if (prof.id == m_orchestratorSelection.profileId)
+                {
+                    profName = prof.name;
+                    break;
+                }
+            }
+            orchPreview = profName + " / " + m_orchestratorSelection.model;
+        }
+        if (ImGui::BeginCombo("Orchestrator / Solver", orchPreview.c_str()))
+        {
+            bool const noneSelected = m_orchestratorSelection.model.empty();
+            if (ImGui::Selectable("Same as Primary (no escalation)", noneSelected))
+            {
+                m_orchestratorSelection = {};
+                saveSettings();
+            }
+            for (auto const & prof : m_providerProfiles)
+            {
+                std::vector<std::string> availModels;
+                for (auto const & mdl : prof.models)
+                {
+                    if (isModelUsable(prof, mdl))
+                    {
+                        availModels.push_back(mdl);
+                    }
+                }
+                if (availModels.empty())
+                {
+                    continue;
+                }
+                ImGui::PushID(prof.id.c_str());
+                ImGui::SeparatorText(prof.name.c_str());
+                for (auto const & mdl : availModels)
+                {
+                    agent::ModelSelection const sel{prof.id, mdl};
+                    bool const selected = (sel == m_orchestratorSelection);
+                    if (ImGui::Selectable(mdl.c_str(), selected))
+                    {
+                        m_orchestratorSelection = sel;
+                        saveSettings();
+                    }
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip(
+              "Optional stronger/expensive model used for Orchestrator roles (Requirements, "
+              "Decomposition, Review) and escalated retries when the cheap Primary model gets stuck.");
+        }
+
+        ImGui::Separator();
         ImGui::Text("Image Generation Provider");
         int imgApiType = static_cast<int>(m_imageProviderConfig.apiType);
         char const * imgApiTypes[] = {

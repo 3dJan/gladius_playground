@@ -85,12 +85,18 @@ namespace gladius::agent
         std::size_t pruneChunkMessages = 32;
         /// @brief Estimated history token cap derived from the active model's contextLength; 0 is unlimited
         std::size_t maxContextTokens = 0;
+        /// @brief Maximum images retained before oldest images are compacted in chunks; 0 is unlimited
+        std::size_t maxImagesInHistory = 0;
+        /// @brief Number of oldest images replaced with a text placeholder per compaction step
+        std::size_t imagePruneChunk = 2;
     };
 
     /// @brief What a build() kept or dropped, so the caller can put it in the trace
     struct ContextBuildStats
     {
         std::size_t imagesKept = 0;
+        /// @brief Older images replaced with a compact text placeholder to save prompt tokens
+        std::size_t imagesCompacted = 0;
         /// @brief Conversation messages actually sent
         std::size_t messagesSent = 0;
         /// @brief Oldest messages dropped because the history budget was exceeded

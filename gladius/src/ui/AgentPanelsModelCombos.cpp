@@ -166,6 +166,10 @@ namespace gladius::ui
                 {
                     text += "\nPrice info not queried";
                 }
+                if (!m_orchestratorSelection.model.empty() && sel == m_primarySelection)
+                {
+                    text += "\nOrchestrator/Solver: " + m_orchestratorSelection.model;
+                }
                 ImGui::SetTooltip("%s", text.c_str());
                 break;
             }

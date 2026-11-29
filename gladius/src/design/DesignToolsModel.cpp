@@ -7,6 +7,7 @@
 #include "../ExpressionParser.h"
 #include "../ExpressionToGraphConverter.h"
 #include "../ProgramSnippetApplier.h"
+#include "../agent/Conversation.h"
 #include "../io/3mf/VolumetricScaffold.h"
 #include "../nodes/Assembly.h"
 #include "../nodes/GraphOptimizer.h"
@@ -75,6 +76,10 @@ namespace gladius::design::detail
               }
               auto const assemblyToken = ctx.document->waitForAssemblyToken();
               bool const ok = ctx.transactions.rollbackEdit(*ctx.document->getAssembly());
+              if (ok)
+              {
+                  ctx.cache.invalidate();
+              }
               return ok ? nlohmann::json{{"success", true}}
                         : nlohmann::json{{"success", false}, {"error", "No active transaction"}};
           });
@@ -129,6 +134,10 @@ namespace gladius::design::detail
               std::string const id = args.value("checkpointId", "");
               auto const assemblyToken = ctx.document->waitForAssemblyToken();
               bool const ok = ctx.checkpoints.restoreCheckpoint(id, *ctx.document->getAssembly());
+              if (ok)
+              {
+                  ctx.cache.invalidate();
+              }
               return ok ? nlohmann::json{{"success", true}, {"checkpointId", id}}
                         : nlohmann::json{{"success", false}, {"error", "Unknown checkpointId: " + id}};
           });
@@ -143,6 +152,14 @@ namespace gladius::design::detail
               if (!ctx.document || !ctx.document->getAssembly())
               {
                   return {{"success", false}, {"error", "No active document"}};
+              }
+              bool const withBounds = args.value("bounds", false);
+              if (!withBounds && ctx.cache.cachedSummaryRevision == ctx.cache.assemblyRevision
+                  && ctx.cache.cachedModelSummary.is_object())
+              {
+                  nlohmann::json cached = ctx.cache.cachedModelSummary;
+                  cached["cached"] = true;
+                  return cached;
               }
               auto const assembly = ctx.document->getAssembly();
               nlohmann::json funcs = nlohmann::json::array();
@@ -164,7 +181,7 @@ namespace gladius::design::detail
               // Function counts alone cannot tell the model whether anything will be visible, which
               // is why the scene facts ride along. The bounds probe samples the whole model on the
               // GPU, so it stays behind an explicit flag.
-              auto const facts = collectRenderabilityFacts(ctx.document, args.value("bounds", false));
+              auto const facts = collectRenderabilityFacts(ctx.document, withBounds);
               nlohmann::json res = {{"success", true},
                                     {"functionCount", funcs.size()},
                                     {"functions", std::move(funcs)},
@@ -182,6 +199,11 @@ namespace gladius::design::detail
               if (!facts.isRenderable())
               {
                   res["notRenderedBecause"] = facts.blockersAsText();
+              }
+              if (!withBounds)
+              {
+                  ctx.cache.cachedSummaryRevision = ctx.cache.assemblyRevision;
+                  ctx.cache.cachedModelSummary = res;
               }
               return res;
           });
@@ -306,6 +328,7 @@ namespace gladius::design::detail
                   ctx.document->refreshModelBlocking();
                   ctx.document->markFileAsChanged();
                   ctx.document->signalStructuralEdit();
+                  ctx.cache.invalidate();
                   if (ctx.onDocumentModified)
                   {
                       ctx.onDocumentModified();
@@ -355,10 +378,18 @@ namespace gladius::design::detail
               }
               auto const assembly = ctx.document->getAssembly();
               std::string snippet;
+              if (ctx.cache.cachedSnippetRevision == ctx.cache.assemblyRevision
+                  && !ctx.cache.cachedProgramSnippet.empty())
+              {
+                  snippet = ctx.cache.cachedProgramSnippet;
+              }
+              else
               {
                   // Token: the listing conversion traverses every function graph.
                   auto const assemblyToken = ctx.document->waitForAssemblyToken();
                   snippet = ExpressionToGraphConverter::convertProgramToSnippet(*assembly);
+                  ctx.cache.cachedSnippetRevision = ctx.cache.assemblyRevision;
+                  ctx.cache.cachedProgramSnippet = snippet;
               }
               std::vector<std::string> wanted;
               if (args.contains("functions") && args["functions"].is_array())
@@ -452,6 +483,7 @@ namespace gladius::design::detail
                   ctx.document->refreshModelBlocking();
                   ctx.document->markFileAsChanged();
                   ctx.document->signalStructuralEdit();
+                  ctx.cache.invalidate();
                   if (ctx.onDocumentModified)
                   {
                       ctx.onDocumentModified();
@@ -486,6 +518,243 @@ namespace gladius::design::detail
                   return {{"success", true},
                           {"appliedFunctions", appliedCount},
                           {"appliedNames", appliedNames}};
+              }
+              catch (std::exception const & ex)
+              {
+                  return {{"success", false}, {"error", ex.what()}};
+              }
+          });
+
+        registry.registerSyncTool(
+          {"set_program_snippets",
+           "Apply multiple implicit geometry program snippets together in a single rebuild pass, "
+           "optionally wiring the output chain and capturing a viewport preview in the same call.",
+           {{"type", "object"},
+            {"required", {"snippets"}},
+            {"properties",
+             {{"snippets",
+               {{"type", "array"},
+                {"items",
+                 {{"type", "string"},
+                  {"description",
+                   "Program snippet block starting with `// Function: <name> (ID: <n>)`"}}}}},
+              {"ensureOutputChain", {{"type", "boolean"}}},
+              {"functionId", {{"type", "integer"}}},
+              {"minPoint", {{"type", "array"}, {"items", {{"type", "number"}}}}},
+              {"maxPoint", {{"type", "array"}, {"items", {{"type", "number"}}}}},
+              {"captureViewport", {{"type", "boolean"}}},
+              {"camera", {{"type", "string"}}},
+              {"width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1024}}},
+              {"height", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1024}}}}}},
+           tools::ToolPolicy::ModelModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document || !ctx.document->getAssembly())
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              if (!args.contains("snippets") || !args["snippets"].is_array()
+                  || args["snippets"].empty())
+              {
+                  return {{"success", false},
+                          {"error", "snippets must be a non-empty array of snippet strings"}};
+              }
+
+              std::string combined;
+              for (auto const & entry : args["snippets"])
+              {
+                  std::string part;
+                  if (entry.is_string())
+                  {
+                      part = entry.get<std::string>();
+                  }
+                  else if (entry.is_object() && entry.contains("snippet")
+                           && entry["snippet"].is_string())
+                  {
+                      part = entry["snippet"].get<std::string>();
+                  }
+                  if (!part.empty())
+                  {
+                      if (!combined.empty())
+                      {
+                          combined += "\n\n";
+                      }
+                      combined += part;
+                  }
+              }
+              if (combined.empty())
+              {
+                  return {{"success", false}, {"error", "No non-empty snippets provided"}};
+              }
+
+              try
+              {
+                  std::string normalizedSnippet;
+                  std::size_t appliedCount = 0;
+                  std::vector<std::string> appliedNames;
+                  {
+                      auto const token = ctx.document->waitForAssemblyToken();
+                      auto assembly = ctx.document->getAssembly();
+                      ExpressionParser parser;
+                      auto const report = ProgramSnippetApplier::apply(combined, *assembly, parser);
+                      if (!report.failed.empty())
+                      {
+                          nlohmann::json errs = nlohmann::json::array();
+                          for (auto const & f : report.failed)
+                          {
+                              errs.push_back({{"name", f.displayName}, {"message", f.message}});
+                          }
+                          return {{"success", false},
+                                  {"error", report.failed.front().message},
+                                  {"failed", std::move(errs)},
+                                  {"hint",
+                                   "Nothing was applied: every function block must parse cleanly. "
+                                   "Prefix each block with `// Function: <name> (ID: <n>)`."}};
+                      }
+                      for (auto & [fid, funcModel] : assembly->getFunctions())
+                      {
+                          if (funcModel)
+                          {
+                              (void) nodes::GraphOptimizer::optimize(*funcModel);
+                          }
+                      }
+                      appliedCount = report.parsed.size();
+                      for (auto const & parsed : report.parsed)
+                      {
+                          appliedNames.push_back(parsed.displayName);
+                      }
+                      normalizedSnippet =
+                        ExpressionToGraphConverter::convertProgramToSnippet(*assembly);
+                  }
+
+                  auto const logger = ctx.document->getSharedLogger();
+                  std::size_t const prevLogSize = logger ? logger->size() : 0u;
+
+                  ctx.document->update3mfModel();
+
+                  bool chainWired = false;
+                  std::string chainAction;
+                  if (args.value("ensureOutputChain", false))
+                  {
+                      std::array<float, 3> minPoint{-kDefaultDomainHalfExtent,
+                                                    -kDefaultDomainHalfExtent,
+                                                    -kDefaultDomainHalfExtent};
+                      std::array<float, 3> maxPoint{kDefaultDomainHalfExtent,
+                                                    kDefaultDomainHalfExtent,
+                                                    kDefaultDomainHalfExtent};
+                      if (!readDomainPoint(args, "minPoint", minPoint)
+                          || !readDomainPoint(args, "maxPoint", maxPoint))
+                      {
+                          return {{"success", false},
+                                  {"error", "minPoint and maxPoint must be [x,y,z] number arrays"}};
+                      }
+                      auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                      ctx.document->getAssembly()->updateInputsAndOutputs();
+                      auto const model = ctx.document->get3mfModel();
+                      if (model)
+                      {
+                          int functionId = args.value("functionId", 0);
+                          if (functionId == 0)
+                          {
+                              functionId = pickOutputChainFunction(model);
+                          }
+                          if (functionId != 0)
+                          {
+                              auto function = io::findFunctionResource(
+                                model, static_cast<ResourceId>(functionId));
+                              if (function && functionReturnsShape(*ctx.document->getAssembly(), functionId))
+                              {
+                                  auto const scaffold = io::reconcileVolumetricOutputChain(
+                                    model, function, minPoint, maxPoint, logger);
+                                  chainWired = scaffold.success;
+                                  chainAction =
+                                    scaffold.action == io::VolumetricOutputChainAction::AlreadyWired
+                                      ? "already-wired"
+                                      : (scaffold.action == io::VolumetricOutputChainAction::Rebound
+                                           ? "rebound"
+                                           : "created");
+                              }
+                          }
+                      }
+                      ctx.document->updateDocumentFrom3mfModel();
+                  }
+
+                  ctx.document->rebuildResourceDependencyGraph();
+                  ctx.document->refreshModelBlocking();
+                  ctx.document->markFileAsChanged();
+                  ctx.document->signalStructuralEdit();
+                  ctx.cache.invalidate();
+                  ctx.cache.cachedSnippetRevision = ctx.cache.assemblyRevision;
+                  ctx.cache.cachedProgramSnippet = normalizedSnippet;
+                  if (ctx.onDocumentModified)
+                  {
+                      ctx.onDocumentModified();
+                  }
+
+                  std::vector<std::string> errors;
+                  if (logger && logger->size() > prevLogSize)
+                  {
+                      for (auto it = logger->cbegin() + static_cast<long>(prevLogSize);
+                           it != logger->cend();
+                           ++it)
+                      {
+                          if (it->getSeverity() == events::Severity::Error
+                              || it->getSeverity() == events::Severity::FatalError)
+                          {
+                              errors.push_back(it->getMessage());
+                          }
+                      }
+                  }
+                  if (!errors.empty())
+                  {
+                      return {{"success", false},
+                              {"error", errors.front()},
+                              {"errors", errors},
+                              {"appliedFunctions", appliedCount},
+                              {"snippet",
+                               agent_tool_output::capProgramListing(normalizedSnippet, kMaxSnippetChars)}};
+                  }
+
+                  notifyDesignStateChanged(ctx, DesignPhase::DevelopComponents);
+                  nlohmann::json res = {{"success", true},
+                                        {"appliedFunctions", appliedCount},
+                                        {"appliedNames", appliedNames}};
+                  if (args.value("ensureOutputChain", false))
+                  {
+                      res["outputChainWired"] = chainWired;
+                      if (!chainAction.empty())
+                      {
+                          res["chainAction"] = chainAction;
+                      }
+                  }
+                  if (args.value("captureViewport", false) && ctx.captureViewport
+                      && (ctx.maxViewportReviews == 0
+                          || ctx.viewportReviewsUsed < ctx.maxViewportReviews))
+                  {
+                      int const w = std::clamp(args.value("width", 512), 64, 1024);
+                      int const h = std::clamp(args.value("height", 512), 64, 1024);
+                      std::string const cam = args.value("camera", "isometric");
+                      auto const capture =
+                        ctx.captureViewport(w, h, cam, compute::ProjectionMode::Orthographic);
+                      if (!capture.png.empty())
+                      {
+                          ++ctx.viewportReviewsUsed;
+                          res["width"] = w;
+                          res["height"] = h;
+                          res["camera"] = cam;
+                          res["framing"] = capture.framing;
+                          res["mimeType"] = "image/png";
+                          res["base64"] = agent::encodeBase64(capture.png);
+                          ctx.cache.viewportCache.push_back(
+                            {ctx.cache.assemblyRevision,
+                             w,
+                             h,
+                             cam,
+                             compute::ProjectionMode::Orthographic,
+                             capture});
+                      }
+                  }
+                  return res;
               }
               catch (std::exception const & ex)
               {

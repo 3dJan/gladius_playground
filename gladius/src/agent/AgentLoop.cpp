@@ -100,7 +100,12 @@ namespace gladius::agent
                                                     std::int64_t buildMs,
                                                     CompletionRequest const & request,
                                                     CompletionResponse const & response,
-                                                    ContextBuildStats const & contextStats)
+                                                    ContextBuildStats const & contextStats,
+                                                    std::string const & modelName,
+                                                    std::string const & roleName,
+                                                    std::string const & phaseName,
+                                                    std::string const & taskId,
+                                                    bool escalated)
         {
             auto const usage = response.usage;
             auto const timing = response.timing;
@@ -120,9 +125,16 @@ namespace gladius::agent
               {"stopReason", response.stopReason},
               {"success", response.success},
               {"toolCallsIssued", response.toolCalls.size()},
+              {"model", modelName},
+              {"provider", response.providerName},
+              {"role", roleName},
+              {"phase", phaseName},
+              {"taskId", taskId},
+              {"escalated", escalated},
               {"systemPromptHash", trace::systemPromptHash(request.systemPrompt)},
               {"context",
                {{"imagesKept", contextStats.imagesKept},
+                {"imagesCompacted", contextStats.imagesCompacted},
                 {"messagesSent", contextStats.messagesSent},
                 {"messagesPruned", contextStats.messagesPruned}}},
               {"promptBytes", trace::breakdownRequest(request).toJson()},
@@ -189,7 +201,8 @@ namespace gladius::agent
                                               trace::AgentTraceRecorder * traceRecorder,
                                               AgentRunControl * runControl,
                                               SecondaryLimitProbe secondaryLimitProbe,
-                                              SteeringQueue * steering)
+                                              SteeringQueue * steering,
+                                              IAiProvider * problemSolverProvider)
     {
         AgentRunResult result;
         // Failures reach the UI in both forms: the raw text for diagnostics and a classified
@@ -280,6 +293,11 @@ namespace gladius::agent
         // Marks a turn that only happened because the previous turn's tool calls failed, which is how
         // avoidable cost is attributed to a harness problem instead of to the model.
         bool previousTurnHadFailure = false;
+        std::size_t consecutiveFailedTurns = 0;
+        bool previousTurnTruncated = false;
+        // Sticky window for escalated problem-solver turns to avoid ping-pong cache thrashing.
+        std::size_t escalatedTurnsRemaining = 0;
+        bool wasEscalated = false;
 
         while (true)
         {
@@ -398,7 +416,38 @@ namespace gladius::agent
                 traceRecorder->recordNote("retry_after_failure", {{"turnIndex", result.modelTurns}});
             }
             previousTurnHadFailure = false;
-            CompletionResponse const response = co_await provider.complete(
+
+            bool useProblemSolver = false;
+            if (problemSolverProvider != nullptr)
+            {
+                bool const triggerEscalation =
+                  consecutiveFailedTurns >= 2 || emptyCompletionRetries > 0 || previousTurnTruncated;
+                if (triggerEscalation)
+                {
+                    escalatedTurnsRemaining = std::max<std::size_t>(escalatedTurnsRemaining, 2);
+                }
+                if (escalatedTurnsRemaining > 0)
+                {
+                    useProblemSolver = true;
+                    --escalatedTurnsRemaining;
+                }
+                if (useProblemSolver && !wasEscalated && traceRecorder != nullptr)
+                {
+                    traceRecorder->recordNote("model_escalated",
+                                              {{"turnIndex", result.modelTurns},
+                                               {"model", problemSolverProvider->name()}});
+                }
+                else if (!useProblemSolver && wasEscalated && traceRecorder != nullptr)
+                {
+                    traceRecorder->recordNote("model_deescalated",
+                                              {{"turnIndex", result.modelTurns},
+                                               {"model", provider.name()}});
+                }
+                wasEscalated = useProblemSolver;
+            }
+            IAiProvider & activeProvider = useProblemSolver ? *problemSolverProvider : provider;
+
+            CompletionResponse const response = co_await activeProvider.complete(
               req,
               [&](std::string const & delta) { eventQueue.push(TextDeltaEvent{delta}); },
               cancellation);
@@ -414,6 +463,13 @@ namespace gladius::agent
             {
                 ++result.truncatedTurns;
             }
+            previousTurnTruncated = truncated;
+
+            std::string const roleName = agentRoleName(contextBuilder.role());
+            std::string const taskId =
+              !snapshot.scopeNodeId.empty() ? snapshot.scopeNodeId : snapshot.designPhase;
+            std::string const modelName =
+              response.providerName.empty() ? activeProvider.name() : response.providerName;
 
             if (traceRecorder != nullptr)
             {
@@ -423,7 +479,12 @@ namespace gladius::agent
                                                           buildMs,
                                                           req,
                                                           response,
-                                                          contextStats));
+                                                          contextStats,
+                                                          modelName,
+                                                          roleName,
+                                                          snapshot.designPhase,
+                                                          taskId,
+                                                          useProblemSolver));
             }
 
             if (cancellation.isCancelled())
@@ -608,6 +669,9 @@ namespace gladius::agent
                       {"callId", call.id},
                       {"name", call.name},
                       {"policy", policyName},
+                      {"role", roleName},
+                      {"phase", snapshot.designPhase},
+                      {"taskId", taskId},
                       {"success", ok},
                       {"denied", denied},
                       {"argsBytes", call.arguments.dump().size()},
@@ -706,6 +770,7 @@ namespace gladius::agent
                 conversation.appendUserText(kTruncationGuidance);
             }
             previousTurnHadFailure = turnHadFailure;
+            consecutiveFailedTurns = turnHadFailure ? (consecutiveFailedTurns + 1) : 0;
         }
     }
 } // namespace gladius::agent

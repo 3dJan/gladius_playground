@@ -147,6 +147,55 @@ namespace gladius::ui
         return candidates;
     }
 
+    std::vector<AgentPanels::RunCandidate> AgentPanels::buildOrchestratorCandidates() const
+    {
+        if (m_orchestratorSelection.profileId.empty() || m_orchestratorSelection.model.empty())
+        {
+            return {};
+        }
+        std::vector<agent::ModelSelection> selections;
+        selections.push_back(m_orchestratorSelection);
+        for (auto const & fb : m_fallbackSelections)
+        {
+            if (std::find(selections.begin(), selections.end(), fb) == selections.end())
+            {
+                selections.push_back(fb);
+            }
+        }
+
+        std::vector<RunCandidate> candidates;
+        for (auto const & sel : selections)
+        {
+            auto pit = std::find_if(m_providerProfiles.begin(),
+                                    m_providerProfiles.end(),
+                                    [&](agent::ProviderProfile const & p) { return p.id == sel.profileId; });
+            if (pit == m_providerProfiles.end())
+            {
+                continue;
+            }
+            std::string apiKey = profileCredential(pit->id);
+            if (!pit->isModelAvailable(sel.model, !apiKey.empty()))
+            {
+                continue;
+            }
+            RunCandidate candidate;
+            candidate.label = pit->name + "/" + sel.model;
+            candidate.apiType = pit->apiType;
+            candidate.config.endpoint = pit->endpoint;
+            candidate.config.apiKey = std::move(apiKey);
+            candidate.config.model = sel.model;
+            candidate.config.stream = true;
+            applyRequestTuning(candidate.config,
+                               pit->apiType,
+                               m_maxOutputTokens,
+                               m_thinkingTokens,
+                               m_requestTimeoutSeconds,
+                               m_cacheBreakpointMode);
+            candidates.push_back(std::move(candidate));
+        }
+        return candidates;
+    }
+
     void AgentPanels::addProviderProfile()
     {
         std::size_t const next = m_providerProfiles.size() + 1;

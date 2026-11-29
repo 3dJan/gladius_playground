@@ -396,8 +396,9 @@ namespace gladius::design::tests
         auto const names = geometry.registry.definitions();
 
         // Assert
-        EXPECT_EQ(names.size(), 12u);
+        EXPECT_EQ(names.size(), 13u);
         EXPECT_TRUE(geometry.registry.hasTool("inspect_plane_intersection"));
+        EXPECT_TRUE(geometry.registry.hasTool("set_program_snippets"));
         EXPECT_TRUE(geometry.registry.hasTool("finish_design"));
         EXPECT_FALSE(geometry.registry.hasTool("get_node"));
     }

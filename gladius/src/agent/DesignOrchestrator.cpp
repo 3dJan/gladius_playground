@@ -51,6 +51,12 @@ namespace gladius::agent
         m_providerFactory = std::move(factory);
     }
 
+    void DesignOrchestrator::setOrchestratorProviderFactory(
+      std::function<std::unique_ptr<IAiProvider>()> factory)
+    {
+        m_orchestratorProviderFactory = std::move(factory);
+    }
+
     void DesignOrchestrator::reviseRequirementAndRequeue(
       std::string const & requirementId,
       std::string const & newDescription,
@@ -220,7 +226,13 @@ namespace gladius::agent
             outcome.error = "No provider factory configured for DesignOrchestrator";
             return outcome;
         }
-        auto provider = m_providerFactory();
+        std::unique_ptr<IAiProvider> orchestratorProvider;
+        if (m_orchestratorProviderFactory)
+        {
+            orchestratorProvider = m_orchestratorProviderFactory();
+        }
+        auto provider = (attempt > 0 && orchestratorProvider) ? std::move(orchestratorProvider)
+                                                              : m_providerFactory();
         if (!provider)
         {
             outcome.error = "Provider factory returned null";
@@ -323,7 +335,11 @@ namespace gladius::agent
               }
               return snap;
           },
-          trace));
+          trace,
+          nullptr,
+          nullptr,
+          nullptr,
+          attempt == 0 ? orchestratorProvider.get() : nullptr));
 
         outcome.loopCompleted = runResult.completed;
         outcome.error = runResult.error;

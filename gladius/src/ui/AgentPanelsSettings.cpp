@@ -261,6 +261,18 @@ namespace gladius::ui
             }
         }
 
+        m_orchestratorSelection = {};
+        auto const orchStr =
+          m_configManager->getValue<std::string>("Agent", "orchestratorSelection", "");
+        if (!orchStr.empty())
+        {
+            auto oj = nlohmann::json::parse(orchStr, nullptr, false);
+            if (oj.is_object())
+            {
+                m_orchestratorSelection = agent::ModelSelection::fromJson(oj);
+            }
+        }
+
         m_fallbackSelections.clear();
         auto const fbStr = m_configManager->getValue<std::string>("Agent", "fallbackSelections", "");
         if (!fbStr.empty())
@@ -336,6 +348,8 @@ namespace gladius::ui
               "Agent", "providerProfiles", profilesArr.dump());
             m_configManager->setValue<std::string>(
               "Agent", "primarySelection", m_primarySelection.toJson().dump());
+            m_configManager->setValue<std::string>(
+              "Agent", "orchestratorSelection", m_orchestratorSelection.toJson().dump());
             nlohmann::json fbArr = nlohmann::json::array();
             for (auto const & fb : m_fallbackSelections)
             {

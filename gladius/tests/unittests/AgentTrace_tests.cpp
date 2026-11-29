@@ -649,4 +649,79 @@ namespace gladius::agent::trace::tests
         EXPECT_FALSE(ok);
         EXPECT_FALSE(error.empty());
     }
+
+    TEST(AgentTraceProfile, AnalyzeTrace_GroupsByTaskAndModel_AndTracksSessionHistory)
+    {
+        // Arrange
+        std::vector<nlohmann::json> records;
+        records.push_back({{"type", "turn"},
+                           {"turnIndex", 1},
+                           {"tMs", 100},
+                           {"durationMs", 90},
+                           {"buildMs", 5},
+                           {"completionMs", 85},
+                           {"ttftMs", 20},
+                           {"model", "cheap-model"},
+                           {"provider", "openrouter"},
+                           {"taskId", "leaf_1"},
+                           {"phase", "DevelopComponents"},
+                           {"role", "component"},
+                           {"escalated", false},
+                           {"toolCallsIssued", 1},
+                           {"usage",
+                            {{"inputTokens", 200},
+                             {"cacheReadTokens", 800},
+                             {"cacheWriteTokens", 0},
+                             {"outputTokens", 100},
+                             {"totalPromptTokens", 1000}}}});
+        records.push_back({{"type", "tool_call"},
+                           {"turnIndex", 1},
+                           {"tMs", 120},
+                           {"durationMs", 20},
+                           {"name", "set_program_snippets"},
+                           {"taskId", "leaf_1"},
+                           {"phase", "DevelopComponents"},
+                           {"role", "component"},
+                           {"success", true},
+                           {"resultBytes", 128}});
+        records.push_back({{"type", "turn"},
+                           {"turnIndex", 2},
+                           {"tMs", 300},
+                           {"durationMs", 150},
+                           {"buildMs", 5},
+                           {"completionMs", 145},
+                           {"ttftMs", 40},
+                           {"model", "expensive-model"},
+                           {"provider", "anthropic"},
+                           {"taskId", "review_1"},
+                           {"phase", "Validate"},
+                           {"role", "review"},
+                           {"escalated", true},
+                           {"toolCallsIssued", 0},
+                           {"usage",
+                            {{"inputTokens", 500},
+                             {"cacheReadTokens", 0},
+                             {"cacheWriteTokens", 500},
+                             {"outputTokens", 150},
+                             {"totalPromptTokens", 1000}}}});
+
+        // Act
+        auto const profile = analyzeTrace(records, 300);
+        SessionTraceHistory history;
+        history.addRun({"r1", "Test run", 1000, profile});
+        auto const json = history.toJson();
+        SessionTraceHistory reloaded;
+        reloaded.fromJson(json);
+        auto const agg = reloaded.aggregate();
+
+        // Assert
+        EXPECT_EQ(profile.tasks.size(), 2u);
+        EXPECT_EQ(profile.models.size(), 2u);
+        EXPECT_EQ(profile.modelSwitches, 1u);
+        EXPECT_EQ(profile.escalatedTurns, 1u);
+        EXPECT_EQ(profile.turnTimeline.size(), 2u);
+        EXPECT_EQ(agg.turns, 2u);
+        EXPECT_EQ(agg.tasks.size(), 2u);
+        EXPECT_EQ(agg.models.size(), 2u);
+    }
 } // namespace gladius::agent::trace::tests

@@ -99,6 +99,7 @@ namespace gladius::agent
           trace::AgentTraceRecorder * traceRecorder = nullptr,
           AgentRunControl * runControl = nullptr,
           SecondaryLimitProbe secondaryLimitProbe = nullptr,
-          SteeringQueue * steering = nullptr);
+          SteeringQueue * steering = nullptr,
+          IAiProvider * problemSolverProvider = nullptr);
     };
 } // namespace gladius::agent

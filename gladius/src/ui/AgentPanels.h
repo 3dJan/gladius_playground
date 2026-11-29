@@ -16,6 +16,8 @@
 #include "../agent/providers/ImageProvider.h"
 #include "../agent/providers/ModelDiscovery.h"
 #include "../agent/providers/ProviderProfile.h"
+#include "../agent/trace/AgentTrace.h"
+#include "../agent/trace/AgentTraceProfile.h"
 #include "../design/DesignCatalogue.h"
 #include "../design/DesignGraph.h"
 #include "../design/DesignTools.h"
@@ -30,6 +32,7 @@
 #include "AgentConversationView.h"
 #include "WebImageAttachmentBridge.h"
 #include "AgentPanelHeader.h"
+#include "AgentStatsWindow.h"
 #include "AgentWorkflow.h"
 #include "AgentWorkflowAnimation.h"
 #include "AgentWorkflowView.h"
@@ -227,6 +230,8 @@ namespace gladius::ui
                                          std::string const & model) const;
         /// @brief Provider configs (with credentials) for the current selection, in fallback order
         [[nodiscard]] std::vector<RunCandidate> buildRunCandidates() const;
+        /// @brief Provider configs for the orchestrator / problem-solver model (empty if same as primary)
+        [[nodiscard]] std::vector<RunCandidate> buildOrchestratorCandidates() const;
         /// @brief Picks up the credential the browser form submitted (browser builds)
         void pollCredentialDialog();
         /// @brief Opens the credential dialog for one profile (browser builds)
@@ -375,6 +380,7 @@ namespace gladius::ui
 
         bool m_visible = true;
         bool m_showSettings = false;
+        bool m_showStatsWindow = false;
         bool m_showSetupWizard = false;
         int m_wizardStep = 0;
         int m_wizardPresetIndex = 0;
@@ -452,10 +458,15 @@ namespace gladius::ui
 
         bool m_followUpRequest = false;
         ImageViewerWindow m_imageViewer;
+        AgentStatsWindow m_statsWindow;
+        std::unique_ptr<agent::trace::AgentTraceRecorder> m_liveTraceRecorder;
+        agent::trace::SessionTraceHistory m_sessionTraceHistory;
+        mutable std::mutex m_traceHistoryMutex;
 
         std::vector<agent::ProviderProfile> m_providerProfiles;
         int m_editingProfileIndex = 0;
         agent::ModelSelection m_primarySelection;
+        agent::ModelSelection m_orchestratorSelection;
         std::vector<agent::ModelSelection> m_fallbackSelections;
         agent::ImageProviderConfig m_imageProviderConfig;
 
