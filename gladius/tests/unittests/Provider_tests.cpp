@@ -625,6 +625,57 @@ namespace gladius::agent::tests
         EXPECT_EQ(res.errorInfo.kind, ProviderErrorKind::NotConfigured);
     }
 
+    TEST(ModelDiscovery, FetchModels_LocalAnthropicWithoutKey_QueriesV1ModelsEndpoint)
+    {
+        // Arrange
+        MockHttpTransport mock;
+        mock.nextResponse = HttpResponse{
+          200, R"({"data":[{"id":"gyro-gyro-m"}]})", "", false};
+        ProviderProfile prof{"strata", "Strata", ApiType::Anthropic, "http://127.0.0.1:47831/v1", {}};
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = ModelDiscovery::fetchModels(prof, {}, mock, cancel);
+
+        // Assert
+        ASSERT_TRUE(res.success);
+        ASSERT_EQ(res.models.size(), 1u);
+        EXPECT_EQ(res.models[0], "gyro-gyro-m");
+        EXPECT_EQ(res.metadata[0].isFree, true);
+        EXPECT_EQ(mock.lastRequest.url, "http://127.0.0.1:47831/v1/models");
+    }
+
+    TEST(ModelDiscovery, FetchModels_AnthropicMessagesEndpoint_RediscoversOnRoot)
+    {
+        // Arrange
+        MockHttpTransport mock;
+        mock.nextResponse = HttpResponse{200, R"({"data":[{"id":"m"}]})", "", false};
+        ProviderProfile prof{"strata", "Strata", ApiType::Anthropic, "http://127.0.0.1:47831/v1/messages", {}};
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = ModelDiscovery::fetchModels(prof, {}, mock, cancel);
+
+        // Assert
+        ASSERT_TRUE(res.success);
+        EXPECT_EQ(mock.lastRequest.url, "http://127.0.0.1:47831/v1/models");
+    }
+
+    TEST(ModelDiscovery, FetchModels_RemoteAnthropicWithoutKey_ReportsMissingApiKey)
+    {
+        // Arrange
+        MockHttpTransport mock;
+        ProviderProfile prof{"anthropic", "Anthropic", ApiType::Anthropic, "https://api.anthropic.com/v1", {}};
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = ModelDiscovery::fetchModels(prof, {}, mock, cancel);
+
+        // Assert
+        EXPECT_FALSE(res.success);
+        EXPECT_NE(res.error.find("API key"), std::string::npos);
+    }
+
     TEST(OpenAiProvider, Complete_Http401WithoutKey_ClassifiesMissingApiKey)
     {
         // Arrange
