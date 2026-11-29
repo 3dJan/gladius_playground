@@ -20,7 +20,9 @@
   "Paste image" are icon buttons in the card's toolbar, and the pickers stay usable at half the
   previous panel width by wrapping onto a second toolbar row instead of shrinking. The status line
   and the pause / stop / settings controls stay above the card, and the footer height is measured
-  from its contents instead of being hard coded.
+  from its contents instead of being hard coded. While no provider or model is configured yet, the
+  card reserves the extra toolbar row its "Setup Provider Wizard" button needs, so that button is
+  always visible instead of being cut off at the card's bottom edge.
 - **Large Design Agent prompts**: the Design Agent prompt field is no longer limited to ~2000
   characters and two visible lines. It now grows with the text up to ten lines, `Ctrl/Cmd+Enter`
   sends (plain `Enter` inserts a newline), a maximize button opens a resizable
