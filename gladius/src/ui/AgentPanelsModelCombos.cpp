@@ -170,6 +170,11 @@ namespace gladius::ui
                 {
                     text += "\nOrchestrator/Solver: " + m_orchestratorSelection.model;
                 }
+                else if (sel == m_primarySelection)
+                {
+                    text += std::string("\nOrchestrator/Solver: same model, effort ")
+                            + agent::toString(m_orchestratorReasoningEffort);
+                }
                 ImGui::SetTooltip("%s", text.c_str());
                 break;
             }

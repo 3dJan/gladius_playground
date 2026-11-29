@@ -246,6 +246,7 @@ namespace gladius::ui
                                                   : agent::ApiType::OpenAiCompatible,
                            m_maxOutputTokens,
                            m_thinkingTokens,
+                           m_primaryReasoningEffort,
                            m_requestTimeoutSeconds,
                            m_cacheBreakpointMode);
         std::string const promptForKnowledge = userPrompt;

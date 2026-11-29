@@ -140,6 +140,7 @@ namespace gladius::ui
                                pit->apiType,
                                m_maxOutputTokens,
                                m_thinkingTokens,
+                               m_primaryReasoningEffort,
                                m_requestTimeoutSeconds,
                                m_cacheBreakpointMode);
             candidates.push_back(std::move(candidate));
@@ -149,12 +150,16 @@ namespace gladius::ui
 
     std::vector<AgentPanels::RunCandidate> AgentPanels::buildOrchestratorCandidates() const
     {
-        if (m_orchestratorSelection.profileId.empty() || m_orchestratorSelection.model.empty())
+        // With no separate escalation model the orchestrator role still runs, on the primary
+        // model and differing only by effort, so a candidate list is always built when a model
+        // is selected at all.
+        auto const model = orchestratorModel();
+        if (model.profileId.empty() || model.model.empty())
         {
             return {};
         }
         std::vector<agent::ModelSelection> selections;
-        selections.push_back(m_orchestratorSelection);
+        selections.push_back(model);
         for (auto const & fb : m_fallbackSelections)
         {
             if (std::find(selections.begin(), selections.end(), fb) == selections.end())
@@ -189,11 +194,41 @@ namespace gladius::ui
                                pit->apiType,
                                m_maxOutputTokens,
                                m_thinkingTokens,
+                               m_orchestratorReasoningEffort,
                                m_requestTimeoutSeconds,
                                m_cacheBreakpointMode);
             candidates.push_back(std::move(candidate));
         }
         return candidates;
+    }
+
+    std::vector<agent::ReasoningEffort> AgentPanels::advertisedReasoningEfforts(
+      agent::ModelSelection const & selection) const
+    {
+        if (selection.profileId.empty() || selection.model.empty())
+        {
+            return {};
+        }
+        auto const pit = std::find_if(m_providerProfiles.begin(),
+                                      m_providerProfiles.end(),
+                                      [&](agent::ProviderProfile const & p) { return p.id == selection.profileId; });
+        if (pit == m_providerProfiles.end())
+        {
+            return {};
+        }
+        auto const mit = pit->modelMetadata.find(selection.model);
+        return mit == pit->modelMetadata.end() ? std::vector<agent::ReasoningEffort>{} : mit->second.supportedReasoningEfforts;
+    }
+
+    bool AgentPanels::isReasoningEffortSelectable(agent::ModelSelection const & selection,
+                                                  agent::ReasoningEffort effort) const
+    {
+        auto const advertised = advertisedReasoningEfforts(selection);
+        if (advertised.empty() || effort == agent::ReasoningEffort::Auto)
+        {
+            return true;
+        }
+        return std::find(advertised.begin(), advertised.end(), effort) != advertised.end();
     }
 
     void AgentPanels::addProviderProfile()

@@ -96,6 +96,27 @@ namespace gladius::agent
                 }
             }
 
+            for (char const * key : {"supportsReasoningEffort", "supported_reasoning_efforts", "reasoning_efforts"})
+            {
+                if (!entry.contains(key) || !entry[key].is_array())
+                {
+                    continue;
+                }
+                for (auto const & eff : entry[key])
+                {
+                    if (!eff.is_string())
+                    {
+                        continue;
+                    }
+                    auto const effort = reasoningEffortFromString(eff.get<std::string>());
+                    if (effort != ReasoningEffort::Auto)
+                    {
+                        meta.supportedReasoningEfforts.push_back(effort);
+                    }
+                }
+                break;
+            }
+
             bool const hasFreeSuffix =
               meta.id.size() >= 5 && meta.id.substr(meta.id.size() - 5) == ":free";
             bool const zeroPricing =

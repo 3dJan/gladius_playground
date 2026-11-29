@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ReasoningEffort.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <nlohmann/json.hpp>
@@ -82,6 +84,21 @@ namespace gladius::agent
         double completionPricePerMillion = -1.0;
         bool supportsVision = false;
         bool isFree = false;
+        /// @brief Reasoning efforts the endpoint advertises; empty means "unknown"
+        /// @details An empty list keeps every level selectable: silence is not evidence that the
+        ///          server rejects an effort, and many local servers simply do not report metadata.
+        std::vector<ReasoningEffort> supportedReasoningEfforts;
+
+        /// @brief Whether an effort may be sent to this model (`Auto` always may)
+        [[nodiscard]] bool supportsReasoningEffort(ReasoningEffort effort) const
+        {
+            if (supportedReasoningEfforts.empty() || effort == ReasoningEffort::Auto)
+            {
+                return true;
+            }
+            return std::find(supportedReasoningEfforts.begin(), supportedReasoningEfforts.end(), effort)
+                   != supportedReasoningEfforts.end();
+        }
 
         [[nodiscard]] std::string formatPriceSummary() const
         {
@@ -104,6 +121,11 @@ namespace gladius::agent
 
         [[nodiscard]] nlohmann::json toJson() const
         {
+            std::vector<std::string> effortNames;
+            for (auto const effort : supportedReasoningEfforts)
+            {
+                effortNames.emplace_back(toString(effort));
+            }
             return {
               {"id", id},
               {"name", name},
@@ -111,7 +133,8 @@ namespace gladius::agent
               {"promptPricePerMillion", promptPricePerMillion},
               {"completionPricePerMillion", completionPricePerMillion},
               {"supportsVision", supportsVision},
-              {"isFree", isFree}};
+              {"isFree", isFree},
+              {"supportedReasoningEfforts", effortNames}};
         }
 
         static ModelMetadata fromJson(nlohmann::json const & j)
@@ -124,6 +147,22 @@ namespace gladius::agent
             m.completionPricePerMillion = j.value("completionPricePerMillion", -1.0);
             m.supportsVision = j.value("supportsVision", false);
             m.isFree = j.value("isFree", false);
+            if (auto const it = j.find("supportedReasoningEfforts");
+                it != j.end() && it->is_array())
+            {
+                for (auto const & entry : *it)
+                {
+                    if (!entry.is_string())
+                    {
+                        continue;
+                    }
+                    auto const effort = reasoningEffortFromString(entry.get<std::string>());
+                    if (effort != ReasoningEffort::Auto)
+                    {
+                        m.supportedReasoningEfforts.push_back(effort);
+                    }
+                }
+            }
             return m;
         }
     };

@@ -301,6 +301,141 @@ namespace gladius::agent::tests
         EXPECT_FALSE(clamped.contains("thinking"));
     }
 
+    TEST(AnthropicProvider, BuildPayload_WithEffortAndNoBudget_DerivesThinkingBlock)
+    {
+        // Arrange: effort only, the slider at 0, so the provider has to translate the effort
+        AnthropicProvider low({"", "", "claude-test", 8192, 0, ReasoningEffort::Low},
+                              std::make_shared<MockHttpTransport>());
+        AnthropicProvider autoEffort({"", "", "claude-test", 8192, 0},
+                                     std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const lowPayload = low.buildPayload(CompletionRequest{});
+        auto const autoPayload = autoEffort.buildPayload(CompletionRequest{});
+
+        // Assert: a word becomes a budget, `Auto` keeps the legacy no-thinking behaviour
+        EXPECT_EQ(lowPayload["thinking"]["budget_tokens"], 1024);
+        EXPECT_FALSE(autoPayload.contains("thinking"));
+    }
+
+    TEST(AnthropicProvider, BuildPayload_EffortNone_OmitsThinkingBlock)
+    {
+        // Arrange: a budget plus an explicit "off" effort - the effort is what the user chose last
+        AnthropicProvider provider({"", "", "claude-test", 8192, 0, ReasoningEffort::None},
+                                   std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const payload = provider.buildPayload(CompletionRequest{});
+
+        // Assert
+        EXPECT_FALSE(payload.contains("thinking"));
+    }
+
+    TEST(AnthropicProvider, BuildPayload_ExplicitBudgetWinsOverEffort)
+    {
+        // Arrange
+        AnthropicProvider provider({"", "", "claude-test", 8192, 512, ReasoningEffort::High},
+                                   std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const payload = provider.buildPayload(CompletionRequest{});
+
+        // Assert: the numeric cap is an explicit user setting and overrides the effort mapping
+        EXPECT_EQ(payload["thinking"]["budget_tokens"], 512);
+    }
+
+    TEST(AnthropicProvider, BuildPayload_EffortMax_CappedBelowMaxTokens)
+    {
+        // Arrange
+        AnthropicProvider provider({"", "", "claude-test", 2048, 0, ReasoningEffort::Max},
+                                   std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const payload = provider.buildPayload(CompletionRequest{});
+
+        // Assert: Anthropic requires the budget to be strictly below `max_tokens`
+        EXPECT_EQ(payload["thinking"]["budget_tokens"], 2047);
+    }
+
+    TEST(ReasoningEffort, RoundTrip_KnownValuesAndXhighAlias)
+    {
+        // Act / Assert: the wire vocabulary is what gateways accept
+        EXPECT_STREQ(toString(ReasoningEffort::None), "none");
+        EXPECT_STREQ(toString(ReasoningEffort::Low), "low");
+        EXPECT_STREQ(toString(ReasoningEffort::Medium), "medium");
+        EXPECT_STREQ(toString(ReasoningEffort::High), "high");
+        EXPECT_STREQ(toString(ReasoningEffort::Max), "max");
+        EXPECT_STREQ(toString(ReasoningEffort::Auto), "");
+
+        EXPECT_EQ(reasoningEffortFromString("none"), ReasoningEffort::None);
+        EXPECT_EQ(reasoningEffortFromString("high"), ReasoningEffort::High);
+        EXPECT_EQ(reasoningEffortFromString("xhigh"), ReasoningEffort::Max);
+        EXPECT_EQ(reasoningEffortFromString(""), ReasoningEffort::Auto);
+        EXPECT_EQ(reasoningEffortFromString("nonsense"), ReasoningEffort::Auto);
+    }
+
+    TEST(ModelMetadata, SupportedReasoningEfforts_JsonRoundTripAndUnknownAllowsAll)
+    {
+        // Arrange
+        ModelMetadata meta;
+        meta.id = "strata/gyro-gyro-m";
+        meta.supportedReasoningEfforts = {ReasoningEffort::None, ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High};
+
+        // Act
+        auto const roundTripped = ModelMetadata::fromJson(meta.toJson());
+        ModelMetadata unknown;
+        unknown.id = "local-model";
+
+        // Assert
+        ASSERT_EQ(roundTripped.supportedReasoningEfforts.size(), 4u);
+        EXPECT_TRUE(roundTripped.supportsReasoningEffort(ReasoningEffort::Medium));
+        EXPECT_FALSE(roundTripped.supportsReasoningEffort(ReasoningEffort::Max));
+        EXPECT_TRUE(roundTripped.supportsReasoningEffort(ReasoningEffort::Auto));
+        // Silence from the endpoint is not evidence of rejection
+        EXPECT_TRUE(unknown.supportsReasoningEffort(ReasoningEffort::Max));
+    }
+
+    TEST(ModelDiscovery, FetchModels_EndpointAdvertisesReasoningEfforts_ParsedFromEntry)
+    {
+        // Arrange
+        MockHttpTransport mock;
+        mock.nextResponse = HttpResponse{
+          200,
+          R"({"data":[{"id":"strata/gyro-gyro-m","supportsReasoningEffort":["none","low","medium","high"]},
+                     {"id":"plain-model"}]})",
+          "",
+          false};
+        ProviderProfile prof{"local", "Local", ApiType::OpenAiCompatible, "http://localhost:11434/v1", {}};
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = ModelDiscovery::fetchModels(prof, "", mock, cancel, false);
+
+        // Assert
+        ASSERT_TRUE(res.success);
+        ASSERT_EQ(res.metadata.size(), 2u);
+        ASSERT_EQ(res.metadata[0].supportedReasoningEfforts.size(), 4u);
+        EXPECT_TRUE(res.metadata[0].supportsReasoningEffort(ReasoningEffort::High));
+        EXPECT_FALSE(res.metadata[0].supportsReasoningEffort(ReasoningEffort::Max));
+        EXPECT_TRUE(res.metadata[1].supportedReasoningEfforts.empty());
+    }
+
+    TEST(OpenAiProvider, BuildPayload_WithEffort_SendsReasoningEffort)
+    {
+        // Arrange
+        OpenAiProvider autoProvider({"", "", "gpt-test"}, std::make_shared<MockHttpTransport>());
+        OpenAiProvider maxProvider({"", "", "gpt-test", 4096, 0, ReasoningEffort::Max},
+                                   std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const autoPayload = autoProvider.buildPayload(CompletionRequest{});
+        auto const maxPayload = maxProvider.buildPayload(CompletionRequest{});
+
+        // Assert: `Auto` must not be sent, or servers without the field would reject the request
+        EXPECT_FALSE(autoPayload.contains("reasoning_effort"));
+        EXPECT_EQ(maxPayload["reasoning_effort"], "max");
+    }
+
     TEST(OpenAiProvider, BuildPayload_WithTools_LeavesThemUntouched)
     {
         // Arrange

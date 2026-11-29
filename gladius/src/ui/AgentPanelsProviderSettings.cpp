@@ -296,6 +296,7 @@ namespace gladius::ui
             ImGui::SetTooltip("Cap on the model's hidden reasoning. 0 leaves it unbounded, which on "
                               "reasoning models dominates the wall time of every turn.");
         }
+        renderReasoningEffortTunables();
         int timeoutSeconds = m_requestTimeoutSeconds;
         if (ImGui::SliderInt("Request timeout", &timeoutSeconds, 30, 1800, "%d s"))
         {
@@ -331,7 +332,7 @@ namespace gladius::ui
 
         ImGui::Separator();
         ImGui::Text("Dual-Model Routing (Cost & Cache Optimization)");
-        std::string orchPreview = "Same as Primary (no escalation)";
+        std::string orchPreview = "Same as Primary (effort only)";
         if (!m_orchestratorSelection.profileId.empty() && !m_orchestratorSelection.model.empty())
         {
             std::string profName = m_orchestratorSelection.profileId;
@@ -387,7 +388,8 @@ namespace gladius::ui
         {
             ImGui::SetTooltip(
               "Optional stronger/expensive model used for Orchestrator roles (Requirements, "
-              "Decomposition, Review) and escalated retries when the cheap Primary model gets stuck.");
+              "Decomposition, Review) and escalated retries when the cheap Primary model gets stuck.\n"
+              "\"Same as Primary\" keeps one model and only differs by the Orchestrator effort above.");
         }
 
         ImGui::Separator();

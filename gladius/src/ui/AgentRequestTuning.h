@@ -12,6 +12,7 @@ namespace gladius::ui
                             agent::ApiType apiType,
                             int maxOutputTokens,
                             int thinkingTokens,
+                            agent::ReasoningEffort reasoningEffort,
                             int timeoutSeconds,
                             std::string const & cacheBreakpointMode);
 } // namespace gladius::ui

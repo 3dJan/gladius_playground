@@ -67,6 +67,10 @@ namespace gladius::agent::bench
         /// @details Reasoning tokens cost the same as visible output and are thrown away, and on this
         ///          local endpoint they dominated every turn, so the benchmark caps them by default.
         int providerThinkingTokens = 1024;
+        /// @brief Requested reasoning effort: "", "none", "low", "medium", "high" or "max"
+        /// @details Matches the per-role effort of the UI panel; empty sends nothing. On Anthropic a
+        ///          positive `providerThinkingTokens` still wins, since that API has no effort word.
+        std::string providerReasoningEffort;
         /// @brief Explicit prompt-cache breakpoints: "none", "tools", "all" or "conversation"
         std::string cacheBreakpoints = "tools";
         /**

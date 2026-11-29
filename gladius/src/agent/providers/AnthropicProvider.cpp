@@ -53,6 +53,35 @@ namespace gladius::agent
             readInto("cache_creation_input_tokens", usage.cacheWriteTokens);
         }
 
+        /**
+         * @brief Thinking budget for a config, in tokens (`<= 0` means no thinking block).
+         * @details Anthropic has no effort vocabulary, only `budget_tokens`, so the neutral effort is
+         *          translated here. An explicit `thinkingBudgetTokens` is the user's own cap and wins.
+         */
+        [[nodiscard]] int thinkingBudgetFor(ProviderConfig const & config) noexcept
+        {
+            if (config.thinkingBudgetTokens > 0)
+            {
+                return config.thinkingBudgetTokens;
+            }
+            switch (config.reasoningEffort)
+            {
+            case ReasoningEffort::None:
+                return 0;
+            case ReasoningEffort::Low:
+                return 1024;
+            case ReasoningEffort::Medium:
+                return 4096;
+            case ReasoningEffort::High:
+                return std::min(8192, config.maxTokens - 1);
+            case ReasoningEffort::Max:
+                return config.maxTokens - 1;
+            case ReasoningEffort::Auto:
+                break;
+            }
+            return 0;
+        }
+
         std::string resolveAnthropicUrl(std::string endpoint)
         {
             if (endpoint.empty())
@@ -175,10 +204,10 @@ namespace gladius::agent
 
         // The endpoint must be allowed to finish the visible reply, so a budget that leaves it no
         // room is dropped rather than clamped: a silent clamp would change behaviour invisibly.
-        if (m_config.thinkingBudgetTokens > 0 && m_config.thinkingBudgetTokens < m_config.maxTokens)
+        int const budget = thinkingBudgetFor(m_config);
+        if (budget > 0 && budget < m_config.maxTokens)
         {
-            payload["thinking"] = {{"type", "enabled"},
-                                   {"budget_tokens", m_config.thinkingBudgetTokens}};
+            payload["thinking"] = {{"type", "enabled"}, {"budget_tokens", budget}};
         }
 
         if (!request.systemPrompt.empty())

@@ -223,6 +223,8 @@ namespace gladius::agent::bench
           std::max(256, envInt("GLADIUS_AGENT_BENCH_MAX_TOKENS", config.providerMaxTokens));
         config.providerThinkingTokens =
           std::max(0, envInt("GLADIUS_AGENT_BENCH_THINKING_TOKENS", config.providerThinkingTokens));
+        config.providerReasoningEffort =
+          envOr("GLADIUS_AGENT_BENCH_REASONING_EFFORT", config.providerReasoningEffort);
         config.cacheBreakpoints = envOr("GLADIUS_AGENT_BENCH_CACHE_BREAKPOINTS", config.cacheBreakpoints);
         // The benchmark measures geometry-design capability, so by default it runs the lean tool
         // surface: fewer definitions per turn, finish_design fills in the design-graph bookkeeping
@@ -401,6 +403,7 @@ namespace gladius::agent::bench
         providerCfg.timeoutSeconds = m_config.providerTimeoutSeconds;
         providerCfg.maxTokens = m_config.providerMaxTokens;
         providerCfg.thinkingBudgetTokens = m_config.providerThinkingTokens;
+        providerCfg.reasoningEffort = reasoningEffortFromString(m_config.providerReasoningEffort);
         providerCfg.cacheBreakpoints = parseCacheBreakpoints(m_config.cacheBreakpoints);
 
         if (m_config.api == "openai")

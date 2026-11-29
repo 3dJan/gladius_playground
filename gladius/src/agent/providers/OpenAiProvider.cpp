@@ -186,6 +186,14 @@ namespace gladius::agent
             {"stream", m_config.stream}
         };
 
+        // An effort is only meaningful if the server knows it: `Auto` is left out entirely so a
+        // server that ignores unknown fields keeps its own default.
+        if (char const * const effort = toString(m_config.reasoningEffort); effort != nullptr &&
+            effort[0] != '\0')
+        {
+            payload["reasoning_effort"] = effort;
+        }
+
         if (m_config.stream)
         {
             // Without this most OpenAI-compatible servers omit `usage` from streamed responses.

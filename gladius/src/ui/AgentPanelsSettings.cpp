@@ -121,6 +121,10 @@ namespace gladius::ui
           m_configManager->getValue<int>(
             "Agent", "requestTimeoutSeconds", kDefaultRequestTimeoutSeconds));
         m_cacheBreakpointMode = m_configManager->getValue<std::string>("Agent", "cacheBreakpoints", "auto");
+        m_primaryReasoningEffort = agent::reasoningEffortFromString(m_configManager->getValue<std::string>(
+          "Agent", "primaryReasoningEffort", agent::toString(kDefaultPrimaryReasoningEffort)));
+        m_orchestratorReasoningEffort = agent::reasoningEffortFromString(m_configManager->getValue<std::string>(
+          "Agent", "orchestratorReasoningEffort", agent::toString(kDefaultOrchestratorReasoningEffort)));
 
         // The legacy single-provider key stays in the credential store; it is only ever read
         // when a run falls back to the legacy config.
@@ -341,6 +345,10 @@ namespace gladius::ui
               "Agent", "requestTimeoutSeconds", m_requestTimeoutSeconds);
             m_configManager->setValue<std::string>(
               "Agent", "cacheBreakpoints", m_cacheBreakpointMode);
+            m_configManager->setValue<std::string>(
+              "Agent", "primaryReasoningEffort", agent::toString(m_primaryReasoningEffort));
+            m_configManager->setValue<std::string>(
+              "Agent", "orchestratorReasoningEffort", agent::toString(m_orchestratorReasoningEffort));
 
             // ProviderProfile::toJson never carries a key. Credentials live only in the credential
             // store: the OS keychain on desktop, WASM memory for the browser session.

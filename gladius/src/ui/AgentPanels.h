@@ -140,6 +140,10 @@ namespace gladius::ui
         static constexpr int kDefaultThinkingTokens = 1024;
         /// @brief Local endpoints need minutes per turn, not the cloud-oriented 120 seconds
         static constexpr int kDefaultRequestTimeoutSeconds = 600;
+        /// @brief Effort for the primary/leaf role: `Auto` inherits whatever the server defaults to
+        static constexpr agent::ReasoningEffort kDefaultPrimaryReasoningEffort = agent::ReasoningEffort::Auto;
+        /// @brief Effort for the orchestrator/problem-solver role, which is the hard-thinking pass
+        static constexpr agent::ReasoningEffort kDefaultOrchestratorReasoningEffort = agent::ReasoningEffort::High;
 
         struct ActivityEntry
         {
@@ -232,6 +236,18 @@ namespace gladius::ui
         [[nodiscard]] std::vector<RunCandidate> buildRunCandidates() const;
         /// @brief Provider configs for the orchestrator / problem-solver model (empty if same as primary)
         [[nodiscard]] std::vector<RunCandidate> buildOrchestratorCandidates() const;
+        /// @brief Reasoning efforts a selection's model advertises (empty means "unknown")
+        [[nodiscard]] std::vector<agent::ReasoningEffort> advertisedReasoningEfforts(
+          agent::ModelSelection const & selection) const;
+        /// @brief True when the effort can be sent to the given model
+        [[nodiscard]] bool isReasoningEffortSelectable(agent::ModelSelection const & selection,
+                                                       agent::ReasoningEffort effort) const;
+        /// @brief True when a separate orchestrator model is configured (escalation active)
+        [[nodiscard]] bool orchestratorEscalationEnabled() const;
+        /// @brief Model the orchestrator role runs on: the escalation model, else the primary
+        [[nodiscard]] agent::ModelSelection orchestratorModel() const;
+        /// @brief Per-role reasoning-effort combos in the provider settings panel
+        void renderReasoningEffortTunables();
         /// @brief Picks up the credential the browser form submitted (browser builds)
         void pollCredentialDialog();
         /// @brief Opens the credential dialog for one profile (browser builds)
@@ -481,6 +497,9 @@ namespace gladius::ui
         int m_thinkingTokens = kDefaultThinkingTokens;
         int m_requestTimeoutSeconds = kDefaultRequestTimeoutSeconds;
         std::string m_cacheBreakpointMode = "auto";
+        /// @brief Reasoning effort per role; the two roles can share a model and differ only here
+        agent::ReasoningEffort m_primaryReasoningEffort = kDefaultPrimaryReasoningEffort;
+        agent::ReasoningEffort m_orchestratorReasoningEffort = kDefaultOrchestratorReasoningEffort;
 
         std::atomic<bool> m_modelFetchRunning{false};
         std::thread m_modelFetchThread;

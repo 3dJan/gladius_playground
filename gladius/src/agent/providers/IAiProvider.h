@@ -2,6 +2,7 @@
 
 #include "../Conversation.h"
 #include "ProviderError.h"
+#include "ReasoningEffort.h"
 #include "../../io/CancellationToken.h"
 #include "../../tools/ToolDefinition.h"
 
@@ -45,6 +46,10 @@ namespace gladius::agent
         /// @details Reasoning costs the same per token as visible output but is never reused, so an
         ///          unbounded budget on a reasoning model dominates the wall time of every turn.
         int thinkingBudgetTokens = 0;
+        /// @brief Requested reasoning effort; `Auto` sends nothing and inherits the server default
+        /// @details Two roles can share one model and differ only here, which is how the agent gets
+        ///          a cheap leaf pass and a hard-thinking orchestrator pass from one endpoint.
+        ReasoningEffort reasoningEffort = ReasoningEffort::Auto;
         double temperature = 0.2;
         /// @brief Explicit prompt-cache breakpoints; local servers usually cache the prefix on their
         ///          own and charge an extra cache write per turn for an explicit breakpoint
