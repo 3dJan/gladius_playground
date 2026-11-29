@@ -41,6 +41,8 @@ namespace gladius::agent::tests
                       transactions,
                       checkpoints,
                       nullptr,
+                      /*manufacturingRules=*/nullptr,
+                      /*manufacturingRulesUserFile=*/{},
                       nullptr,
                       nullptr,
                       nullptr,

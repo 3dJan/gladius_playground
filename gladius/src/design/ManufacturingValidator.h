@@ -3,6 +3,7 @@
 #include "DesignCatalogue.h"
 #include "DesignGraph.h"
 #include "DesignTypes.h"
+#include "ManufacturingRules.h"
 #include "../slicer/GridContourBuilder.h"
 
 #include <array>
@@ -52,6 +53,12 @@ namespace gladius::design
         double minClearanceMm = 0.0;
         std::size_t materialCount = 1;
 
+        /// @brief Powder-bed metrics: enclosed unsintered powder volume
+        double trappedCavityVolumeMm3 = 0.0;
+        bool hasClosedCavities = false;
+        /// @brief Narrowest exterior-connected opening feeding a trapped cavity
+        double minEvacuationOpeningAreaMm2 = 0.0;
+
         std::vector<std::string> passedChecks;
         std::vector<std::string> warnings;
 
@@ -80,14 +87,22 @@ namespace gladius::design
           PrintabilityLimits const & limits = {});
 
         /// @brief Analyze a live Gladius Document (bounds, 3MF graph validity, renderability, and SDF plane-intersection metrics)
+        /// @param ruleSet Optional rule set governing the checks (defaults to limits wrapped as one)
         [[nodiscard]] static ManufacturingReport analyzeDocument(Document & document,
                                                                  DesignGraph const & graph,
-                                                                 PrintabilityLimits const & limits = {});
+                                                                 PrintabilityLimits const & limits = {},
+                                                                 ManufacturingRuleSet const * ruleSet = nullptr);
+
+        /// @brief Resolve the rule set that governs a graph: override → catalogue id → legacy limits
+        [[nodiscard]] static ManufacturingRuleSet
+        resolveRuleSet(DesignGraph const & graph,
+                       ManufacturingRuleCatalog const * ruleCatalogue = nullptr);
 
         /// @brief Build a ModelValidationCallback suitable for DesignToolContext
         [[nodiscard]] static std::function<Evaluation(DesignGraph const &, Configuration const &)>
         makeValidationCallback(Document * & documentRef,
                                DesignCatalogue const & catalogue,
-                               std::optional<PrintabilityLimits> limitsOverride = std::nullopt);
+                               std::optional<PrintabilityLimits> limitsOverride = std::nullopt,
+                               ManufacturingRuleCatalog const * ruleCatalogue = nullptr);
     };
 } // namespace gladius::design

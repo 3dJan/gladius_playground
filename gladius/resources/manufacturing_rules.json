@@ -1,0 +1,100 @@
+{
+  "ruleSets": [
+    {
+      "id": "fdm-default",
+      "displayName": "FDM (filament)",
+      "family": "extrusion",
+      "limits": {
+        "maxBuildVolumeMm": [250.0, 250.0, 250.0],
+        "minWallThicknessMm": 1.2,
+        "maxOverhangAngleDeg": 45.0,
+        "maxUnsupportedOverhangRatio": 0.25,
+        "maxBridgeLengthMm": 15.0,
+        "minClearanceMm": 0.2,
+        "bedZ_ToleranceMm": 0.5,
+        "maxTrappedPowderVolumeMm3": 0.0,
+        "minEvacuationOpeningAreaMm2": 1.0
+      },
+      "rules": [
+        { "id": "build-volume", "severity": "error", "enabled": true },
+        { "id": "wall-thickness", "severity": "warning", "enabled": true },
+        { "id": "overhang-ratio", "severity": "warning", "enabled": true },
+        { "id": "bridge-span", "severity": "warning", "enabled": true },
+        { "id": "trapped-powder", "severity": "warning", "enabled": false },
+        { "id": "evacuation-opening", "severity": "warning", "enabled": false }
+      ]
+    },
+    {
+      "id": "lpbf-default",
+      "displayName": "L-PBF (metal powder bed)",
+      "family": "powder-bed",
+      "limits": {
+        "maxBuildVolumeMm": [250.0, 250.0, 325.0],
+        "minWallThicknessMm": 0.8,
+        "maxOverhangAngleDeg": 45.0,
+        "maxUnsupportedOverhangRatio": 0.35,
+        "maxBridgeLengthMm": 8.0,
+        "minClearanceMm": 0.25,
+        "bedZ_ToleranceMm": 0.5,
+        "maxTrappedPowderVolumeMm3": 0.0,
+        "minEvacuationOpeningAreaMm2": 12.5
+      },
+      "rules": [
+        { "id": "build-volume", "severity": "error", "enabled": true },
+        { "id": "wall-thickness", "severity": "warning", "enabled": true },
+        { "id": "overhang-ratio", "severity": "error", "enabled": true },
+        { "id": "bridge-span", "severity": "info", "enabled": false },
+        { "id": "trapped-powder", "severity": "error", "enabled": true },
+        { "id": "evacuation-opening", "severity": "error", "enabled": true }
+      ]
+    },
+    {
+      "id": "sls-pa12-default",
+      "displayName": "SLS PA12 (polymer powder bed)",
+      "family": "powder-bed",
+      "limits": {
+        "maxBuildVolumeMm": [300.0, 300.0, 300.0],
+        "minWallThicknessMm": 0.8,
+        "maxOverhangAngleDeg": 90.0,
+        "maxUnsupportedOverhangRatio": 1.0,
+        "maxBridgeLengthMm": 250.0,
+        "minClearanceMm": 0.3,
+        "bedZ_ToleranceMm": 0.5,
+        "maxTrappedPowderVolumeMm3": 0.0,
+        "minEvacuationOpeningAreaMm2": 19.6
+      },
+      "rules": [
+        { "id": "build-volume", "severity": "error", "enabled": true },
+        { "id": "wall-thickness", "severity": "warning", "enabled": true },
+        { "id": "overhang-ratio", "severity": "error", "enabled": true },
+        { "id": "bridge-span", "severity": "info", "enabled": false },
+        { "id": "trapped-powder", "severity": "error", "enabled": true },
+        { "id": "evacuation-opening", "severity": "error", "enabled": true }
+      ]
+    },
+    {
+      "id": "sla-default",
+      "displayName": "SLA/DLP (vat photopolymer)",
+      "family": "vat",
+      "limits": {
+        "maxBuildVolumeMm": [200.0, 200.0, 250.0],
+        "minWallThicknessMm": 0.6,
+        "maxOverhangAngleDeg": 45.0,
+        "maxUnsupportedOverhangRatio": 0.4,
+        "maxBridgeLengthMm": 10.0,
+        "minClearanceMm": 0.15,
+        "bedZ_ToleranceMm": 0.5,
+        "maxTrappedPowderVolumeMm3": 0.0,
+        "minEvacuationOpeningAreaMm2": 1.0
+      },
+      "rules": [
+        { "id": "build-volume", "severity": "error", "enabled": true },
+        { "id": "wall-thickness", "severity": "warning", "enabled": true },
+        { "id": "overhang-ratio", "severity": "warning", "enabled": true },
+        { "id": "bridge-span", "severity": "warning", "enabled": true },
+        { "id": "trapped-powder", "severity": "warning", "enabled": false },
+        { "id": "evacuation-opening", "severity": "warning", "enabled": false }
+      ]
+    }
+  ]
+}

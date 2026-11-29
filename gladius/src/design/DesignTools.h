@@ -14,6 +14,7 @@
 
 #include <coro/coro.hpp>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -142,6 +143,10 @@ namespace gladius::design
         tools::TransactionManager & transactions;
         tools::CheckpointManager & checkpoints;
         Document * document = nullptr;
+        /// @brief Shipped + user rule sets; when null, validation falls back to legacy limits
+        ManufacturingRuleCatalog * manufacturingRules = nullptr;
+        /// @brief User override file written by save_manufacturing_rules_as_default (empty ⇒ unavailable)
+        std::filesystem::path manufacturingRulesUserFile{};
         ViewportCaptureCallback captureViewport;
         ModelValidationCallback validateModel;
         std::function<void()> onDocumentModified;

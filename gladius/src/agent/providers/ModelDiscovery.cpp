@@ -151,13 +151,29 @@ namespace gladius::agent
 
             if (profile.apiType == ApiType::Anthropic)
             {
-                if (apiKey.empty())
+                bool const local = isLocalEndpoint(outBase);
+                if (apiKey.empty() && !local)
                 {
                     outError = "API key is required to query Anthropic models";
                     return false;
                 }
-                outReq.url = outBase + "/v1/models";
-                outReq.headers.emplace_back("x-api-key: " + apiKey);
+                // Endpoint may be the API root, ending in /v1, or directly the messages URL.
+                if (outBase.size() >= 9 && outBase.substr(outBase.size() - 9) == "/messages")
+                {
+                    outBase = trimTrailingSlash(outBase.substr(0, outBase.size() - 9));
+                }
+                if (outBase.size() >= 3 && outBase.substr(outBase.size() - 3) == "/v1")
+                {
+                    outReq.url = outBase + "/models";
+                }
+                else
+                {
+                    outReq.url = outBase + "/v1/models";
+                }
+                if (!apiKey.empty())
+                {
+                    outReq.headers.emplace_back("x-api-key: " + apiKey);
+                }
                 outReq.headers.emplace_back("anthropic-version: 2023-06-01");
             }
             else

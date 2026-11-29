@@ -47,6 +47,8 @@ namespace gladius::design::tests
                       transactions,
                       checkpoints,
                       document.get(),
+                      /*manufacturingRules=*/nullptr,
+                      /*manufacturingRulesUserFile=*/{},
                       [](int, int, std::string const &, compute::ProjectionMode)
                       {
                           return ViewportCaptureResult{

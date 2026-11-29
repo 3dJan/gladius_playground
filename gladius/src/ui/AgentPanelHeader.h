@@ -20,6 +20,7 @@ namespace gladius::ui
             bool hideRequested = false;
             bool settingsRequested = false;
             bool statsRequested = false;
+            bool rulesRequested = false;
             bool clearSessionRequested = false;
             /// @brief True when goalDraft must be written back as the design goal
             bool goalCommitRequested = false;

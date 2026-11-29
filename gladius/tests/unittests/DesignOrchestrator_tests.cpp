@@ -259,8 +259,10 @@ namespace gladius::agent::tests
         KnowledgeStore knowledge(
           std::filesystem::temp_directory_path() / "gladius_depth_guard_test.json");
         design::DesignToolContext ctx{
-          graph, catalogue, transactions, checkpoints, nullptr, nullptr, nullptr, nullptr,
-          nullptr, &todos, &knowledge};
+          graph,    catalogue,      transactions, checkpoints, /*document=*/nullptr,
+          /*manufacturingRules=*/nullptr, /*manufacturingRulesUserFile=*/{},
+          /*captureViewport=*/nullptr,    /*validateModel=*/nullptr,
+          /*onDocumentModified=*/nullptr, /*skills=*/nullptr, &todos, &knowledge};
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, ctx, design::DesignToolSurface::Decomposition);
         tools::ToolExecutor executor(registry);

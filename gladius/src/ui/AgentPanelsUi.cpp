@@ -155,6 +155,14 @@ namespace gladius::ui
         {
             renderProviderSetupWizard();
         }
+        if (m_showRulesPanel)
+        {
+            m_rulesPanel.render(m_showRulesPanel,
+                                m_running.load() ? nullptr : &m_graph,
+                                m_manufacturingRules,
+                                m_toolCtx ? m_toolCtx->manufacturingRulesUserFile
+                                           : std::filesystem::path());
+        }
         m_imageViewer.render([this](std::string const & key,
                                     std::vector<std::byte> const & bytes,
                                     int & outW,
@@ -200,6 +208,10 @@ namespace gladius::ui
         if (headerCommands.statsRequested)
         {
             m_showStatsWindow = !m_showStatsWindow;
+        }
+        if (headerCommands.rulesRequested)
+        {
+            m_showRulesPanel = !m_showRulesPanel;
         }
         if (headerCommands.clearSessionRequested)
         {

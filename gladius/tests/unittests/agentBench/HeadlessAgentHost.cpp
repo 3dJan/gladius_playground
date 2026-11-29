@@ -271,6 +271,8 @@ namespace gladius::agent::bench
           m_transactions,
           m_checkpoints,
           m_document.get(),
+          /*manufacturingRules=*/nullptr,
+          /*manufacturingRulesUserFile=*/{},
           [this](int w, int h, std::string const & preset, compute::ProjectionMode projection) {
               return captureViewport(w, h, preset, projection);
           },

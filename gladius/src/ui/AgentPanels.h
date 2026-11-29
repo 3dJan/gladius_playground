@@ -20,6 +20,7 @@
 #include "../agent/trace/AgentTraceProfile.h"
 #include "../design/DesignCatalogue.h"
 #include "../design/DesignGraph.h"
+#include "../design/ManufacturingRules.h"
 #include "../design/DesignTools.h"
 #include "../design/RequirementEditQueue.h"
 #include "../design/TodoStore.h"
@@ -33,6 +34,7 @@
 #include "WebImageAttachmentBridge.h"
 #include "AgentPanelHeader.h"
 #include "AgentStatsWindow.h"
+#include "ManufacturingRulesPanel.h"
 #include "AgentWorkflow.h"
 #include "AgentWorkflowAnimation.h"
 #include "AgentWorkflowView.h"
@@ -397,6 +399,7 @@ namespace gladius::ui
         bool m_visible = true;
         bool m_showSettings = false;
         bool m_showStatsWindow = false;
+        bool m_showRulesPanel = false;
         bool m_showSetupWizard = false;
         int m_wizardStep = 0;
         int m_wizardPresetIndex = 0;
@@ -424,6 +427,8 @@ namespace gladius::ui
         /// @brief Requirement edits the UI made while the run thread owned the graph
         design::RequirementEditQueue m_requirementEdits;
         design::DesignCatalogue m_catalogue;
+        /// @brief Shipped + user manufacturing rule sets used by validation and the rules panel
+        design::ManufacturingRuleCatalog m_manufacturingRules;
         design::TodoStore m_todos;
         /// @brief UI-thread snapshot of `m_todos`, updated from `m_publishedState` while running
         design::TodoStore m_uiTodos;
@@ -475,6 +480,7 @@ namespace gladius::ui
         bool m_followUpRequest = false;
         ImageViewerWindow m_imageViewer;
         AgentStatsWindow m_statsWindow;
+        ManufacturingRulesPanel m_rulesPanel;
         std::unique_ptr<agent::trace::AgentTraceRecorder> m_liveTraceRecorder;
         agent::trace::SessionTraceHistory m_sessionTraceHistory;
         mutable std::mutex m_traceHistoryMutex;

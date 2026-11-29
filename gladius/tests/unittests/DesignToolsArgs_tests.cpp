@@ -44,6 +44,8 @@ namespace gladius::design::tests
                       transactions,
                       checkpoints,
                       nullptr, // document: no geometry tools exercised here
+                      nullptr, // manufacturingRules
+                      {},      // manufacturingRulesUserFile
                       nullptr, // captureViewport
                       nullptr, // validateModel
                       nullptr, // onDocumentModified
@@ -272,6 +274,8 @@ namespace gladius::design::tests
                       transactions,
                       checkpoints,
                       nullptr,
+                      /*manufacturingRules=*/nullptr,
+                      /*manufacturingRulesUserFile=*/{},
                       [this](int, int, std::string const &, compute::ProjectionMode)
                       {
                           ++captures;
@@ -452,6 +456,8 @@ namespace gladius::design::tests
           transactions,
           checkpoints,
           nullptr,
+          /*manufacturingRules=*/nullptr,
+          /*manufacturingRulesUserFile=*/{},
           [](int, int, std::string const &, compute::ProjectionMode) {
               return ViewportCaptureResult{
                 {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
@@ -755,6 +761,8 @@ namespace gladius::design::tests
           tx,
           checkpoints,
           nullptr,
+          /*manufacturingRules=*/nullptr,
+          /*manufacturingRulesUserFile=*/{},
           [](int, int, std::string const &, compute::ProjectionMode) {
               return ViewportCaptureResult{
                 {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}},

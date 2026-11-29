@@ -8,8 +8,9 @@
 4. [Relationship Between Elements](#relationship-between-elements)
 5. [Step-by-Step Workflow](#step-by-step-workflow)
 6. [Practical Examples](#practical-examples)
-7. [Tips and Best Practices](#tips-and-best-practices)
-8. [Troubleshooting and FAQs](#troubleshooting-and-faqs)
+7. [Manufacturing Rule Sets](#manufacturing-rule-sets)
+8. [Tips and Best Practices](#tips-and-best-practices)
+9. [Troubleshooting and FAQs](#troubleshooting-and-faqs)
 
 ---
 
@@ -272,6 +273,39 @@ Since Gladius works with signed distance functions (SDF), boolean operations are
 - You can build custom functions to create smooth transitions between shapes
 - The template.3mf file contains examples of smooth transition functions
 - Use mathematical combinations of existing operations to achieve organic blending
+
+---
+
+## Manufacturing Rule Sets
+
+Printability validation is driven by **manufacturing rule sets** so that each process gets the rules
+that actually apply to it. A rule set bundles a set of limits (wall thickness, build volume, overhang
+ratio, bridge span) with per-rule enable flags and severities (`error`, `warning`, `info`).
+
+### Shipped rule sets
+
+| Id | Family | Notes |
+|---|---|---|
+| `fdm-default` | extrusion | Supports assumed; bridge-span and overhang checks are advisory |
+| `lpbf-default` | powder-bed | No supports: overhangs block; trapped-powder and evacuation-opening checks are hard failures |
+| `sls-pa12-default` | powder-bed | Same powder-bed rule shape with polymer (PA12) limits |
+| `sla-default` | vat | Vat photopolymer limits; powder checks disabled |
+
+Powder-bed processes (L-PBF, SLS) additionally measure **trapped powder volume** and the **smallest
+evacuation opening** of closed cavities from the sliced SDF planes; a fully sealed cavity with no vent
+is a blocking violation.
+
+### Adjusting the rules
+
+- **UI**: open *Manufacturing rules* from the agent menu bar to pick a rule set, enable/disable rules,
+  change severities, and edit limits. Changes apply to the current design graph.
+- **MCP tools**: `list_manufacturing_rule_sets`, `get_manufacturing_rules` and `set_manufacturing_rules`
+  (with `saveAsUserDefault: true` to persist). `check_printability` always evaluates against the active
+  rule set, and `set_manufacturing_process` selects the matching default rule set.
+- **User defaults**: overrides are stored in a user JSON file (merged over the shipped catalogue on
+  startup), so custom limits survive restarts while shipped presets stay updatable.
+- **Per-graph**: a graph can carry its own rule-set override; it is saved with the design and wins
+  over the active catalogue set.
 
 ---
 

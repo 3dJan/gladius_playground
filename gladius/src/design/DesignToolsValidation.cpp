@@ -882,11 +882,12 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "No active document"}};
               }
-              PrintabilityLimits limits = ctx.graph.printabilityLimits();
-              limits.minWallThicknessMm =
-                args.value("minWallThicknessMm", limits.minWallThicknessMm);
+              auto ruleSet = ManufacturingValidator::resolveRuleSet(ctx.graph, ctx.manufacturingRules);
+              ruleSet.limits.minWallThicknessMm =
+                args.value("minWallThicknessMm", ruleSet.limits.minWallThicknessMm);
+              PrintabilityLimits const limits = ruleSet.limits;
               auto const report =
-                ManufacturingValidator::analyzeDocument(*ctx.document, ctx.graph, limits);
+                ManufacturingValidator::analyzeDocument(*ctx.document, ctx.graph, limits, &ruleSet);
               return {{"success", true},
                       {"process", toString(ctx.graph.manufacturingProcess())},
                       {"hasMeshMetrics", report.hasMeshMetrics},
@@ -913,18 +914,22 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "No active document"}};
               }
-              PrintabilityLimits limits = ctx.graph.printabilityLimits();
-              limits.minWallThicknessMm =
-                args.value("minWallThicknessMm", limits.minWallThicknessMm);
-              limits.maxOverhangAngleDeg =
-                args.value("maxOverhangAngleDeg", limits.maxOverhangAngleDeg);
-              limits.maxBridgeLengthMm = args.value("maxBridgeLengthMm", limits.maxBridgeLengthMm);
+              auto ruleSet = ManufacturingValidator::resolveRuleSet(ctx.graph, ctx.manufacturingRules);
+              ruleSet.limits.minWallThicknessMm =
+                args.value("minWallThicknessMm", ruleSet.limits.minWallThicknessMm);
+              ruleSet.limits.maxOverhangAngleDeg =
+                args.value("maxOverhangAngleDeg", ruleSet.limits.maxOverhangAngleDeg);
+              ruleSet.limits.maxBridgeLengthMm =
+                args.value("maxBridgeLengthMm", ruleSet.limits.maxBridgeLengthMm);
+              PrintabilityLimits const limits = ruleSet.limits;
               auto const report =
-                ManufacturingValidator::analyzeDocument(*ctx.document, ctx.graph, limits);
+                ManufacturingValidator::analyzeDocument(*ctx.document, ctx.graph, limits, &ruleSet);
               notifyDesignStateChanged(ctx, DesignPhase::Validate);
               nlohmann::json res = report.toJson();
               res["success"] = true;
               res["process"] = toString(ctx.graph.manufacturingProcess());
+              res["ruleSetId"] = ruleSet.id;
+              res["blockingViolations"] = hasBlockingViolations(evaluateRules(report, ruleSet));
               return res;
           });
 
@@ -970,6 +975,7 @@ namespace gladius::design::detail
               notifyDesignStateChanged(ctx);
               return {{"success", true},
                       {"process", toString(ctx.graph.manufacturingProcess())},
+                      {"ruleSetId", ctx.graph.ruleSetId()},
                       {"limits",
                        {{"minWallThicknessMm", limits.minWallThicknessMm},
                         {"maxOverhangAngleDeg", limits.maxOverhangAngleDeg},
@@ -977,6 +983,142 @@ namespace gladius::design::detail
                         {"maxBridgeLengthMm", limits.maxBridgeLengthMm},
                         {"minClearanceMm", limits.minClearanceMm},
                         {"maxBuildVolumeMm", limits.maxBuildVolumeMm}}}};
+          });
+
+        registry.registerSyncTool(
+          {"list_manufacturing_rule_sets",
+           "List available manufacturing rule sets (shipped presets and user overrides) with their ids, families, and enabled rules.",
+           {{"type", "object"}, {"properties", {}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const &) -> nlohmann::json
+          {
+              if (ctx.manufacturingRules == nullptr)
+              {
+                  return {{"success", false}, {"error", "No manufacturing rule catalogue available"}};
+              }
+              nlohmann::json sets = nlohmann::json::array();
+              for (auto const & set : ctx.manufacturingRules->ruleSets())
+              {
+                  sets.push_back({{"id", set.id},
+                                  {"displayName", set.displayName},
+                                  {"family", set.family},
+                                  {"powderBed", set.isPowderBed()},
+                                  {"rules", set.toJson()["rules"]}});
+              }
+              return {{"success", true},
+                      {"activeRuleSetId", ctx.graph.ruleSetId()},
+                      {"ruleSets", std::move(sets)}};
+          });
+
+        registry.registerSyncTool(
+          {"get_manufacturing_rules",
+           "Get the active (or a named) manufacturing rule set: limits, rule severities, and enabled flags.",
+           {{"type", "object"},
+            {"properties", {{"ruleSetId", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              auto const ruleSet = ManufacturingValidator::resolveRuleSet(ctx.graph, ctx.manufacturingRules);
+              std::string const requested = args.value("ruleSetId", "");
+              if (!requested.empty() && ctx.manufacturingRules != nullptr)
+              {
+                  if (auto const * found = ctx.manufacturingRules->find(requested))
+                  {
+                      return {{"success", true}, {"active", requested == ruleSet.id}, {"ruleSet", found->toJson()}};
+                  }
+                  return {{"success", false}, {"error", "Unknown ruleSetId: " + requested}};
+              }
+              return {{"success", true}, {"active", true}, {"ruleSet", ruleSet.toJson()}};
+          });
+
+        registry.registerSyncTool(
+          {"set_manufacturing_rules",
+           "Choose a shipped manufacturing rule set by id, or adjust the active rule set: enable/disable rules, change severities, and override limits. Applies to this graph only unless saveAsUserDefault is true.",
+           {{"type", "object"},
+            {"properties",
+             {{"ruleSetId", {{"type", "string"}}},
+              {"rules",
+               {{"type", "array"},
+                {"items",
+                 {{"type", "object"},
+                  {"properties",
+                   {{"id", {{"type", "string"}}},
+                    {"severity", {{"enum", {"info", "warning", "error"}}}},
+                    {"enabled", {{"type", "boolean"}}}}},
+                  {"required", {"id"}}}}}},
+              {"limits", {{"type", "object"}}},
+              {"saveAsUserDefault", {{"type", "boolean"}}}}}},
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (ctx.manufacturingRules == nullptr)
+              {
+                  return {{"success", false}, {"error", "No manufacturing rule catalogue available"}};
+              }
+              ManufacturingRuleSet ruleSet = ManufacturingValidator::resolveRuleSet(ctx.graph, ctx.manufacturingRules);
+              if (args.contains("ruleSetId") && args["ruleSetId"].is_string())
+              {
+                  auto const * base = ctx.manufacturingRules->find(args["ruleSetId"].get<std::string>());
+                  if (base == nullptr)
+                  {
+                      return {{"success", false}, {"error", "Unknown ruleSetId"}};
+                  }
+                  ruleSet = *base;
+              }
+              if (args.contains("limits") && args["limits"].is_object())
+              {
+                  nlohmann::json merged = ruleSet.toJson();
+                  merged["limits"] = args["limits"];
+                  ManufacturingRuleSet probe;
+                  if (!probe.fromJson(merged))
+                  {
+                      return {{"success", false}, {"error", "Invalid limits object"}};
+                  }
+                  ruleSet.limits = probe.limits;
+              }
+              if (args.contains("rules") && args["rules"].is_array())
+              {
+                  for (auto const & entry : args["rules"])
+                  {
+                      if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string())
+                      {
+                          continue;
+                      }
+                      std::string const ruleId = entry["id"].get<std::string>();
+                      auto spec = std::find_if(ruleSet.rules.begin(),
+                                               ruleSet.rules.end(),
+                                               [&ruleId](RuleSpec const & s) { return s.id == ruleId; });
+                      if (spec == ruleSet.rules.end())
+                      {
+                          return {{"success", false}, {"error", "Unknown rule id for this rule set: " + ruleId}};
+                      }
+                      if (entry.contains("enabled") && entry["enabled"].is_boolean())
+                      {
+                          spec->enabled = entry["enabled"].get<bool>();
+                      }
+                      if (entry.contains("severity") && entry["severity"].is_string())
+                      {
+                          RuleSeverity severity = spec->severity;
+                          if (!ruleSeverityFromString(entry["severity"].get<std::string>(), severity))
+                          {
+                              return {{"success", false}, {"error", "Unknown severity"}};
+                          }
+                          spec->severity = severity;
+                      }
+                  }
+              }
+              ctx.graph.setRuleSetOverride(ruleSet);
+              if (args.value("saveAsUserDefault", false) && !ctx.manufacturingRulesUserFile.empty())
+              {
+                  if (!ctx.manufacturingRules->saveUserOverride(ctx.manufacturingRulesUserFile, ruleSet))
+                  {
+                      return {{"success", true},
+                              {"ruleSetId", ruleSet.id},
+                              {"warning", "Applied to graph, but writing the user default file failed"}};
+                  }
+              }
+              notifyDesignStateChanged(ctx);
+              return {{"success", true}, {"ruleSetId", ruleSet.id}, {"ruleSet", ruleSet.toJson()}};
           });
 
         registry.registerSyncTool(

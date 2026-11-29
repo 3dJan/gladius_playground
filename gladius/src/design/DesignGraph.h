@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DesignTypes.h"
+#include "ManufacturingRules.h"
 
 #include <map>
 #include <nlohmann/json.hpp>
@@ -156,6 +157,8 @@ namespace gladius::design
         {
             m_manufacturingProcess = process;
             m_printabilityLimits = printabilityLimitsForProcess(process);
+            m_ruleSetId = ruleSetIdForProcess(process);
+            m_ruleSetOverride.reset();
         }
 
         [[nodiscard]] ManufacturingProcess manufacturingProcess() const noexcept
@@ -166,11 +169,40 @@ namespace gladius::design
         void setPrintabilityLimits(PrintabilityLimits const & limits) noexcept
         {
             m_printabilityLimits = limits;
+            if (m_ruleSetOverride.has_value())
+            {
+                m_ruleSetOverride->limits = limits;
+            }
         }
 
         [[nodiscard]] PrintabilityLimits const & printabilityLimits() const noexcept
         {
             return m_printabilityLimits;
+        }
+
+        /// @brief Active DfAM rule set id (a catalogue entry unless overridden per graph)
+        void setRuleSetId(std::string ruleSetId) noexcept
+        {
+            m_ruleSetId = std::move(ruleSetId);
+            m_ruleSetOverride.reset();
+        }
+
+        [[nodiscard]] std::string const & ruleSetId() const noexcept
+        {
+            return m_ruleSetId;
+        }
+
+        /// @brief Per-graph rule set edited by the user, winning over catalogue presets
+        void setRuleSetOverride(ManufacturingRuleSet ruleSet)
+        {
+            m_ruleSetId = ruleSet.id;
+            m_printabilityLimits = ruleSet.limits;
+            m_ruleSetOverride = std::move(ruleSet);
+        }
+
+        [[nodiscard]] std::optional<ManufacturingRuleSet> const & ruleSetOverride() const noexcept
+        {
+            return m_ruleSetOverride;
         }
 
         /// @brief Tree lines for `nodeId` and its descendants only
@@ -199,6 +231,8 @@ namespace gladius::design
         std::vector<std::string> m_pendingRequirementChanges;
         ManufacturingProcess m_manufacturingProcess = ManufacturingProcess::FDM;
         PrintabilityLimits m_printabilityLimits = printabilityLimitsForProcess(ManufacturingProcess::FDM);
+        std::string m_ruleSetId = "fdm-default";
+        std::optional<ManufacturingRuleSet> m_ruleSetOverride;
         std::size_t m_nextReqId = 1;
         std::size_t m_nextNodeId = 1;
         std::size_t m_nextVariantId = 1;

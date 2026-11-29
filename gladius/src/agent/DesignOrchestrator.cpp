@@ -261,6 +261,8 @@ namespace gladius::agent
           transactions,
           checkpoints,
           scratch.document(),
+          /*manufacturingRules=*/nullptr,
+          /*manufacturingRulesUserFile=*/{},
           nullptr,
           nullptr,
           nullptr,

@@ -77,6 +77,8 @@ namespace gladius::design
                                                          "ask_user",
                                                          "capture_viewport",
                                                          "check_printability",
+                                                         "get_manufacturing_rules",
+                                                         "list_manufacturing_rule_sets",
                                                          "get_children",
                                                          "get_bounding_box",
                                                          "get_design_summary",

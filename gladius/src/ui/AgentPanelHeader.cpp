@@ -173,6 +173,10 @@ namespace gladius::ui
             {
                 commands.statsRequested = true;
             }
+            if (ImGui::MenuItem(ICON_FA_WRENCH " Manufacturing rules"))
+            {
+                commands.rulesRequested = true;
+            }
             if (ImGui::MenuItem(ICON_FA_COG " Settings"))
             {
                 commands.settingsRequested = true;

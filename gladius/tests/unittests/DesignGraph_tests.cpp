@@ -339,6 +339,8 @@ namespace gladius::design::tests
           tx,
           checkpoints,
           nullptr,
+          /*manufacturingRules=*/nullptr,
+          /*manufacturingRulesUserFile=*/{},
           [](int, int, std::string const &, compute::ProjectionMode) {
               return ViewportCaptureResult{
                 {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}},

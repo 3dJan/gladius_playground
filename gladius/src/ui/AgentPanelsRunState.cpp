@@ -289,6 +289,28 @@ namespace gladius::ui
             }
         }
         snap.designGraphSummary = m_graph.summarize();
+        auto const ruleSet = design::ManufacturingValidator::resolveRuleSet(m_graph, &m_manufacturingRules);
+        snap.manufacturingConstraints = "Active DfAM rule set: " + ruleSet.id + " (" + ruleSet.displayName
+                                       + ", family=" + ruleSet.family + ")\n";
+        for (auto const & rule : ruleSet.rules)
+        {
+            snap.manufacturingConstraints += "- " + rule.id + ": "
+                                             + (rule.enabled ? design::ruleSeverityName(rule.severity)
+                                                              : std::string{"disabled"})
+                                             + "\n";
+        }
+        snap.manufacturingConstraints +=
+          "- limits: minWallThickness=" + std::to_string(ruleSet.limits.minWallThicknessMm)
+          + "mm, maxUnsupportedOverhangRatio=" + std::to_string(ruleSet.limits.maxUnsupportedOverhangRatio)
+          + ", maxBridgeLength=" + std::to_string(ruleSet.limits.maxBridgeLengthMm) + "mm";
+        if (ruleSet.isPowderBed())
+        {
+            snap.manufacturingConstraints += ", maxTrappedPowderVolume="
+                                             + std::to_string(ruleSet.limits.maxTrappedPowderVolumeMm3)
+                                             + "mm3, minEvacuationOpeningArea="
+                                             + std::to_string(ruleSet.limits.minEvacuationOpeningAreaMm2) + "mm2";
+        }
+        snap.manufacturingConstraints += "\nAdjust via set_manufacturing_rules (per graph) or the Manufacturing Rules panel.\n";
         snap.availableSkillsSummary = m_skills.summarizeForPrompt();
         snap.todoSummary = m_todos.summarize();
         snap.knowledgeSummary = m_knowledge.summarizeForPrompt(knowledgeQuery, 5);

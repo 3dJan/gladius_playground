@@ -296,6 +296,10 @@ namespace gladius::design
         double maxBridgeLengthMm = 15.0;
         double minClearanceMm = 0.2;
         double bedZ_ToleranceMm = 0.5;
+        /// @brief Powder-bed rules: enclosed unsintered powder is blocked above this volume
+        double maxTrappedPowderVolumeMm3 = 0.0;
+        /// @brief Powder-bed rules: closed cavities need openings of at least this area
+        double minEvacuationOpeningAreaMm2 = 1.0;
     };
 
     [[nodiscard]] inline char const * toString(ManufacturingProcess process) noexcept
@@ -351,6 +355,7 @@ namespace gladius::design
             limits.maxUnsupportedOverhangRatio = 0.35;
             limits.maxBridgeLengthMm = 8.0;
             limits.minClearanceMm = 0.25;
+            limits.minEvacuationOpeningAreaMm2 = 12.5; // Ø4 mm vents, thin metal walls
             break;
         case ManufacturingProcess::SLS_PA12:
             limits.maxBuildVolumeMm = {300.0, 300.0, 300.0};
@@ -359,6 +364,7 @@ namespace gladius::design
             limits.maxUnsupportedOverhangRatio = 1.0;
             limits.maxBridgeLengthMm = 250.0;
             limits.minClearanceMm = 0.3;
+            limits.minEvacuationOpeningAreaMm2 = 19.6; // Ø5 mm vents for PA12 powder flow
             break;
         case ManufacturingProcess::SLA:
             limits.maxBuildVolumeMm = {200.0, 200.0, 250.0};

@@ -88,6 +88,7 @@ namespace gladius::ui
           {"Anthropic", "anthropic", "Anthropic", "https://api.anthropic.com/v1", agent::ApiType::Anthropic, false},
           {"Ollama (Local)", "ollama", "Ollama", "http://localhost:11434/v1", agent::ApiType::OpenAiCompatible, true},
           {"LM Studio (Local)", "lmstudio", "LM Studio", "http://localhost:1234/v1", agent::ApiType::OpenAiCompatible, true},
+          {"Strata (Local)", "strata", "Strata", "http://127.0.0.1:47831/v1", agent::ApiType::Anthropic, true},
           {"Custom Endpoint", "custom", "Custom Provider", "http://localhost:8080/v1", agent::ApiType::OpenAiCompatible, true}};
 
         ImGui::Text("Step %d of 3", m_wizardStep + 1);
@@ -97,7 +98,7 @@ namespace gladius::ui
         {
             ImGui::TextWrapped("Choose an AI provider preset to configure:");
             ImGui::Spacing();
-            for (int i = 0; i < 6; ++i)
+            for (int i = 0; i < static_cast<int>(std::size(kPresets)); ++i)
             {
                 if (ImGui::RadioButton(kPresets[i].label, m_wizardPresetIndex == i))
                 {

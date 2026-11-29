@@ -3,6 +3,7 @@
 #include "../Document.h"
 #include "../nodes/Validator.h"
 #include "DesignCatalogue.h"
+#include "PowderMetrics.h"
 #include "Renderability.h"
 
 #include <algorithm>
@@ -89,7 +90,7 @@ namespace gladius::design
         }
 
         void evaluateMeshMetrics(std::vector<MeshTriangle> const & triangles,
-                                 PrintabilityLimits const & limits,
+                                 ManufacturingRuleSet const & ruleSet,
                                  ManufacturingReport & report)
         {
             report.triangleCount = triangles.size();
@@ -133,17 +134,17 @@ namespace gladius::design
                 report.boundingBoxMin = bMin;
                 report.boundingBoxMax = bMax;
                 report.dimensionsMm = {bMax[0] - bMin[0], bMax[1] - bMin[1], bMax[2] - bMin[2]};
-                report.withinBuildVolume = report.dimensionsMm[0] <= limits.maxBuildVolumeMm[0]
-                                           && report.dimensionsMm[1] <= limits.maxBuildVolumeMm[1]
-                                           && report.dimensionsMm[2] <= limits.maxBuildVolumeMm[2];
+                report.withinBuildVolume = report.dimensionsMm[0] <= ruleSet.limits.maxBuildVolumeMm[0]
+                                           && report.dimensionsMm[1] <= ruleSet.limits.maxBuildVolumeMm[1]
+                                           && report.dimensionsMm[2] <= ruleSet.limits.maxBuildVolumeMm[2];
             }
 
             report.surfaceAreaMm2 = totalArea;
             report.volumeMm3 = std::abs(signedVolume6) / 6.0;
 
             double const overhangCosThreshold =
-              -std::cos((90.0 - limits.maxOverhangAngleDeg) * kPi / 180.0);
-            double const bedZ = report.boundingBoxMin[2] + limits.bedZ_ToleranceMm;
+              -std::cos((90.0 - ruleSet.limits.maxOverhangAngleDeg) * kPi / 180.0);
+            double const bedZ = report.boundingBoxMin[2] + ruleSet.limits.bedZ_ToleranceMm;
 
             double overhangArea = 0.0;
             std::array<double, 3> bridgeMin{
@@ -239,56 +240,14 @@ namespace gladius::design
                 report.minWallThicknessMm = minThickness;
             }
 
-            if (report.withinBuildVolume)
-            {
-                report.passedChecks.push_back("Within build volume");
-            }
-            else
-            {
-                report.warnings.push_back("Model exceeds build volume limits");
-            }
-
-            if (report.minWallThicknessMm > 0.0)
-            {
-                if (report.minWallThicknessMm >= limits.minWallThicknessMm)
-                {
-                    report.passedChecks.push_back("Minimum wall thickness >= " +
-                                                  std::to_string(limits.minWallThicknessMm) + " mm");
-                }
-                else
-                {
-                    report.warnings.push_back("Thin wall detected: " +
-                                              std::to_string(report.minWallThicknessMm) + " mm < " +
-                                              std::to_string(limits.minWallThicknessMm) + " mm");
-                }
-            }
-
-            if (report.overhangRatio <= limits.maxUnsupportedOverhangRatio)
-            {
-                report.passedChecks.push_back("Unsupported overhang ratio within limit");
-            }
-            else
-            {
-                report.warnings.push_back("Excessive unsupported overhang ratio: " +
-                                          std::to_string(report.overhangRatio * 100.0) + "%");
-            }
-
-            if (report.maxBridgeLengthMm <= limits.maxBridgeLengthMm)
-            {
-                report.passedChecks.push_back("Bridge spans within printable limit");
-            }
-            else
-            {
-                report.warnings.push_back("Long unsupported bridge span: " +
-                                          std::to_string(report.maxBridgeLengthMm) + " mm");
-            }
+            applyFindingsToReport(report, evaluateRules(report, ruleSet));
         }
 
         void evaluateSdfSlices(std::vector<slicer::SdfGrid> const & slices,
                                std::vector<float> const & sliceHeightsMm,
                                std::array<double, 3> const & boundsMin,
                                std::array<double, 3> const & boundsMax,
-                               PrintabilityLimits const & limits,
+                               ManufacturingRuleSet const & ruleSet,
                                ManufacturingReport & report)
         {
             if (slices.empty() || slices.size() != sliceHeightsMm.size())
@@ -335,9 +294,9 @@ namespace gladius::design
                 report.boundingBoxMax = boundsMax;
                 report.dimensionsMm = {
                   boundsMax[0] - boundsMin[0], boundsMax[1] - boundsMin[1], boundsMax[2] - boundsMin[2]};
-                report.withinBuildVolume = report.dimensionsMm[0] <= limits.maxBuildVolumeMm[0]
-                                           && report.dimensionsMm[1] <= limits.maxBuildVolumeMm[1]
-                                           && report.dimensionsMm[2] <= limits.maxBuildVolumeMm[2];
+                report.withinBuildVolume = report.dimensionsMm[0] <= ruleSet.limits.maxBuildVolumeMm[0]
+                                           && report.dimensionsMm[1] <= ruleSet.limits.maxBuildVolumeMm[1]
+                                           && report.dimensionsMm[2] <= ruleSet.limits.maxBuildVolumeMm[2];
             }
 
             report.hasSdfPlaneMetrics = true;
@@ -351,8 +310,8 @@ namespace gladius::design
             double totalBottomFacingArea = 0.0;
             double maxBridgeSpan = 0.0;
 
-            double const bedZ = boundsMin[2] + limits.bedZ_ToleranceMm;
-            double const tanOverhang = std::tan(limits.maxOverhangAngleDeg * kPi / 180.0);
+            double const bedZ = boundsMin[2] + ruleSet.limits.bedZ_ToleranceMm;
+            double const tanOverhang = std::tan(ruleSet.limits.maxOverhangAngleDeg * kPi / 180.0);
 
             for (std::size_t si = 0; si < slices.size(); ++si)
             {
@@ -541,40 +500,15 @@ namespace gladius::design
               (totalBottomFacingArea > 1e-9) ? (totalUnsupportedArea / totalBottomFacingArea) : 0.0;
             report.maxBridgeLengthMm = maxBridgeSpan;
 
-            if (report.minWallThicknessMm > 0.0)
+            if (ruleSet.isPowderBed())
             {
-                if (report.minWallThicknessMm >= limits.minWallThicknessMm)
-                {
-                    report.passedChecks.push_back("Minimum wall thickness >= " +
-                                                  std::to_string(limits.minWallThicknessMm) + " mm");
-                }
-                else
-                {
-                    report.warnings.push_back("Thin wall detected: " +
-                                              std::to_string(report.minWallThicknessMm) + " mm < " +
-                                              std::to_string(limits.minWallThicknessMm) + " mm");
-                }
+                auto const powder = computePowderBedMetrics(slices, sliceHeightsMm);
+                report.trappedCavityVolumeMm3 = powder.trappedCavityVolumeMm3;
+                report.hasClosedCavities = powder.hasClosedCavities;
+                report.minEvacuationOpeningAreaMm2 = powder.minEvacuationOpeningAreaMm2;
             }
 
-            if (report.overhangRatio <= limits.maxUnsupportedOverhangRatio)
-            {
-                report.passedChecks.push_back("Unsupported overhang ratio within limit");
-            }
-            else
-            {
-                report.warnings.push_back("Excessive unsupported overhang ratio: " +
-                                          std::to_string(report.overhangRatio * 100.0) + "%");
-            }
-
-            if (report.maxBridgeLengthMm <= limits.maxBridgeLengthMm)
-            {
-                report.passedChecks.push_back("Bridge spans within printable limit");
-            }
-            else
-            {
-                report.warnings.push_back("Long unsupported bridge span: " +
-                                          std::to_string(report.maxBridgeLengthMm) + " mm");
-            }
+            applyFindingsToReport(report, evaluateRules(report, ruleSet));
         }
     } // namespace
 
@@ -598,6 +532,9 @@ namespace gladius::design
                 {"overhangRatio", overhangRatio},
                 {"maxBridgeLengthMm", maxBridgeLengthMm},
                 {"minClearanceMm", minClearanceMm},
+                {"trappedCavityVolumeMm3", trappedCavityVolumeMm3},
+                {"hasClosedCavities", hasClosedCavities},
+                {"minEvacuationOpeningAreaMm2", minEvacuationOpeningAreaMm2},
                 {"materialCount", materialCount},
                 {"passedChecks", passedChecks},
                 {"warnings", warnings}};
@@ -653,7 +590,7 @@ namespace gladius::design
         ManufacturingReport report;
         report.valid3mf = !triangles.empty();
         report.renderable = !triangles.empty();
-        evaluateMeshMetrics(triangles, limits, report);
+        evaluateMeshMetrics(triangles, ruleSetFromLimits(limits), report);
         return report;
     }
 
@@ -667,14 +604,18 @@ namespace gladius::design
         ManufacturingReport report;
         report.valid3mf = !slices.empty();
         report.renderable = !slices.empty();
-        evaluateSdfSlices(slices, sliceHeightsMm, boundsMin, boundsMax, limits, report);
+        auto const ruleSet = ruleSetFromLimits(limits);
+        evaluateSdfSlices(slices, sliceHeightsMm, boundsMin, boundsMax, ruleSet, report);
         return report;
     }
 
     ManufacturingReport ManufacturingValidator::analyzeDocument(Document & document,
                                                                 DesignGraph const &,
-                                                                PrintabilityLimits const & limits)
+                                                                PrintabilityLimits const & limits,
+                                                                ManufacturingRuleSet const * ruleSet)
     {
+        auto const effectiveRuleSet =
+          ruleSet != nullptr ? *ruleSet : ruleSetFromLimits(limits);
         ManufacturingReport report;
 
         auto const renderFacts = collectRenderabilityFacts(&document);
@@ -745,18 +686,9 @@ namespace gladius::design
             report.dimensionsMm = {report.boundingBoxMax[0] - report.boundingBoxMin[0],
                                    report.boundingBoxMax[1] - report.boundingBoxMin[1],
                                    report.boundingBoxMax[2] - report.boundingBoxMin[2]};
-            report.withinBuildVolume = report.dimensionsMm[0] <= limits.maxBuildVolumeMm[0]
-                                       && report.dimensionsMm[1] <= limits.maxBuildVolumeMm[1]
-                                       && report.dimensionsMm[2] <= limits.maxBuildVolumeMm[2];
-            if (report.withinBuildVolume)
-            {
-                report.passedChecks.push_back("Within build volume");
-            }
-            else
-            {
-                report.warnings.push_back("Model exceeds build volume limits");
-            }
-
+            report.withinBuildVolume = report.dimensionsMm[0] <= effectiveRuleSet.limits.maxBuildVolumeMm[0]
+                                       && report.dimensionsMm[1] <= effectiveRuleSet.limits.maxBuildVolumeMm[1]
+                                       && report.dimensionsMm[2] <= effectiveRuleSet.limits.maxBuildVolumeMm[2];
             try
             {
                 constexpr std::size_t kValidationSliceCount = 24u;
@@ -796,7 +728,7 @@ namespace gladius::design
                                       sliceHeights,
                                       report.boundingBoxMin,
                                       report.boundingBoxMax,
-                                      limits,
+                                      effectiveRuleSet,
                                       report);
                 }
             }
@@ -804,6 +736,11 @@ namespace gladius::design
             {
                 report.warnings.push_back(std::string("SDF plane-intersection sampling failed: ") + ex.what());
             }
+        }
+
+        if (!report.hasSdfPlaneMetrics && report.hasBounds)
+        {
+            applyFindingsToReport(report, evaluateRules(report, effectiveRuleSet));
         }
 
         if (!report.hasSdfPlaneMetrics)
@@ -823,21 +760,45 @@ namespace gladius::design
         return report;
     }
 
+    ManufacturingRuleSet
+    ManufacturingValidator::resolveRuleSet(DesignGraph const & graph,
+                                           ManufacturingRuleCatalog const * ruleCatalogue)
+    {
+        if (graph.ruleSetOverride().has_value())
+        {
+            return *graph.ruleSetOverride();
+        }
+        if (ruleCatalogue != nullptr)
+        {
+            if (auto const * found = ruleCatalogue->find(graph.ruleSetId()))
+            {
+                return *found;
+            }
+        }
+        return ruleSetFromLimits(graph.printabilityLimits());
+    }
+
     std::function<Evaluation(DesignGraph const &, Configuration const &)>
     ManufacturingValidator::makeValidationCallback(Document * & documentRef,
                                                    DesignCatalogue const & catalogue,
-                                                   std::optional<PrintabilityLimits> limitsOverride)
+                                                   std::optional<PrintabilityLimits> limitsOverride,
+                                                   ManufacturingRuleCatalog const * ruleCatalogue)
     {
-        return [&documentRef, &catalogue, limitsOverride](DesignGraph const & graph,
-                                                          Configuration const & cfg) -> Evaluation {
+        return [&documentRef, &catalogue, limitsOverride, ruleCatalogue](DesignGraph const & graph,
+                                                                         Configuration const & cfg) -> Evaluation {
             if (documentRef == nullptr)
             {
                 ManufacturingReport fallback;
                 return fallback.toEvaluation(graph, cfg, &catalogue);
             }
-            PrintabilityLimits const & effectiveLimits =
-              limitsOverride.has_value() ? *limitsOverride : graph.printabilityLimits();
-            auto const report = analyzeDocument(*documentRef, graph, effectiveLimits);
+            if (limitsOverride.has_value())
+            {
+                auto const overrideRuleSet = ruleSetFromLimits(*limitsOverride);
+                auto const report = analyzeDocument(*documentRef, graph, *limitsOverride, &overrideRuleSet);
+                return report.toEvaluation(graph, cfg, &catalogue);
+            }
+            auto const ruleSet = resolveRuleSet(graph, ruleCatalogue);
+            auto const report = analyzeDocument(*documentRef, graph, ruleSet.limits, &ruleSet);
             return report.toEvaluation(graph, cfg, &catalogue);
         };
     }

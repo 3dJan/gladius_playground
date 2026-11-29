@@ -65,6 +65,8 @@ namespace gladius::design::tests
           tx,
           checkpoints,
           nullptr,
+          /*manufacturingRules=*/nullptr,
+          /*manufacturingRulesUserFile=*/{},
           [&](int /*w*/,
               int /*h*/,
               std::string const & /*cam*/,

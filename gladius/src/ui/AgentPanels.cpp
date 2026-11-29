@@ -129,6 +129,7 @@ namespace gladius::ui
         m_knowledge.setStoragePath(agent::KnowledgeStore::defaultStoragePath());
         (void) m_knowledge.load();
         (void) m_catalogue.loadDefaultCatalogue();
+        (void) m_manufacturingRules.loadDefaultCatalogue();
 
         m_toolCtx = std::make_unique<design::DesignToolContext>(design::DesignToolContext{
           m_graph,
@@ -136,6 +137,8 @@ namespace gladius::ui
           m_transactions,
           m_checkpoints,
           nullptr,
+          &m_manufacturingRules,
+          /*manufacturingRulesUserFile=*/{},
           [this](int w,
                  int h,
                  std::string const & cam,
@@ -293,8 +296,8 @@ namespace gladius::ui
                 question, cancellation);
           },
           0});
-        m_toolCtx->validateModel =
-          design::ManufacturingValidator::makeValidationCallback(m_toolCtx->document, m_catalogue);
+        m_toolCtx->validateModel = design::ManufacturingValidator::makeValidationCallback(
+          m_toolCtx->document, m_catalogue, std::nullopt, &m_manufacturingRules);
         m_toolCtx->onDesignStateChanged = [this]() { publishUiSnapshot(); };
         design::registerDesignTools(m_registry, *m_toolCtx);
     }
@@ -503,6 +506,15 @@ namespace gladius::ui
         m_document = document;
         m_configManager = configManager;
         m_onDocumentModified = std::move(onDocumentModified);
+        if (m_configManager != nullptr)
+        {
+            auto const userFile = m_configManager->getConfigDir() / "manufacturing_rules.json";
+            (void) m_manufacturingRules.loadUserOverrides(userFile);
+            if (m_toolCtx)
+            {
+                m_toolCtx->manufacturingRulesUserFile = userFile;
+            }
+        }
         if (m_toolCtx)
         {
             m_toolCtx->document = document;
