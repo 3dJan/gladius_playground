@@ -12,6 +12,7 @@
 #include "SkillLoader.h"
 
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <sstream>
 
@@ -154,9 +155,24 @@ namespace gladius::agent
         }
         ++verdict.gatesPassed;
 
-        // 3. Interface compliance for the scoped node in the active configuration
-        if (auto const cfg = m_graph.activeConfiguration())
+        // 3. Validate declared interfaces only against an active configuration that selects them.
+        bool const hasDeclaredInterfaces =
+          std::any_of(m_graph.variants().begin(), m_graph.variants().end(), [&](auto const & item)
+                      {
+                          auto const & variant = item.second;
+                          return variant.nodeId == task.nodeId && !variant.interfaces.empty();
+                      });
+        if (hasDeclaredInterfaces)
         {
+            auto const cfg = m_graph.activeConfiguration();
+            if (!cfg)
+            {
+                ++verdict.gatesFailed;
+                verdict.action = OrchestratorAction::RefineInterface;
+                verdict.reason = "Component '" + task.nodeId
+                                 + "' declares interfaces but has no active configuration";
+                return verdict;
+            }
             auto const ifaceGate = design::checkScopedInterfaces(m_graph, *cfg, task.nodeId);
             if (!ifaceGate.passed)
             {
@@ -274,7 +290,8 @@ namespace gladius::agent
         }
         conversation.appendUserText(prompt.str());
 
-        AgentEventQueue events;
+        AgentEventQueue localEvents;
+        AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
         AgentLoop loop;
         auto const runResult = coro::sync_wait(loop.run(
           conversation,
@@ -311,6 +328,7 @@ namespace gladius::agent
         outcome.loopCompleted = runResult.completed;
         outcome.error = runResult.error;
         outcome.modelTurns = runResult.modelTurns;
+        outcome.toolCalls = runResult.toolCalls;
         outcome.usage = runResult.usage;
         outcome.emptyTurns = runResult.emptyTurns;
         outcome.truncatedTurns = runResult.truncatedTurns;
@@ -368,6 +386,11 @@ namespace gladius::agent
                 result.error = "Global model turn budget exceeded";
                 return result;
             }
+            if (config.maxTotalToolCalls != 0 && result.totalToolCalls >= config.maxTotalToolCalls)
+            {
+                result.error = "Global tool-call budget exceeded";
+                return result;
+            }
             if (config.maxTotalWallTime.count() > 0
                 && std::chrono::steady_clock::now() - startTime >= config.maxTotalWallTime)
             {
@@ -407,18 +430,60 @@ namespace gladius::agent
             ++result.subAgentRuns;
             result.executionOrder.push_back(nodeId);
 
+            OrchestratorConfig leafConfig = config;
+            if (config.maxTotalModelTurns != 0)
+            {
+                std::size_t const remainingTurns =
+                  config.maxTotalModelTurns - result.totalModelTurns;
+                if (leafConfig.componentLimits.maxModelTurns <= 0
+                    || static_cast<std::size_t>(leafConfig.componentLimits.maxModelTurns) > remainingTurns)
+                {
+                    leafConfig.componentLimits.maxModelTurns =
+                      static_cast<int>(std::min<std::size_t>(
+                        remainingTurns, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+                }
+            }
+            if (config.maxTotalToolCalls != 0)
+            {
+                std::size_t const remainingToolCalls =
+                  config.maxTotalToolCalls - result.totalToolCalls;
+                if (leafConfig.componentLimits.maxToolCalls == 0
+                    || leafConfig.componentLimits.maxToolCalls > remainingToolCalls)
+                {
+                    leafConfig.componentLimits.maxToolCalls = remainingToolCalls;
+                }
+            }
+            if (config.maxTotalWallTime.count() > 0)
+            {
+                auto const elapsed = std::chrono::steady_clock::now() - startTime;
+                auto const remainingWallTime =
+                  std::chrono::duration_cast<std::chrono::milliseconds>(config.maxTotalWallTime - elapsed);
+                if (leafConfig.componentLimits.maxWallTime.count() <= 0
+                    || leafConfig.componentLimits.maxWallTime > remainingWallTime)
+                {
+                    leafConfig.componentLimits.maxWallTime = remainingWallTime;
+                }
+            }
+
             LeafExecutionOutcome const outcome =
               m_leafRunner
                 ? m_leafRunner(task, attempt, retryFeedback[nodeId], m_graph, m_todos, cancellation)
                 : runLeafWithAgentLoop(
-                    task, attempt, retryFeedback[nodeId], config, cancellation, trace);
+                    task, attempt, retryFeedback[nodeId], leafConfig, cancellation, trace);
 
             result.totalModelTurns += outcome.modelTurns;
+            result.totalToolCalls += outcome.toolCalls;
             result.emptyTurns += outcome.emptyTurns;
             result.truncatedTurns += outcome.truncatedTurns;
             accumulateUsage(result.totalUsage, outcome.usage);
             result.perRoleTurns["component"] += outcome.modelTurns;
             accumulateUsage(result.perRoleUsage["component"], outcome.usage);
+
+            if (config.maxTotalToolCalls != 0 && result.totalToolCalls > config.maxTotalToolCalls)
+            {
+                result.error = "Global tool-call budget exceeded";
+                return result;
+            }
 
             ComponentReviewVerdict verdict = evaluateComponent(task, outcome);
             result.verdicts[nodeId] = verdict;

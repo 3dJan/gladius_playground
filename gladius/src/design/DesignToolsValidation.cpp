@@ -308,11 +308,11 @@ namespace gladius::design::detail
     {
         registry.registerSyncTool(
           {"capture_viewport",
-           "Capture the current 3D viewport as a PNG image for visual assessment. Uses orthographic projection without AO or shadows by default for accurate geometric inspection. Supports camera presets (isometric, front, back, left, right, top, bottom, side) and optional variant/nodeId preview recording.",
+           "Capture the current 3D viewport as a PNG image for visual assessment. Uses orthographic projection without AO or shadows by default for accurate geometric inspection. Returns framing metadata including scale and bounds provenance; a warning identifies fallback framing. Supports camera presets (isometric, front, back, left, right, top, bottom, side) and optional variant/nodeId preview recording.",
            {{"type", "object"},
             {"properties",
-             {{"width", {{"type", "integer"}}},
-              {"height", {{"type", "integer"}}},
+             {{"width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1024}}},
+              {"height", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1024}}},
               {"camera",
                {{"type", "string"},
                 {"description",
@@ -361,29 +361,47 @@ namespace gladius::design::detail
                                           [](DesignVariant const & v) { return v.name; })}};
               }
 
-              int const w = args.value("width", 512);
-              int const h = args.value("height", 512);
+              int const w = std::clamp(args.value("width", 512), 64, 1024);
+              int const h = std::clamp(args.value("height", 512), 64, 1024);
               std::string const cam = args.value("camera", "isometric");
               std::string const projection = args.value("projection", "orthographic");
-              std::string const effectiveCam =
-                (projection == "perspective") ? ("perspective:" + cam) : cam;
-              auto const png = ctx.captureViewport(w, h, effectiveCam);
-              if (png.empty())
+              compute::ProjectionMode projectionMode;
+              if (projection == "orthographic")
               {
-                  return {{"success", false}, {"error", "Viewport capture returned empty image"}};
+                  projectionMode = compute::ProjectionMode::Orthographic;
+              }
+              else if (projection == "perspective")
+              {
+                  projectionMode = compute::ProjectionMode::Perspective;
+              }
+              else
+              {
+                  return {{"success", false}, {"error", "Projection must be orthographic or perspective"}};
+              }
+              auto const capture = ctx.captureViewport(w, h, cam, projectionMode);
+              if (capture.png.empty())
+              {
+                  return {{"success", false},
+                          {"error", capture.error.empty() ? "Viewport capture returned empty image"
+                                                          : capture.error}};
               }
               ++ctx.viewportReviewsUsed;
               if (!targetVariantId.empty())
               {
-                  ctx.graph.setVariantPreview(targetVariantId, png);
+                  ctx.graph.setVariantPreview(targetVariantId, capture.png);
               }
               nlohmann::json res = {{"success", true},
                                     {"width", w},
                                     {"height", h},
                                     {"camera", cam},
                                     {"projection", projection},
+                                    {"framing", capture.framing},
                                     {"mimeType", "image/png"},
-                                    {"base64", agent::encodeBase64(png)}};
+                                    {"base64", agent::encodeBase64(capture.png)}};
+              if (capture.framing.contains("warning"))
+              {
+                  res["framingWarning"] = capture.framing["warning"];
+              }
               if (!targetNodeId.empty())
               {
                   res["nodeId"] = targetNodeId;
@@ -642,18 +660,22 @@ namespace gladius::design::detail
                           reqDescriptions.push_back(req.description);
                       }
                       std::vector<std::pair<std::string, std::vector<std::byte>>> views;
+                      std::vector<std::pair<std::string, nlohmann::json>> viewFraming;
                       for (char const * preset : {"isometric", "front", "top", "side"})
                       {
-                          auto png = ctx.captureViewport(512, 512, preset);
-                          if (!png.empty())
+                          auto capture = ctx.captureViewport(
+                            512, 512, preset, compute::ProjectionMode::Orthographic);
+                          if (!capture.png.empty())
                           {
-                              views.emplace_back(preset, std::move(png));
+                              views.emplace_back(preset, std::move(capture.png));
+                              viewFraming.emplace_back(preset, std::move(capture.framing));
                           }
                       }
                       visualVerdict = ctx.visualJudge(ctx.graph.goal(),
                                                       reqDescriptions,
                                                       visualLabels,
                                                       views,
+                                                      viewFraming,
                                                       ctx.graph.referenceImages());
                       visualEvaluator = [&visualVerdict](ChecklistEntry const &) -> GateResult {
                           if (!visualVerdict.has_value() || !visualVerdict->available)
@@ -737,7 +759,8 @@ namespace gladius::design::detail
               notifyDesignStateChanged(ctx, DesignPhase::Complete);
               if (ctx.captureViewport)
               {
-                  auto png = ctx.captureViewport(256, 256, "isometric");
+                  auto png = ctx.captureViewport(
+                    256, 256, "isometric", compute::ProjectionMode::Orthographic).png;
                   if (!png.empty())
                   {
                       ctx.graph.setConfigurationPreview(active->id, std::move(png));

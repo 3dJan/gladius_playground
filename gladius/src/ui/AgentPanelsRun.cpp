@@ -1,0 +1,545 @@
+#include "AgentPanels.h"
+#include "../design/ManufacturingValidator.h"
+
+#include "AgentRequestTuning.h"
+#include "ClipboardImageHelper.h"
+#include "WebCredentialDialog.h"
+#include "AgentDemoState.h"
+#include "OrbitalCamera.h"
+#include "SignalColors.h"
+#include "../ConfigManager.h"
+#include "../Document.h"
+#include "../compute/ViewportFraming.h"
+#include "../ExpressionParser.h"
+#include "../ExpressionToGraphConverter.h"
+#include "../ProgramSnippetApplier.h"
+#include "../agent/VisionJudge.h"
+#include "../agent/providers/AnthropicProvider.h"
+#include "../agent/providers/FallbackProvider.h"
+#include "../agent/providers/OpenAiProvider.h"
+#include "../agent/trace/AgentTrace.h"
+#include "../agent/trace/AgentTraceProfile.h"
+#include "../design/Renderability.h"
+#if defined(GLADIUS_ENABLE_OPENCL)
+#include "../compute/ComputeCore.h"
+#endif
+
+#ifndef __EMSCRIPTEN__
+#include <sago/platform_folders.h>
+#endif
+
+#include <IconsFontAwesome5.h>
+#include <imgui.h>
+#include <lodepng.h>
+#include <tinyfiledialogs/tinyfiledialogs.h>
+#if defined(GLADIUS_UI_BACKEND_OPENGL)
+#include <glad/glad.h>
+#endif
+#if defined(GLADIUS_UI_BACKEND_WEBGPU)
+#include "../compute/ApplicationComputeRuntime.h"
+#include "../webgpu/WebGPUComputeContext.h"
+#endif
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+
+namespace gladius::ui
+{
+    namespace
+    {
+        /// @brief Instantiates the provider implementation for an API type
+        std::unique_ptr<agent::IAiProvider> makeProvider(agent::ApiType apiType,
+                                                         agent::ProviderConfig config)
+        {
+            if (apiType == agent::ApiType::Anthropic)
+            {
+                return std::make_unique<agent::AnthropicProvider>(std::move(config));
+            }
+            return std::make_unique<agent::OpenAiProvider>(std::move(config));
+        }
+
+#ifndef __EMSCRIPTEN__
+        /**
+         * @brief Creates a run recorder when `GLADIUS_AGENT_TRACE` names an output file.
+         * @details Lets an interactive session produce the same trace the benchmark writes, so a
+         *          harness problem seen live can be profiled without re-running it as a test.
+         */
+        std::unique_ptr<agent::trace::AgentTraceRecorder> makeSessionTraceRecorder()
+        {
+            char const * const path = std::getenv("GLADIUS_AGENT_TRACE");
+            if (path == nullptr || *path == '\0')
+            {
+                return nullptr;
+            }
+            auto recorder =
+              std::make_unique<agent::trace::AgentTraceRecorder>(std::filesystem::path{path});
+            if (char const * const dump = std::getenv("GLADIUS_AGENT_TRACE_PROMPT");
+                dump != nullptr && *dump == '1')
+            {
+                recorder->setPromptDumpEnabled(true);
+            }
+            recorder->setRunId("interactive");
+            recorder->recordRunMeta({{"source", "interactive"}});
+            return recorder;
+        }
+
+        /// @brief Writes the Perfetto timeline and logs the profile of an interactive session trace
+        void finishSessionTrace(agent::trace::AgentTraceRecorder & recorder)
+        {
+            auto const profile = agent::trace::analyzeTrace(recorder.records());
+            std::string timelineError;
+            recorder.writeTimeline(recorder.timelinePath(), timelineError);
+            std::clog << "[agent-trace] " << agent::trace::formatProfileSummary(profile) << '\n';
+            if (!timelineError.empty())
+            {
+                std::clog << "[agent-trace] " << timelineError << '\n';
+            }
+        }
+#endif
+    } // namespace
+
+    void AgentPanels::startRun(std::string const & userPrompt)
+    {
+        if (m_running.load() || (userPrompt.empty() && m_pendingImages.empty()))
+        {
+            return;
+        }
+#ifndef __EMSCRIPTEN__
+        if (m_workerThread.joinable())
+        {
+            m_workerThread.join();
+        }
+#else
+        m_webConfirmHandle = {};
+        m_webRunTask.reset();
+#endif
+
+        // Refuse before anything is consumed when no provider can answer: the prompt stays in the
+        // field and the panel shows why nothing started.
+        if (!hasUsableModel())
+        {
+            std::string const text = "No provider or model is ready to answer";
+            m_lastError = text;
+            m_lastProviderError = agent::classifyErrorText(text, true);
+            return;
+        }
+
+        m_lastError.clear();
+        m_lastToolError.clear();
+        m_lastToolErrorHint.clear();
+        m_lastProviderError = {};
+        m_lastActivePhaseIndex = kWorkflowPhaseCount;
+        m_pendingLimitKind.reset();
+        m_pendingLimitError.clear();
+        m_pendingLimitUsed = 0;
+        m_lastAgentMessage.clear();
+        m_awaitingUserReply = false;
+        m_replyExpanded = false;
+        m_streamingBuffer.clear();
+        m_activeToolName.clear();
+        m_runStartTime = std::chrono::steady_clock::now();
+        m_cancellation.reset();
+        m_runControl.reset();
+        m_workflowAnimation.reset();
+        m_userDecisions.abandon("Previous run ended");
+        m_userDecisionText.clear();
+        // A new run owns a fresh steering budget, and pending UI requirement edits belong to the
+        // session that is starting, not to one that ended.
+        m_steering.reset();
+        m_runWasStopped = false;
+        {
+            std::lock_guard<std::mutex> lock(m_leftoverSteersMutex);
+            m_leftoverSteers.clear();
+        }
+        applyPendingGoalEdit();
+        m_requirementEdits.applyTo(m_graph);
+        if (m_toolCtx)
+        {
+            m_toolCtx->userQuestionsAsked = 0;
+            m_toolCtx->viewportReviewsUsed = 0;
+            m_toolCtx->maxViewportReviews = m_limits.maxViewportReviews;
+        }
+
+        // A prompt that arrives after the design was finished extends the requirements: re-open the
+        // design so the new request is iterated on instead of being reported as already done.
+        m_followUpRequest = m_graph.reopenForFollowUpRequest(userPrompt);
+
+        agent::Message msg;
+        msg.role = agent::MessageRole::User;
+        if (!userPrompt.empty())
+        {
+            msg.parts.emplace_back(agent::TextContent{userPrompt});
+        }
+        for (auto & img : m_pendingImages)
+        {
+            if (!img.comment.empty())
+            {
+                msg.parts.emplace_back(agent::TextContent{
+                  "[Attached image '" + img.filename + "' comment: " + img.comment + "]"});
+            }
+            if (!img.bytes.empty())
+            {
+                m_graph.addReferenceImage(
+                  userPrompt,
+                  img.comment.empty() ? img.filename : img.comment,
+                  img.bytes,
+                  img.mimeType.empty() ? "image/png" : img.mimeType);
+            }
+            msg.parts.emplace_back(agent::ImageContent{std::move(img.bytes), std::move(img.mimeType)});
+        }
+        m_pendingImages.clear();
+        m_inspectedImageIndex = -1;
+        m_conversation.append(std::move(msg));
+        m_uiGraph = m_graph;
+        m_uiTodos = m_todos;
+        {
+            std::lock_guard<std::mutex> lock(m_publishedStateMutex);
+            m_publishedState.reset();
+        }
+        applyModelContextLimit();
+        m_steeringClosed = true;
+        m_running.store(true);
+
+        // The ordered selection list (primary first, then fallbacks) also drives the vision
+        // capability lookup below, so it is kept alongside the resolved candidates.
+        std::vector<agent::ModelSelection> selections;
+        if (!m_primarySelection.profileId.empty() && !m_primarySelection.model.empty())
+        {
+            selections.push_back(m_primarySelection);
+        }
+        for (auto const & fb : m_fallbackSelections)
+        {
+            if (std::find(selections.begin(), selections.end(), fb) == selections.end())
+            {
+                selections.push_back(fb);
+            }
+        }
+
+        // Candidates, credentials included, are resolved once here on the UI thread. The run
+        // thread and the browser coroutine both get the finished list and never look a key up
+        // from a settings object.
+        auto const resolvedCandidates = buildRunCandidates();
+        auto const profilesCopy = m_providerProfiles;
+        int const legacyProviderIdx = m_providerIndex;
+        agent::ProviderConfig legacyCfg;
+        legacyCfg.endpoint = m_endpointBuf;
+        legacyCfg.model = m_modelBuf;
+        legacyCfg.apiKey = legacyCredential();
+        legacyCfg.stream = true;
+        applyRequestTuning(legacyCfg,
+                           legacyProviderIdx == 1 ? agent::ApiType::Anthropic
+                                                  : agent::ApiType::OpenAiCompatible,
+                           m_maxOutputTokens,
+                           m_thinkingTokens,
+                           m_requestTimeoutSeconds,
+                           m_cacheBreakpointMode);
+        std::string const promptForKnowledge = userPrompt;
+
+#ifdef __EMSCRIPTEN__
+        m_webRunTask = runAgentWeb(std::move(selections),
+                                   std::move(profilesCopy),
+                                   std::move(resolvedCandidates),
+                                   std::move(legacyCfg),
+                                   legacyProviderIdx,
+                                   promptForKnowledge,
+                                   m_maxOutputTokens,
+                                   m_thinkingTokens,
+                                   m_requestTimeoutSeconds,
+                                   m_cacheBreakpointMode);
+        m_webRunTask->resume();
+#else
+        m_workerThread = std::thread(
+          [this,
+           selections = std::move(selections),
+           profilesCopy = std::move(profilesCopy),
+           resolvedCandidates = std::move(resolvedCandidates),
+           legacyCfg = std::move(legacyCfg),
+           legacyProviderIdx,
+           promptForKnowledge = std::move(promptForKnowledge)]() {
+              std::vector<agent::FallbackProvider::Candidate> candidates;
+              for (auto & rc : resolvedCandidates)
+              {
+                  candidates.push_back(agent::FallbackProvider::Candidate{
+                    rc.label, makeProvider(rc.apiType, std::move(rc.config))});
+              }
+              if (candidates.empty())
+              {
+                  auto apiType = (legacyProviderIdx == 1) ? agent::ApiType::Anthropic
+                                                          : agent::ApiType::OpenAiCompatible;
+                  candidates.push_back(agent::FallbackProvider::Candidate{
+                    legacyCfg.model, makeProvider(apiType, std::move(legacyCfg))});
+              }
+
+              agent::FallbackProvider provider(std::move(candidates));
+              agent::AgentLimits runLimits = m_limits;
+              if (!selections.empty())
+              {
+                  auto const & primarySel = selections.front();
+                  auto pit = std::find_if(profilesCopy.begin(),
+                                          profilesCopy.end(),
+                                          [&](agent::ProviderProfile const & p) {
+                                              return p.id == primarySel.profileId;
+                                          });
+                  if (pit != profilesCopy.end() && agent::isOpenRouterEndpoint(pit->endpoint))
+                  {
+                      auto metaIt = pit->modelMetadata.find(primarySel.model);
+                      if (metaIt != pit->modelMetadata.end())
+                      {
+                          runLimits.supportsVision = metaIt->second.supportsVision;
+                      }
+                  }
+              }
+              agent::AgentLoop loop;
+              if (m_toolCtx != nullptr)
+              {
+                  if (runLimits.supportsVision)
+                  {
+                      m_toolCtx->visualJudge =
+                        [&provider](
+                          std::string const & goal,
+                          std::vector<std::string> const & requirements,
+                          std::vector<std::string> const & visualChecks,
+                          std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+                          std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
+                          std::vector<design::ReferenceImage> const & referenceImages)
+                          -> design::VisualJudgeResult {
+                          agent::VisionJudge judge(provider);
+                          std::vector<agent::VisionReferenceImage> refs;
+                          refs.reserve(referenceImages.size());
+                          for (auto const & ref : referenceImages)
+                          {
+                              if (!ref.pngBytes.empty())
+                              {
+                                  refs.push_back(agent::VisionReferenceImage{
+                                    ref.caption.empty() ? ref.prompt : ref.caption,
+                                    ref.pngBytes,
+                                    ref.mimeType});
+                              }
+                          }
+                          auto const v =
+                            judge.judge(goal, requirements, visualChecks, views, viewFraming, refs);
+                          return design::VisualJudgeResult{
+                            v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
+                      };
+                  }
+                  else
+                  {
+                      m_toolCtx->visualJudge = {};
+                  }
+              }
+              auto trace = makeSessionTraceRecorder();
+              agent::AgentRunResult const runResult = coro::sync_wait(loop.run(
+                m_conversation,
+                provider,
+                m_registry,
+                m_executor,
+                m_contextBuilder,
+                m_policy,
+                m_eventQueue,
+                runLimits,
+                m_cancellation,
+                [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+                [this](tools::ToolDefinition const &,
+                       nlohmann::json const &) -> coro::task<bool> {
+                    std::unique_lock<std::mutex> lock(m_confirmMutex);
+                    m_confirmCv.wait(lock, [this]() {
+                        return m_confirmationResolved || m_cancellation.isCancelled();
+                    });
+                    bool const ok = m_confirmationApproved && !m_cancellation.isCancelled();
+                    m_awaitingConfirmation = false;
+                    m_confirmationResolved = false;
+                    co_return ok;
+                },
+                [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
+                trace.get(),
+                &m_runControl,
+                [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
+                    if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
+                        && m_toolCtx->viewportReviewsUsed >= m_toolCtx->maxViewportReviews)
+                    {
+                        return std::make_pair(agent::AgentLimitKind::ViewportReviews,
+                                              m_toolCtx->viewportReviewsUsed);
+                    }
+                    return std::nullopt;
+                },
+                &m_steering));
+              if (m_toolCtx != nullptr)
+              {
+                  m_toolCtx->visualJudge = {};
+              }
+              // Steers the run never reached: hand them to the render thread instead of losing them.
+              if (!runResult.leftoverSteers.empty())
+              {
+                  std::lock_guard<std::mutex> lock(m_leftoverSteersMutex);
+                  m_leftoverSteers = std::move(runResult.leftoverSteers);
+              }
+              if (trace != nullptr)
+              {
+                  finishSessionTrace(*trace);
+              }
+              publishUiSnapshot();
+              m_running.store(false);
+          });
+#endif
+    }
+
+#ifdef __EMSCRIPTEN__
+    coro::task<void> AgentPanels::runAgentWeb(std::vector<agent::ModelSelection> selections,
+                                              std::vector<agent::ProviderProfile> profilesCopy,
+                                              std::vector<RunCandidate> candidates,
+                                              agent::ProviderConfig legacyCfg,
+                                              int legacyProviderIdx,
+                                              std::string promptForKnowledge,
+                                              int maxOutputTokens,
+                                              int thinkingTokens,
+                                              int requestTimeoutSeconds,
+                                              std::string cacheBreakpointMode)
+    {
+        (void) maxOutputTokens;
+        (void) thinkingTokens;
+        (void) requestTimeoutSeconds;
+        (void) cacheBreakpointMode;
+        std::vector<agent::FallbackProvider::Candidate> providerCandidates;
+        for (auto & rc : candidates)
+        {
+            providerCandidates.push_back(
+              agent::FallbackProvider::Candidate{
+                rc.label, makeProvider(rc.apiType, std::move(rc.config))});
+        }
+        if (providerCandidates.empty())
+        {
+            auto apiType = (legacyProviderIdx == 1) ? agent::ApiType::Anthropic
+                                                    : agent::ApiType::OpenAiCompatible;
+            providerCandidates.push_back(agent::FallbackProvider::Candidate{
+              legacyCfg.model, makeProvider(apiType, std::move(legacyCfg))});
+        }
+
+        struct WebConfirmAwaitable
+        {
+            AgentPanels * self = nullptr;
+
+            bool await_ready() const noexcept
+            {
+                return self->m_confirmationResolved || self->m_cancellation.isCancelled();
+            }
+
+            void await_suspend(std::coroutine_handle<> h) noexcept
+            {
+                self->m_webConfirmHandle = h;
+            }
+
+            bool await_resume() noexcept
+            {
+                bool const ok = self->m_confirmationApproved && !self->m_cancellation.isCancelled();
+                self->m_awaitingConfirmation = false;
+                self->m_confirmationResolved = false;
+                return ok;
+            }
+        };
+
+        agent::FallbackProvider provider(std::move(providerCandidates));
+        agent::AgentLimits runLimits = m_limits;
+        if (!selections.empty())
+        {
+            auto const & primarySel = selections.front();
+            auto pit = std::find_if(profilesCopy.begin(),
+                                    profilesCopy.end(),
+                                    [&](agent::ProviderProfile const & p) {
+                                        return p.id == primarySel.profileId;
+                                    });
+            if (pit != profilesCopy.end() && agent::isOpenRouterEndpoint(pit->endpoint))
+            {
+                auto metaIt = pit->modelMetadata.find(primarySel.model);
+                if (metaIt != pit->modelMetadata.end())
+                {
+                    runLimits.supportsVision = metaIt->second.supportsVision;
+                }
+            }
+        }
+        agent::AgentLoop loop;
+        if (m_toolCtx != nullptr)
+        {
+            if (runLimits.supportsVision)
+            {
+                m_toolCtx->visualJudge =
+                  [&provider](
+                    std::string const & goal,
+                    std::vector<std::string> const & requirements,
+                    std::vector<std::string> const & visualChecks,
+                    std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+                    std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
+                    std::vector<design::ReferenceImage> const & referenceImages)
+                    -> design::VisualJudgeResult {
+                    agent::VisionJudge judge(provider);
+                    std::vector<agent::VisionReferenceImage> refs;
+                    refs.reserve(referenceImages.size());
+                    for (auto const & ref : referenceImages)
+                    {
+                        if (!ref.pngBytes.empty())
+                        {
+                            refs.push_back(agent::VisionReferenceImage{
+                              ref.caption.empty() ? ref.prompt : ref.caption,
+                              ref.pngBytes,
+                              ref.mimeType});
+                        }
+                    }
+                    auto const v =
+                      judge.judge(goal, requirements, visualChecks, views, viewFraming, refs);
+                    return design::VisualJudgeResult{
+                      v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
+                };
+            }
+            else
+            {
+                m_toolCtx->visualJudge = {};
+            }
+        }
+        agent::AgentRunResult const runResult = co_await loop.run(
+          m_conversation,
+          provider,
+          m_registry,
+          m_executor,
+          m_contextBuilder,
+          m_policy,
+          m_eventQueue,
+          runLimits,
+          m_cancellation,
+          [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+          [this](tools::ToolDefinition const &, nlohmann::json const &) -> coro::task<bool> {
+              co_return co_await WebConfirmAwaitable{this};
+          },
+          [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
+          nullptr,
+          &m_runControl,
+          [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
+              if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
+                  && m_toolCtx->viewportReviewsUsed >= m_toolCtx->maxViewportReviews)
+              {
+                  return std::make_pair(agent::AgentLimitKind::ViewportReviews,
+                                        m_toolCtx->viewportReviewsUsed);
+              }
+              return std::nullopt;
+          },
+          &m_steering);
+        if (m_toolCtx != nullptr)
+        {
+            m_toolCtx->visualJudge = {};
+        }
+        if (!runResult.leftoverSteers.empty())
+        {
+            std::lock_guard<std::mutex> lock(m_leftoverSteersMutex);
+            m_leftoverSteers = std::move(runResult.leftoverSteers);
+        }
+        publishUiSnapshot();
+        m_running.store(false);
+        co_return;
+    }
+#endif
+
+} // namespace gladius::ui

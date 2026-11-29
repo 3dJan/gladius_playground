@@ -47,10 +47,12 @@ namespace gladius::design::tests
                       transactions,
                       checkpoints,
                       document.get(),
-                      [](int, int, std::string const &)
+                      [](int, int, std::string const &, compute::ProjectionMode)
                       {
-                          return std::vector<std::byte>{std::byte{0x89}, std::byte{0x50},
-                                                        std::byte{0x4e}, std::byte{0x47}};
+                          return ViewportCaptureResult{
+                            {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
+                            nlohmann::json::object(),
+                            {}};
                       },
                       nullptr,
                       nullptr,

@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -147,6 +148,8 @@ namespace gladius::agent::bench
     class HeadlessAgentHost
     {
       public:
+        using ProviderFactory = std::function<std::unique_ptr<IAiProvider>()>;
+
         explicit HeadlessAgentHost(BenchRunConfig config);
         ~HeadlessAgentHost();
 
@@ -164,7 +167,8 @@ namespace gladius::agent::bench
 
         /// @brief Runs the agent loop for one task prompt on a fresh document
         [[nodiscard]] AgentRunResult runTask(AgentBenchTask const & task,
-                                             std::unique_ptr<IAiProvider> provider);
+                                             std::unique_ptr<IAiProvider> provider,
+                                             ProviderFactory componentProviderFactory = {});
 
         /// @brief Redirects the per-task JSONL trace + Perfetto timeline into `directory`
         /// @details Call before `runTask`; without it no trace files are written.
@@ -190,9 +194,9 @@ namespace gladius::agent::bench
         /// @brief Drains the agent event queue accumulated since the last drain
         [[nodiscard]] std::vector<AgentEvent> drainEvents();
 
-        /// @brief Renders one named camera preset of the current model as PNG bytes
-        [[nodiscard]] std::vector<std::byte> renderView(std::string const & view,
-                                                        std::uint32_t size) const;
+        /// @brief Renders one named camera preset with scale and bounds provenance
+        [[nodiscard]] design::ViewportCaptureResult renderView(std::string const & view,
+                                                               std::uint32_t size) const;
 
         /// @brief Exports the current model as binary STL; false plus `error` on failure
         /// @brief Validation issues and error-log entries the current document produced
@@ -229,9 +233,29 @@ namespace gladius::agent::bench
         [[nodiscard]] std::unique_ptr<IAiProvider> makeDefaultProvider() const;
 
       private:
-        [[nodiscard]] std::vector<std::byte> captureViewport(int width,
-                                                             int height,
-                                                             std::string const & preset) const;
+        [[nodiscard]] AgentRunResult runAgentLoop(
+          Conversation & conversation,
+          IAiProvider & provider,
+          tools::ToolRegistry const & registry,
+          tools::ToolExecutor const & executor,
+          ContextBuilder const & contextBuilder,
+          AgentLimits const & limits,
+          std::string const & userPrompt,
+          std::string const & scopeNodeId,
+          AgentLoop::CompletionPredicate completionPredicate,
+          bool allowSteering);
+
+        [[nodiscard]] AgentRunResult runHierarchicalTask(
+          AgentBenchTask const & task,
+          std::unique_ptr<IAiProvider> decompositionProvider,
+          ProviderFactory componentProviderFactory,
+          AgentLimits const & limits);
+
+        [[nodiscard]] design::ViewportCaptureResult captureViewport(
+          int width,
+          int height,
+          std::string const & preset,
+          compute::ProjectionMode projection) const;
 
         /// @brief (Re)creates the per-task recorder when a trace directory is configured
         void beginTaskTrace(AgentBenchTask const & task);
@@ -241,8 +265,14 @@ namespace gladius::agent::bench
 
         /// @brief Frames a named camera preset around `bounds` so the whole model is visible
         [[nodiscard]] static compute::RenderCamera frameCamera(std::string const & view,
-                                                                std::uint32_t size,
+                                                                std::uint32_t width,
+                                                                std::uint32_t height,
                                                                 BoundingBox const & bounds);
+
+        [[nodiscard]] design::ViewportCaptureResult renderView(std::string const & view,
+                                                               std::uint32_t width,
+                                                               std::uint32_t height,
+                                                               compute::ProjectionMode projection) const;
 
         BenchRunConfig m_config;
         std::unique_ptr<compute::IBackendRuntime> m_runtime;

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <gtest/gtest.h>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -127,6 +128,7 @@ namespace gladius::compute::tests
           slices, heights, {-1.0, -8.0, 0.0}, {1.0, 8.0, 10.0}, limits);
 
         EXPECT_TRUE(report.hasSdfPlaneMetrics);
+        EXPECT_FALSE(report.hasMeshMetrics);
         EXPECT_EQ(report.sliceCount, 6u);
         EXPECT_GT(report.volumeMm3, 0.0);
         EXPECT_NEAR(report.minWallThicknessMm, 2.0, 0.35);
@@ -154,6 +156,31 @@ namespace gladius::compute::tests
         EXPECT_GT(report.unsupportedOverhangAreaMm2, 0.0);
         EXPECT_GT(report.overhangRatio, limits.maxUnsupportedOverhangRatio);
         EXPECT_FALSE(report.warnings.empty());
+    }
+
+    TEST(PlaneIntersectionTests, AnalyzeSdfSlices_NonFiniteSamples_DoesNotClaimMetrics)
+    {
+        float4 const clip{-12.0f, -12.0f, 12.0f, 12.0f};
+        auto slice = makeBoxSlice(-1.0f, -1.0f, 1.0f, 1.0f, clip, 33, 33);
+        slice.values[17] = std::numeric_limits<float>::quiet_NaN();
+
+        auto const report = design::ManufacturingValidator::analyzeSdfSlices(
+          {slice}, {0.0f}, {-2.0, -2.0, -1.0}, {2.0, 2.0, 1.0});
+
+        EXPECT_FALSE(report.hasSdfPlaneMetrics);
+        EXPECT_FALSE(report.hasMeshMetrics);
+        ASSERT_FALSE(report.warnings.empty());
+        EXPECT_NE(report.warnings.front().find("non-finite"), std::string::npos);
+    }
+
+    TEST(PlaneIntersectionTests, ComputePlaneIntersectionMetrics_NonFiniteSample_IsUnavailable)
+    {
+        std::vector<float> samples(9u, -1.0f);
+        samples[4] = std::numeric_limits<float>::infinity();
+
+        auto const metrics = computePlaneIntersectionMetrics(samples, 3u, 3u, 2.0f, 2.0f);
+
+        EXPECT_FALSE(metrics.available);
     }
 
     TEST(PlaneIntersectionTests, ComputePlaneIntersectionMetrics_CircleSdf_MeasuresAreaAndContourLength)

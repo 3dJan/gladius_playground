@@ -410,7 +410,9 @@ namespace gladius::design::detail
 
                   if (ctx.captureViewport)
                   {
-                      auto pngBytes = ctx.captureViewport(256, 256, "iso");
+                      auto capture = ctx.captureViewport(
+                        256, 256, "iso", compute::ProjectionMode::Orthographic);
+                      auto & pngBytes = capture.png;
                       if (!pngBytes.empty())
                       {
                           std::vector<Lib3MF_uint8> buf(pngBytes.size());

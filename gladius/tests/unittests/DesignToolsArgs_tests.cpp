@@ -272,11 +272,16 @@ namespace gladius::design::tests
                       transactions,
                       checkpoints,
                       nullptr,
-                      [this](int, int, std::string const &)
+                      [this](int, int, std::string const &, compute::ProjectionMode)
                       {
                           ++captures;
-                          return std::vector<std::byte>{std::byte{0x89}, std::byte{0x50},
-                                                        std::byte{0x4e}, std::byte{0x47}};
+                          return ViewportCaptureResult{
+                            {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
+                            {{"projection", "orthographic"},
+                             {"mmPerPixel", 0.5},
+                             {"boundsSource", "model_bounds"},
+                             {"warning", "test fallback"}},
+                            {}};
                       },
                       nullptr,
                       nullptr,
@@ -349,9 +354,8 @@ namespace gladius::design::tests
         };
         auto const expectOrchestratorOnly = [&](tools::ToolRegistry & registry)
         {
-            // Assert: the orchestrator alone owns finish_design and the bookkeeping ceremony
+            // Assert: leaf and review roles cannot complete or inspect project knowledge
             EXPECT_FALSE(has(registry, "finish_design"));
-            EXPECT_FALSE(has(registry, "create_configuration"));
             EXPECT_FALSE(has(registry, "store_knowledge"));
             EXPECT_LT(registry.definitions().size(), 20u) << "a role surface must stay cheap per turn";
         };
@@ -367,16 +371,22 @@ namespace gladius::design::tests
         EXPECT_TRUE(has(decomposition.registry, "add_function"));
         EXPECT_TRUE(has(decomposition.registry, "define_interface"));
         EXPECT_TRUE(has(decomposition.registry, "create_variant"));
+        EXPECT_TRUE(has(decomposition.registry, "create_configuration"));
+        EXPECT_TRUE(has(decomposition.registry, "activate_configuration"));
+        EXPECT_FALSE(has(decomposition.registry, "freeze_component"));
         EXPECT_FALSE(has(decomposition.registry, "begin_edit"));
 
+        EXPECT_FALSE(has(requirements.registry, "create_configuration"));
         EXPECT_TRUE(has(component.registry, "set_program_snippet"));
         EXPECT_TRUE(has(component.registry, "import_library_item"));
         EXPECT_TRUE(has(component.registry, "ensure_output_chain"));
         EXPECT_FALSE(has(component.registry, "create_variant"));
+        EXPECT_FALSE(has(component.registry, "create_configuration"));
 
         EXPECT_TRUE(has(review.registry, "capture_viewport"));
         EXPECT_TRUE(has(review.registry, "reject_variant"));
         EXPECT_FALSE(has(review.registry, "commit_edit"));
+        EXPECT_FALSE(has(review.registry, "create_configuration"));
     }
 
     TEST(RegisterDesignTools_RoleSurfaces, GeometrySurface_StaysAtItsRecordedSize)
@@ -386,7 +396,8 @@ namespace gladius::design::tests
         auto const names = geometry.registry.definitions();
 
         // Assert
-        EXPECT_EQ(names.size(), 11u);
+        EXPECT_EQ(names.size(), 12u);
+        EXPECT_TRUE(geometry.registry.hasTool("inspect_plane_intersection"));
         EXPECT_TRUE(geometry.registry.hasTool("finish_design"));
         EXPECT_FALSE(geometry.registry.hasTool("get_node"));
     }
@@ -440,9 +451,11 @@ namespace gladius::design::tests
           transactions,
           checkpoints,
           nullptr,
-          [](int, int, std::string const &) {
-              return std::vector<std::byte>{std::byte{0x89}, std::byte{0x50},
-                                            std::byte{0x4e}, std::byte{0x47}};
+          [](int, int, std::string const &, compute::ProjectionMode) {
+              return ViewportCaptureResult{
+                {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
+                nlohmann::json::object(),
+                {}};
           },
           nullptr,
           nullptr,
@@ -458,6 +471,7 @@ namespace gladius::design::tests
             std::vector<std::string> const &,
             std::vector<std::string> const &,
             std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+            std::vector<std::pair<std::string, nlohmann::json>> const &,
             std::vector<ReferenceImage> const &)
           -> VisualJudgeResult {
             EXPECT_EQ(views.size(), 4u);
@@ -501,6 +515,9 @@ namespace gladius::design::tests
 
         // Assert
         EXPECT_TRUE(first.value("success", false)) << first.dump();
+        EXPECT_DOUBLE_EQ(first["framing"]["mmPerPixel"].get<double>(), 0.5);
+        EXPECT_EQ(first["framing"]["boundsSource"], "model_bounds");
+        EXPECT_EQ(first["framingWarning"], "test fallback");
         EXPECT_FALSE(second.value("success", true));
         EXPECT_NE(second.value("error", "").find("finish_design"), std::string::npos) << second.dump();
         EXPECT_EQ(harness.captures, 1u) << "Exhausted budget must not render again";
@@ -519,6 +536,43 @@ namespace gladius::design::tests
         EXPECT_FALSE(result.value("success", true)) << result.dump();
         EXPECT_NE(result.value("error", "").find("rednerability"), std::string::npos) << result.dump();
         EXPECT_TRUE(harness.todos.items().empty());
+    }
+
+    TEST(AddTodoItem_PlaneIntersectionChecklist, ToolCall_RequiresCriteriaAndStoresSpecification)
+    {
+        ToolHarness harness;
+
+        auto const added = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Bore cross-section"},
+           {"checklist",
+            {{{"label", "Bore area is at least 20 mm2"},
+              {"kind", "plane_intersection"},
+              {"specification",
+               {{"plane", {{"preset", "xy"}, {"offsetMm", 2.0}, {"width", 128}, {"height", 128}}},
+                {"minFilledAreaMm2", 20.0}}}}}}},
+          harness.cancellation);
+
+        ASSERT_TRUE(added.value("success", false)) << added.dump();
+        ASSERT_EQ(harness.todos.items().size(), 1u);
+        auto const & entry = harness.todos.items()[0].checklist[0];
+        EXPECT_EQ(entry.kind, ChecklistKind::PlaneIntersection);
+        EXPECT_DOUBLE_EQ(entry.specification.at("minFilledAreaMm2").get<double>(), 20.0);
+        EXPECT_EQ(entry.specification.at("plane").at("preset"), "xy");
+
+        auto const missingCriteria = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Unbounded cross-section"},
+           {"checklist",
+            {{{"label", "Inspect cross-section"},
+              {"kind", "plane_intersection"},
+              {"specification", {{"plane", {{"preset", "xy"}}}}}}}}},
+          harness.cancellation);
+
+        EXPECT_FALSE(missingCriteria.value("success", true)) << missingCriteria.dump();
+        EXPECT_NE(missingCriteria.value("error", "").find("at least one"), std::string::npos)
+          << missingCriteria.dump();
+        EXPECT_EQ(harness.todos.items().size(), 1u);
     }
 
     TEST(AddTodoItem_ChecklistAsBareStrings, ToolCall_AcceptsTheLegacyShape)
@@ -700,9 +754,11 @@ namespace gladius::design::tests
           tx,
           checkpoints,
           nullptr,
-          [](int, int, std::string const &) {
-              return std::vector<std::byte>{std::byte{0x89}, std::byte{0x50},
-                                            std::byte{0x4E}, std::byte{0x47}};
+          [](int, int, std::string const &, compute::ProjectionMode) {
+              return ViewportCaptureResult{
+                {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}},
+                nlohmann::json::object(),
+                {}};
           },
           nullptr,
           nullptr,
@@ -720,6 +776,7 @@ namespace gladius::design::tests
             std::vector<std::string> const &,
             std::vector<std::string> const &,
             std::vector<std::pair<std::string, std::vector<std::byte>>> const &,
+            std::vector<std::pair<std::string, nlohmann::json>> const &,
             std::vector<ReferenceImage> const & refs)
           -> VisualJudgeResult {
             forwardedRefCount = refs.size();

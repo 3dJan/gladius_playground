@@ -134,6 +134,12 @@ namespace gladius::agent::bench
         auto observing = std::make_unique<ObservingProvider>(std::move(agentProvider),
                                                             m_config.model,
                                                             counter);
+        std::string const providerLabel = m_config.model;
+        auto componentProviderFactory = [&host, counter, providerLabel]()
+        {
+            return std::make_unique<ObservingProvider>(
+              host.makeDefaultProvider(), providerLabel, counter);
+        };
 
         auto const taskDir = m_outputDir / task.id;
         std::error_code ec;
@@ -141,7 +147,8 @@ namespace gladius::agent::bench
         host.setTraceDirectory(taskDir);
 
         AgentBenchMetricsCollector collector{task.id};
-        AgentRunResult const result = host.runTask(task, std::move(observing));
+        AgentRunResult const result =
+          host.runTask(task, std::move(observing), std::move(componentProviderFactory));
         collector.collectFrom(host, result, counter->failures);
         collector.diffUserLibrary(userLibrary, libraryBefore);
 
@@ -180,23 +187,25 @@ namespace gladius::agent::bench
         }
 
         std::vector<std::vector<std::byte>> views;
+        std::vector<std::pair<std::string, nlohmann::json>> viewFraming;
         for (auto const & view : task.judgeViews)
         {
             auto const renderMark = host.traceMark();
-            auto bytes = host.renderView(view, m_config.renderWidth);
+            auto capture = host.renderView(view, m_config.renderWidth);
             host.tracePhase("render:" + view,
                             renderMark,
                             {{"view", view},
-                             {"bytes", bytes.size()},
+                             {"bytes", capture.png.size()},
                              {"width", m_config.renderWidth}});
-            if (bytes.empty())
+            if (capture.png.empty())
             {
                 continue;
             }
             auto const viewPath = taskDir / ("view-" + view + ".png");
-            writeFileBytes(viewPath, bytes);
+            writeFileBytes(viewPath, capture.png);
             record.artifacts.push_back(viewPath.string());
-            views.push_back(std::move(bytes));
+            views.push_back(std::move(capture.png));
+            viewFraming.emplace_back(view, std::move(capture.framing));
         }
 
         record.geometryChecks = evaluateGeometry(task, record.geometry);
@@ -207,7 +216,7 @@ namespace gladius::agent::bench
         }
         AgentBenchJudge judge(std::move(judgeProvider), m_config.renderWidth);
         judge.setTraceRecorder(trace);
-        record.judge = judge.judge(task, views);
+        record.judge = judge.judge(task, views, viewFraming);
 
         if (trace)
         {
@@ -257,6 +266,7 @@ namespace gladius::agent::bench
                 {"model", m_config.model},
                 {"api", m_config.api},
                 {"streaming", m_config.stream},
+                {"requestedTopology", m_config.topology},
                 {"limits",
                  {{"maxModelTurns", m_config.maxModelTurns},
                   {"maxToolCalls", m_config.maxToolCalls},

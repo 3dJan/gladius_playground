@@ -16,6 +16,7 @@
 #include <coro/coro.hpp>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -51,6 +52,13 @@ namespace gladius::agent
         TokenUsage usage;
         /// @brief Provider that answered the last model turn
         std::string providerName;
+        /// @brief Execution topology actually used by the host
+        std::string effectiveTopology = "single";
+        /// @brief Hierarchical-run metrics; zero/empty for a single-agent run
+        std::size_t subAgentRuns = 0;
+        std::size_t redesigns = 0;
+        std::map<std::string, std::size_t> perRoleTurns;
+        std::map<std::string, TokenUsage> perRoleUsage;
         /// @brief Model turns the provider cut off at its completion limit
         std::size_t truncatedTurns = 0;
         /// @brief Model turns that returned neither text nor tool calls

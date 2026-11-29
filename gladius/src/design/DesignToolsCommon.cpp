@@ -4,11 +4,163 @@
 #include "../nodes/Assembly.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <exception>
+#include <limits>
 #include <sstream>
 
 namespace gladius::design::detail
 {
+    namespace
+    {
+        std::string validatePlaneIntersectionSpecification(nlohmann::json const & specification)
+        {
+            if (!specification.is_object() || !specification.contains("plane")
+                || !specification["plane"].is_object())
+            {
+                return "plane_intersection checklist entries need a specification.plane object";
+            }
+
+            auto const & plane = specification["plane"];
+            if (plane.contains("preset") && !plane["preset"].is_string())
+            {
+                return "plane.preset must be a string";
+            }
+            bool const hasPreset = plane.contains("preset");
+            bool const validPreset = hasPreset
+                                     && (plane["preset"] == "xy" || plane["preset"] == "xz"
+                                         || plane["preset"] == "yz");
+            bool const hasOrigin = plane.contains("originMm") && plane["originMm"].is_array()
+                                   && plane["originMm"].size() == 3u;
+            bool const hasNormal = plane.contains("normal") && plane["normal"].is_array()
+                                   && plane["normal"].size() == 3u;
+            if (!validPreset && !(hasOrigin && hasNormal))
+            {
+                return "plane_intersection needs plane.preset (xy, xz, or yz), or both "
+                       "plane.originMm and plane.normal arrays of three numbers";
+            }
+            if (hasPreset && !validPreset)
+            {
+                return "plane.preset must be one of xy, xz, or yz";
+            }
+            if (hasOrigin)
+            {
+                for (auto const & coordinate : plane["originMm"])
+                {
+                    if (!coordinate.is_number() || !std::isfinite(coordinate.get<double>())
+                        || std::abs(coordinate.get<double>())
+                             > static_cast<double>(std::numeric_limits<float>::max()))
+                    {
+                        return "plane.originMm entries must be finite float-range numbers";
+                    }
+                }
+            }
+            if (hasNormal)
+            {
+                double normSquared = 0.0;
+                for (auto const & component : plane["normal"])
+                {
+                    if (!component.is_number())
+                    {
+                        return "plane.normal entries must be numbers";
+                    }
+                    double const value = component.get<double>();
+                    if (!std::isfinite(value)
+                        || std::abs(value) > static_cast<double>(std::numeric_limits<float>::max()))
+                    {
+                        return "plane.normal entries must be finite float-range numbers";
+                    }
+                    normSquared += value * value;
+                }
+                if (!std::isfinite(normSquared) || normSquared <= 1.0e-12)
+                {
+                    return "plane.normal must not be zero";
+                }
+            }
+            if (plane.contains("offsetMm")
+                && (!plane["offsetMm"].is_number()
+                    || !std::isfinite(plane["offsetMm"].get<double>())
+                    || std::abs(plane["offsetMm"].get<double>())
+                         > static_cast<double>(std::numeric_limits<float>::max())))
+            {
+                return "plane.offsetMm must be a finite float-range number";
+            }
+            if (plane.contains("spanMm")
+                && (!plane["spanMm"].is_number() || !std::isfinite(plane["spanMm"].get<double>())
+                    || plane["spanMm"].get<double>() < 0.0
+                    || plane["spanMm"].get<double>()
+                         > static_cast<double>(std::numeric_limits<float>::max())))
+            {
+                return "plane.spanMm must be a finite non-negative float-range number";
+            }
+            for (char const * const dimension : {"width", "height"})
+            {
+                if (plane.contains(dimension))
+                {
+                    if (!plane[dimension].is_number())
+                    {
+                        return std::string("plane.") + dimension + " must be an integer from 64 to 1024";
+                    }
+                    double const value = plane[dimension].get<double>();
+                    if (!std::isfinite(value) || std::floor(value) != value || value < 64.0 || value > 1024.0)
+                    {
+                        return std::string("plane.") + dimension + " must be an integer from 64 to 1024";
+                    }
+                }
+            }
+
+            constexpr std::array<char const *, 6> kThresholds{
+              "minFilledAreaMm2",
+              "maxFilledAreaMm2",
+              "minContourLengthMm",
+              "maxContourLengthMm",
+              "minPerimeterToAreaRatio",
+              "maxPerimeterToAreaRatio"};
+            bool hasThreshold = false;
+            for (char const * const key : kThresholds)
+            {
+                if (!specification.contains(key))
+                {
+                    continue;
+                }
+                if (!specification[key].is_number() || !std::isfinite(specification[key].get<double>())
+                    || specification[key].get<double>() < 0.0)
+                {
+                    return std::string("specification.") + key + " must be a non-negative number";
+                }
+                hasThreshold = true;
+            }
+            if (!hasThreshold)
+            {
+                return "plane_intersection needs at least one area, contour-length, or "
+                       "perimeter-to-area threshold";
+            }
+            if (specification.contains("minFilledAreaMm2")
+                && specification.contains("maxFilledAreaMm2")
+                && specification["minFilledAreaMm2"].get<double>()
+                     > specification["maxFilledAreaMm2"].get<double>())
+            {
+                return "minFilledAreaMm2 must not exceed maxFilledAreaMm2";
+            }
+            if (specification.contains("minContourLengthMm")
+                && specification.contains("maxContourLengthMm")
+                && specification["minContourLengthMm"].get<double>()
+                     > specification["maxContourLengthMm"].get<double>())
+            {
+                return "minContourLengthMm must not exceed maxContourLengthMm";
+            }
+            if (specification.contains("minPerimeterToAreaRatio")
+                && specification.contains("maxPerimeterToAreaRatio")
+                && specification["minPerimeterToAreaRatio"].get<double>()
+                     > specification["maxPerimeterToAreaRatio"].get<double>())
+            {
+                return "minPerimeterToAreaRatio must not exceed maxPerimeterToAreaRatio";
+            }
+            return "";
+        }
+    } // namespace
+
     std::vector<std::string> readStringArray(nlohmann::json const & value)
     {
         if (value.is_null())
@@ -86,6 +238,21 @@ namespace gladius::design::detail
                     return "deterministic checklist entry " + std::to_string(i) + " (\""
                            + entry.value("label", "")
                            + "\") cannot carry model-supplied evidence; gates record their own evidence";
+                }
+            }
+            if (kind == ChecklistKind::PlaneIntersection)
+            {
+                if (!entry.contains("specification"))
+                {
+                    return "plane_intersection checklist entry " + std::to_string(i)
+                           + " needs a sampling specification";
+                }
+                std::string const specError =
+                  validatePlaneIntersectionSpecification(entry["specification"]);
+                if (!specError.empty())
+                {
+                    return "invalid plane_intersection checklist entry " + std::to_string(i)
+                           + ": " + specError;
                 }
             }
         }

@@ -122,7 +122,9 @@ namespace gladius::agent::bench
     }
 
     JudgeVerdict AgentBenchJudge::judge(AgentBenchTask const & task,
-                                        std::vector<std::vector<std::byte>> const & views)
+                                        std::vector<std::vector<std::byte>> const & views,
+                                        std::vector<std::pair<std::string, nlohmann::json>> const &
+                                          viewFraming)
     {
         JudgeVerdict verdict;
         if (!m_provider || views.empty())
@@ -133,9 +135,20 @@ namespace gladius::agent::bench
 
         Conversation conversation;
         std::vector<Content> parts;
-        parts.emplace_back(TextContent{
-          "Task: " + task.prompt + "\n\nAcceptance rubric: " + task.judgeRubric
-          + "\n\nThe following images are rendered views of the produced model."});
+        std::string prompt = "Task: " + task.prompt + "\n\nAcceptance rubric: " + task.judgeRubric
+                             + "\n\nThe following images are rendered views of the produced model.";
+        if (!viewFraming.empty())
+        {
+            prompt +=
+              "\nThe images follow the order of the framing entries below. For orthographic "
+              "views, mmPerPixel gives the physical scale; a bounds fallback warning indicates "
+              "that the scale is approximate.\n";
+            for (auto const & [viewName, framing] : viewFraming)
+            {
+                prompt += "- " + viewName + ": " + framing.dump() + "\n";
+            }
+        }
+        parts.emplace_back(TextContent{std::move(prompt)});
         for (auto const & view : views)
         {
             parts.emplace_back(ImageContent{view, "image/png"});

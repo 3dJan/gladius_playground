@@ -1,0 +1,365 @@
+#include "AgentPanels.h"
+#include "../design/ManufacturingValidator.h"
+
+#include "AgentRequestTuning.h"
+#include "ClipboardImageHelper.h"
+#include "WebCredentialDialog.h"
+#include "AgentDemoState.h"
+#include "OrbitalCamera.h"
+#include "SignalColors.h"
+#include "../ConfigManager.h"
+#include "../Document.h"
+#include "../compute/ViewportFraming.h"
+#include "../ExpressionParser.h"
+#include "../ExpressionToGraphConverter.h"
+#include "../ProgramSnippetApplier.h"
+#include "../agent/VisionJudge.h"
+#include "../agent/providers/AnthropicProvider.h"
+#include "../agent/providers/FallbackProvider.h"
+#include "../agent/providers/OpenAiProvider.h"
+#include "../agent/trace/AgentTrace.h"
+#include "../agent/trace/AgentTraceProfile.h"
+#include "../design/Renderability.h"
+#if defined(GLADIUS_ENABLE_OPENCL)
+#include "../compute/ComputeCore.h"
+#endif
+
+#ifndef __EMSCRIPTEN__
+#include <sago/platform_folders.h>
+#endif
+
+#include <IconsFontAwesome5.h>
+#include <imgui.h>
+#include <lodepng.h>
+#include <tinyfiledialogs/tinyfiledialogs.h>
+#if defined(GLADIUS_UI_BACKEND_OPENGL)
+#include <glad/glad.h>
+#endif
+#if defined(GLADIUS_UI_BACKEND_WEBGPU)
+#include "../compute/ApplicationComputeRuntime.h"
+#include "../webgpu/WebGPUComputeContext.h"
+#endif
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+
+namespace gladius::ui
+{
+    namespace
+    {
+        std::filesystem::path sessionStatePath()
+        {
+#ifdef __EMSCRIPTEN__
+            return std::filesystem::path{"/gladius"} / "agent_session.json";
+#else
+            return std::filesystem::path{sago::getConfigHome()} / "gladius" / "agent_session.json";
+#endif
+        }
+
+        std::filesystem::path sidecarStatePath(std::filesystem::path const & docPath)
+        {
+            return std::filesystem::path(docPath.string() + ".gladius_agent.json");
+        }
+
+        std::vector<std::byte> readBinaryFile(std::string const & path)
+        {
+            std::ifstream in(path, std::ios::binary | std::ios::ate);
+            if (!in)
+            {
+                return {};
+            }
+            auto const size = in.tellg();
+            if (size <= 0)
+            {
+                return {};
+            }
+            std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+            in.seekg(0, std::ios::beg);
+            in.read(reinterpret_cast<char *>(bytes.data()), size);
+            return bytes;
+        }
+
+        std::string mimeTypeForPath(std::string const & path)
+        {
+            std::string ext = std::filesystem::path(path).extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            if (ext == ".jpg" || ext == ".jpeg")
+            {
+                return "image/jpeg";
+            }
+            if (ext == ".webp")
+            {
+                return "image/webp";
+            }
+            return "image/png";
+        }
+    } // namespace
+
+    bool AgentPanels::attachImageFile(std::filesystem::path const & path)
+    {
+        auto bytes = readBinaryFile(path.string());
+        if (bytes.empty())
+        {
+            return false;
+        }
+        std::string const key = "att_" + std::to_string(m_nextAttachmentId++);
+        m_pendingImages.push_back(PendingImageAttachment{
+          path.filename().string(),
+          std::move(bytes),
+          mimeTypeForPath(path.string()),
+          "",
+          key});
+        return true;
+    }
+
+    bool AgentPanels::attachPromptTextFile(std::filesystem::path const & path)
+    {
+        std::string error;
+        if (!m_prompt.appendTextFile(path, error))
+        {
+            m_lastError = error;
+            return false;
+        }
+        m_lastError.clear();
+        return true;
+    }
+
+    void AgentPanels::syncSessionToDocument()
+    {
+        if (m_document == nullptr)
+        {
+            return;
+        }
+        try
+        {
+            nlohmann::json state = {
+              {"version", 1},
+              {"designGraph", uiGraph().toJson()},
+              {"conversation", m_conversation.toJson()},
+              {"todos", uiTodos().toJson()}};
+            m_document->setAgentSessionJson(state.dump());
+        }
+        catch (...)
+        {
+        }
+    }
+
+    void AgentPanels::saveSessionState()
+    {
+        syncSessionToDocument();
+        try
+        {
+            auto const path = sessionStatePath();
+            std::error_code ec;
+            if (!path.parent_path().empty())
+            {
+                std::filesystem::create_directories(path.parent_path(), ec);
+            }
+            nlohmann::json state;
+            state["version"] = 1;
+            state["designGraph"] = uiGraph().toJson();
+            state["conversation"] = m_conversation.toJson();
+            state["todos"] = uiTodos().toJson();
+            if (m_document && m_document->getAssembly())
+            {
+                state["programSnippet"] =
+                  ExpressionToGraphConverter::convertProgramToSnippet(*m_document->getAssembly());
+                if (auto const docFile = m_document->getCurrentAssemblyFilename())
+                {
+                    state["documentPath"] = docFile->string();
+                }
+            }
+            std::ofstream out(path, std::ios::trunc);
+            if (out)
+            {
+                out << state.dump(2);
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    void AgentPanels::onNewDocument()
+    {
+        m_graph.clear();
+        m_conversation.clear();
+        m_todos.clear();
+        m_checkpoints.clear();
+        m_activityLog.clear();
+        m_lastError.clear();
+        m_lastProviderError = {};
+        m_pendingLimitKind.reset();
+        m_pendingLimitError.clear();
+        m_pendingLimitUsed = 0;
+        m_lastAgentMessage.clear();
+        m_awaitingUserReply = false;
+        m_replyExpanded = false;
+        m_streamingBuffer.clear();
+        m_lastActivePhaseIndex = kWorkflowPhaseCount;
+        applyDemoSession();
+        m_uiGraph = m_graph;
+        m_uiTodos = m_todos;
+    }
+
+    void AgentPanels::loadSessionState()
+    {
+        try
+        {
+            if (!m_document || !m_document->getCurrentAssemblyFilename().has_value())
+            {
+                return;
+            }
+            std::string const currentDocPath =
+              m_document->getCurrentAssemblyFilename()->string();
+            if (currentDocPath.empty())
+            {
+                return;
+            }
+            auto const path = sessionStatePath();
+            if (!std::filesystem::exists(path))
+            {
+                return;
+            }
+            std::ifstream in(path);
+            if (!in)
+            {
+                return;
+            }
+            nlohmann::json state;
+            in >> state;
+            if (!state.is_object())
+            {
+                return;
+            }
+            if (state.value("documentPath", "") != currentDocPath)
+            {
+                return;
+            }
+            if (state.contains("designGraph"))
+            {
+                (void) m_graph.fromJson(state["designGraph"]);
+            }
+            if (state.contains("conversation"))
+            {
+                (void) m_conversation.fromJson(state["conversation"]);
+            }
+            if (state.contains("todos"))
+            {
+                (void) m_todos.fromJson(state["todos"]);
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    void AgentPanels::applyDemoSession()
+    {
+        if (!agentDemo::requested())
+        {
+            return;
+        }
+        agentDemo::populate(m_graph, m_conversation);
+        m_conversationExpanded = true;
+    }
+
+    void AgentPanels::onDocumentSaved(std::filesystem::path const & docPath)
+    {
+        syncSessionToDocument();
+        if (docPath.empty())
+        {
+            return;
+        }
+        saveSessionState();
+    }
+
+    void AgentPanels::onDocumentOpened(std::filesystem::path const & docPath)
+    {
+        std::string const embeddedJson =
+          m_document != nullptr ? m_document->getAgentSessionJson() : std::string{};
+        onNewDocument();
+        auto applyState = [this](nlohmann::json const & state) {
+            if (state.contains("designGraph"))
+            {
+                (void) m_graph.fromJson(state["designGraph"]);
+            }
+            if (state.contains("conversation"))
+            {
+                (void) m_conversation.fromJson(state["conversation"]);
+            }
+            if (state.contains("todos"))
+            {
+                (void) m_todos.fromJson(state["todos"]);
+            }
+            m_uiGraph = m_graph;
+            m_uiTodos = m_todos;
+            m_lastActivePhaseIndex = kWorkflowPhaseCount;
+        };
+
+        if (!embeddedJson.empty())
+        {
+            try
+            {
+                nlohmann::json const state = nlohmann::json::parse(embeddedJson);
+                if (state.is_object())
+                {
+                    applyState(state);
+                    return;
+                }
+            }
+            catch (...)
+            {
+            }
+        }
+
+        if (docPath.empty())
+        {
+            return;
+        }
+        try
+        {
+            auto const sidecar = sidecarStatePath(docPath);
+            if (std::filesystem::exists(sidecar))
+            {
+                std::ifstream in(sidecar);
+                if (in)
+                {
+                    nlohmann::json state;
+                    in >> state;
+                    applyState(state);
+                    return;
+                }
+            }
+
+            // Fallback: restore from last session only if it matches the opened document path
+            auto const sessPath = sessionStatePath();
+            if (std::filesystem::exists(sessPath))
+            {
+                std::ifstream in(sessPath);
+                if (in)
+                {
+                    nlohmann::json state;
+                    in >> state;
+                    if (state.is_object() && state.value("documentPath", "") == docPath.string())
+                    {
+                        applyState(state);
+                    }
+                }
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+
+} // namespace gladius::ui

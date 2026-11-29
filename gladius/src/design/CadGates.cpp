@@ -1,6 +1,7 @@
 #include "CadGates.h"
 
 #include "../Document.h"
+#include "../compute/PlaneIntersection.h"
 #include "../nodes/GraphFlattener.h"
 #include "DesignGraph.h"
 #include "InterfaceCompliance.h"
@@ -207,6 +208,176 @@ namespace gladius::design
             }
             return GateResult::pass(std::move(evidence));
         }
+
+        GateResult checkPlaneIntersection(Document & document,
+                                          ChecklistEntry const & entry,
+                                          RenderabilityFacts const & facts)
+        {
+            auto const & specification = entry.specification;
+            if (!specification.is_object())
+            {
+                return GateResult::fail("Plane-intersection checklist entry has no valid plane specification",
+                                        {{"measured", false}});
+            }
+            auto const planeIt = specification.find("plane");
+            if (planeIt == specification.end() || !planeIt->is_object())
+            {
+                return GateResult::fail("Plane-intersection checklist entry has no valid plane specification",
+                                        {{"measured", false}});
+            }
+
+            compute::PlaneIntersectionSpec planeSpec;
+            try
+            {
+                auto const & plane = *planeIt;
+                planeSpec.preset = plane.value("preset", std::string{});
+                if (plane.contains("offsetMm"))
+                {
+                    planeSpec.offsetMm = plane.at("offsetMm").get<float>();
+                }
+                if (plane.contains("originMm"))
+                {
+                    auto const origin = plane.at("originMm").get<std::array<float, 3>>();
+                    planeSpec.originMm = origin;
+                }
+                if (plane.contains("normal"))
+                {
+                    planeSpec.normal = plane.at("normal").get<std::array<float, 3>>();
+                }
+                planeSpec.width = static_cast<std::uint32_t>(plane.value("width", 256));
+                planeSpec.height = static_cast<std::uint32_t>(plane.value("height", 256));
+                planeSpec.spanMm = plane.value("spanMm", 0.0f);
+            }
+            catch (std::exception const & ex)
+            {
+                return GateResult::fail(std::string("Invalid plane-intersection specification: ") + ex.what(),
+                                        {{"measured", false}});
+            }
+
+            compute::RenderBounds renderBounds{};
+            bool haveBounds = false;
+            if (facts.boundsNumeric)
+            {
+                renderBounds = compute::RenderBounds{
+                  .min = {static_cast<float>(facts.boundsMinMax[0]),
+                          static_cast<float>(facts.boundsMinMax[1]),
+                          static_cast<float>(facts.boundsMinMax[2])},
+                  .max = {static_cast<float>(facts.boundsMinMax[3]),
+                          static_cast<float>(facts.boundsMinMax[4]),
+                          static_cast<float>(facts.boundsMinMax[5])}};
+                haveBounds = renderBounds.isValid();
+            }
+            if (!haveBounds)
+            {
+                try
+                {
+                    if (auto const probed = document.computeModelBoundsBlocking();
+                        probed && probed->isUsable() && probed->modelBounds.has_value())
+                    {
+                        renderBounds = *probed->modelBounds;
+                        haveBounds = renderBounds.isValid();
+                    }
+                    else
+                    {
+                        auto const bbox = document.computeBoundingBox();
+                        renderBounds = compute::RenderBounds{
+                          .min = {bbox.min.x, bbox.min.y, bbox.min.z},
+                          .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
+                        haveBounds = renderBounds.isValid();
+                    }
+                }
+                catch (std::exception const & ex)
+                {
+                    return GateResult::fail(
+                      std::string("Plane-intersection model bounds could not be measured: ") + ex.what(),
+                      {{"measured", false}});
+                }
+            }
+            if (!haveBounds)
+            {
+                return GateResult::fail("Plane-intersection measurement requires measurable model bounds",
+                                        {{"measured", false}});
+            }
+
+            try
+            {
+                auto const resolved = compute::resolvePlaneIntersection(planeSpec, renderBounds);
+                std::uint32_t const sampleWidth = std::min(resolved.width, 256u);
+                std::uint32_t const sampleHeight = std::min(resolved.height, 256u);
+                auto const samples = document.sampleSdfPlane(resolved, sampleWidth, sampleHeight);
+                if (samples.size() != static_cast<std::size_t>(sampleWidth) * sampleHeight
+                    || !std::all_of(samples.begin(), samples.end(),
+                                    [](float value) { return std::isfinite(value); }))
+                {
+                    return GateResult::fail("Plane-intersection SDF samples were incomplete or non-finite",
+                                            {{"measured", false}});
+                }
+
+                auto const metrics = compute::computePlaneIntersectionMetrics(
+                  samples, sampleWidth, sampleHeight, resolved.widthMm, resolved.heightMm);
+                if (!metrics.available)
+                {
+                    return GateResult::fail("Plane-intersection metrics could not be calculated",
+                                            {{"measured", false}});
+                }
+
+                nlohmann::json criteria = nlohmann::json::object();
+                std::vector<std::string> failedCriteria;
+                bool hasCriteria = false;
+                auto checkThreshold = [&](char const * thresholdName, double measured, bool minimum)
+                {
+                    auto const threshold = specification.find(thresholdName);
+                    if (threshold == specification.end())
+                    {
+                        return;
+                    }
+                    if (!threshold->is_number() || !std::isfinite(threshold->get<double>())
+                        || threshold->get<double>() < 0.0)
+                    {
+                        throw std::invalid_argument(std::string(thresholdName)
+                                                    + " must be a non-negative finite number");
+                    }
+                    hasCriteria = true;
+                    double const expected = threshold->get<double>();
+                    bool const passed = minimum ? measured >= expected : measured <= expected;
+                    criteria[thresholdName] = {{"expected", expected},
+                                               {"measured", measured},
+                                               {"passed", passed}};
+                    if (!passed)
+                    {
+                        failedCriteria.emplace_back(thresholdName);
+                    }
+                };
+                checkThreshold("minFilledAreaMm2", metrics.filledAreaMm2, true);
+                checkThreshold("maxFilledAreaMm2", metrics.filledAreaMm2, false);
+                checkThreshold("minContourLengthMm", metrics.contourLengthMm, true);
+                checkThreshold("maxContourLengthMm", metrics.contourLengthMm, false);
+                checkThreshold("minPerimeterToAreaRatio", metrics.perimeterToAreaRatio, true);
+                checkThreshold("maxPerimeterToAreaRatio", metrics.perimeterToAreaRatio, false);
+                if (!hasCriteria)
+                {
+                    return GateResult::fail("Plane-intersection checklist entry has no measurable thresholds",
+                                            {{"measured", false}});
+                }
+
+                nlohmann::json evidence = {{"measured", true},
+                                           {"plane", resolved.toMetadataJson()},
+                                           {"metrics", metrics.toJson()},
+                                           {"criteria", std::move(criteria)}};
+                if (!failedCriteria.empty())
+                {
+                    return GateResult::fail(
+                      "Plane-intersection measurements did not satisfy: " + joinWarnings(failedCriteria),
+                      std::move(evidence));
+                }
+                return GateResult::pass(std::move(evidence));
+            }
+            catch (std::exception const & ex)
+            {
+                return GateResult::fail(std::string("Plane-intersection analysis failed: ") + ex.what(),
+                                        {{"measured", false}});
+            }
+        }
     } // namespace
 
     GateResult evaluateGate(ChecklistKind kind, GateContext const & context)
@@ -232,20 +403,48 @@ namespace gladius::design
               {
                   return res;
               }
-              if (context.document != nullptr && context.graph != nullptr)
+              if (context.document == nullptr || context.graph == nullptr)
               {
-                  auto const report = ManufacturingValidator::analyzeDocument(*context.document, *context.graph);
-                  if (!report.hasMeshMetrics)
+                  return GateResult::fail("Geometry metrics require a document and design graph",
+                                          {{"measured", false}});
+              }
+              auto const report = ManufacturingValidator::analyzeDocument(*context.document, *context.graph);
+              if (!report.hasMeshMetrics && !report.hasSdfPlaneMetrics)
+              {
+                  return GateResult::fail(
+                    "Geometry has neither mesh metrics nor valid SDF plane metrics",
+                    {{"measured", false},
+                     {"hasMeshMetrics", false},
+                     {"hasSdfPlaneMetrics", false},
+                     {"warnings", report.warnings}});
+              }
+              if (report.hasMeshMetrics)
+              {
+                  res.evidence["metricSource"] = "mesh";
+                  res.evidence["triangleCount"] = report.triangleCount;
+              }
+              else
+              {
+                  if (report.volumeMm3 <= 0.0)
                   {
                       return GateResult::fail(
-                        "Geometry could not be meshed (0 triangles); cannot verify solid geometry",
-                        {{"measured", false}, {"triangleCount", 0}});
+                        "SDF plane metrics did not prove positive solid volume",
+                        {{"measured", true},
+                         {"metricSource", "sdf_planes"},
+                         {"volumeMm3", report.volumeMm3},
+                         {"sliceCount", report.sliceCount}});
                   }
-                  res.evidence["triangleCount"] = report.triangleCount;
-                  res.evidence["volumeMm3"] = report.volumeMm3;
+                  res.evidence["metricSource"] = "sdf_planes";
+                  res.evidence["sliceCount"] = report.sliceCount;
               }
+              res.evidence["volumeMm3"] = report.volumeMm3;
               return res;
           }
+
+          case ChecklistKind::PlaneIntersection:
+              return GateResult::fail(
+                "Plane-intersection checklist entries require their sampling specification",
+                {{"measured", false}});
 
           case ChecklistKind::FlatNodeBudget:
               return context.document != nullptr ? checkFlatNodeBudget(*context.document, context.maxFlatNodes)
@@ -290,9 +489,22 @@ namespace gladius::design
                   result.passed, result.message, std::move(result.evidence)};
             }
             GateContext context{facts, document, &graph, &configuration, maxFlatNodes};
-            GateResult result = entry.kind == ChecklistKind::Interface
-                                  ? checkScopedInterfaces(graph, configuration, entry.scopeNodeId)
-                                  : evaluateGate(entry.kind, context);
+            GateResult result = GateResult::fail("Checklist entry was not evaluated");
+            if (entry.kind == ChecklistKind::Interface)
+            {
+                result = checkScopedInterfaces(graph, configuration, entry.scopeNodeId);
+            }
+            else if (entry.kind == ChecklistKind::PlaneIntersection)
+            {
+                result = document != nullptr
+                           ? checkPlaneIntersection(*document, entry, facts)
+                           : GateResult::fail("No document to sample for plane-intersection validation",
+                                              {{"measured", false}});
+            }
+            else
+            {
+                result = evaluateGate(entry.kind, context);
+            }
             return TodoStore::GateVerdict{result.passed, result.message, std::move(result.evidence)};
         };
     }

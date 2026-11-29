@@ -4,6 +4,7 @@
  */
 
 #include "RenderingTool.h"
+#include "RenderingToolSettings.h"
 #include "../../Application.h"
 #include "../../Document.h"
 #include "compute/PlaneIntersection.h"
@@ -168,56 +169,6 @@ namespace gladius
                 config.maxInteriorSteps =
                   renderSettings.value("translucency_max_interior_steps", config.maxInteriorSteps);
                 compute::applyTranslucency(settings, config);
-                return settings;
-            }
-
-            [[nodiscard]] std::optional<compute::RenderSettingsSnapshot>
-              parseInspectionRenderSettings(nlohmann::json const & renderSettings)
-            {
-                auto settings = parseTranslucencySettings(renderSettings);
-                bool const hasOrthoWidth = renderSettings.contains("ortho_width_mm");
-                bool const hasOrthoHeight = renderSettings.contains("ortho_height_mm");
-                bool const hasDisableAo = renderSettings.contains("disable_ao");
-                bool const hasEnableAo = renderSettings.contains("enable_ao");
-                bool const hasDisableShadows = renderSettings.contains("disable_shadows");
-                bool const hasEnableShadows = renderSettings.contains("enable_shadows");
-                if (!hasOrthoWidth && !hasOrthoHeight && !hasDisableAo && !hasEnableAo &&
-                    !hasDisableShadows && !hasEnableShadows)
-                {
-                    return settings;
-                }
-                if (!settings.has_value())
-                {
-                    settings.emplace();
-                }
-                if (hasOrthoWidth)
-                {
-                    settings->orthoWidthMm =
-                      std::max(0.0f, renderSettings.value("ortho_width_mm", 0.0f));
-                }
-                if (hasOrthoHeight)
-                {
-                    settings->orthoHeightMm =
-                      std::max(0.0f, renderSettings.value("ortho_height_mm", 0.0f));
-                }
-                bool disableAo = renderSettings.value("disable_ao", false);
-                if (hasEnableAo && !renderSettings.value("enable_ao", true))
-                {
-                    disableAo = true;
-                }
-                if (disableAo)
-                {
-                    settings->flags |= compute::RENDER_FLAG_DISABLE_AO;
-                }
-                bool disableShadows = renderSettings.value("disable_shadows", false);
-                if (hasEnableShadows && !renderSettings.value("enable_shadows", true))
-                {
-                    disableShadows = true;
-                }
-                if (disableShadows)
-                {
-                    settings->flags |= compute::RENDER_FLAG_DISABLE_SHADOWS;
-                }
                 return settings;
             }
 
@@ -431,6 +382,47 @@ namespace gladius
             }
         }
 
+        namespace detail
+        {
+            std::optional<compute::RenderSettingsSnapshot>
+            parseInspectionRenderSettings(nlohmann::json const & renderSettings)
+            {
+                auto settings = parseTranslucencySettings(renderSettings);
+                bool const hasOrthoWidth = renderSettings.contains("ortho_width_mm");
+                bool const hasOrthoHeight = renderSettings.contains("ortho_height_mm");
+                if (!settings.has_value())
+                {
+                    settings.emplace();
+                }
+                if (hasOrthoWidth)
+                {
+                    settings->orthoWidthMm =
+                      std::max(0.0f, renderSettings.value("ortho_width_mm", 0.0f));
+                }
+                if (hasOrthoHeight)
+                {
+                    settings->orthoHeightMm =
+                      std::max(0.0f, renderSettings.value("ortho_height_mm", 0.0f));
+                }
+                bool const disableAo =
+                  renderSettings.value("disable_ao", !renderSettings.value("enable_ao", false));
+                settings->flags &= ~compute::RENDER_FLAG_DISABLE_AO;
+                if (disableAo)
+                {
+                    settings->flags |= compute::RENDER_FLAG_DISABLE_AO;
+                }
+                bool const disableShadows =
+                  renderSettings.value("disable_shadows",
+                                       !renderSettings.value("enable_shadows", false));
+                settings->flags &= ~compute::RENDER_FLAG_DISABLE_SHADOWS;
+                if (disableShadows)
+                {
+                    settings->flags |= compute::RENDER_FLAG_DISABLE_SHADOWS;
+                }
+                return settings;
+            }
+        } // namespace detail
+
         RenderingTool::RenderingTool(Application * app)
             : MCPToolBase(app)
         {
@@ -492,7 +484,8 @@ namespace gladius
                         auto const height = renderSettings.value("height", 256u);
                         auto const format = renderSettings.value("format", std::string{"png"});
                         auto const quality = renderSettings.value("quality", 0.9f);
-                        auto const translucency = parseInspectionRenderSettings(renderSettings);
+                        auto const translucency =
+                          detail::parseInspectionRenderSettings(renderSettings);
                         auto settings = translucency;
                         mergeRayMarchSettings(settings, parseRayMarchSettings(renderSettings));
                         auto additionalData = nlohmann::json{
@@ -968,9 +961,13 @@ namespace gladius
                     throw std::runtime_error("No active document");
                 }
                 auto const backend = document->getBackendKind();
-                auto const translucency = parseTranslucencySettings(renderSettings);
-                auto settings = translucency;
-                mergeRayMarchSettings(settings, parseRayMarchSettings(renderSettings));
+                auto const requestedTranslucencySettings =
+                  parseTranslucencySettings(renderSettings);
+                auto const requestedRayMarchSettings = parseRayMarchSettings(renderSettings);
+                auto const inspectionSettings =
+                  detail::parseInspectionRenderSettings(renderSettings);
+                auto settings = inspectionSettings;
+                mergeRayMarchSettings(settings, requestedRayMarchSettings);
                 auto const rayMarchDescription = describeRayMarch(
                   settings.has_value() ? compute::readRayMarch(*settings)
                                        : compute::RayMarchConfig{});
@@ -980,7 +977,7 @@ namespace gladius
                     auto additionalData = nlohmann::json{
                       {"cameraSettings", cameraSettings},
                       {"renderSettings", renderSettings},
-                      {"translucency", describeTranslucency(translucency)},
+                      {"translucency", describeTranslucency(inspectionSettings)},
                       {"ray_march", rayMarchDescription}};
                     return renderWebGpuPng(*document,
                                            outputPath,
@@ -1018,15 +1015,25 @@ namespace gladius
                   compute::readTranslucency(core->getResourceContext()->getRenderingSettings());
                 auto const originalRayMarch =
                   compute::readRayMarch(core->getResourceContext()->getRenderingSettings());
-                if (settings.has_value())
+                constexpr std::uint32_t kInspectionFlags =
+                  compute::RENDER_FLAG_DISABLE_AO | compute::RENDER_FLAG_DISABLE_SHADOWS;
+                auto & activeRenderSettings = core->getResourceContext()->getRenderingSettings();
+                std::uint32_t const originalInspectionFlags =
+                  activeRenderSettings.flags & kInspectionFlags;
+                if (requestedTranslucencySettings.has_value())
                 {
                     // The OpenCL backend reads its rendering settings from the resource context,
                     // so a one-off request has to be pushed for this render and popped afterwards.
-                    compute::applyTranslucency(core->getResourceContext()->getRenderingSettings(),
-                                               compute::readTranslucency(*settings));
-                    compute::applyRayMarch(core->getResourceContext()->getRenderingSettings(),
-                                           compute::readRayMarch(*settings));
+                    compute::applyTranslucency(
+                      activeRenderSettings, compute::readTranslucency(*requestedTranslucencySettings));
                 }
+                if (requestedRayMarchSettings.has_value())
+                {
+                    compute::applyRayMarch(activeRenderSettings, *requestedRayMarchSettings);
+                }
+                activeRenderSettings.flags =
+                  (activeRenderSettings.flags & ~kInspectionFlags) |
+                  (inspectionSettings->flags & kInspectionFlags);
 
                 try
                 {
@@ -1075,6 +1082,8 @@ namespace gladius
                                                originalTranslucency);
                     compute::applyRayMarch(core->getResourceContext()->getRenderingSettings(),
                                            originalRayMarch);
+                    activeRenderSettings.flags =
+                      (activeRenderSettings.flags & ~kInspectionFlags) | originalInspectionFlags;
 
                     nlohmann::json additionalData = {{"cameraSettings", cameraSettings},
                                                      {"renderSettings", renderSettings},
@@ -1100,6 +1109,8 @@ namespace gladius
                                                originalTranslucency);
                     compute::applyRayMarch(core->getResourceContext()->getRenderingSettings(),
                                            originalRayMarch);
+                    activeRenderSettings.flags =
+                      (activeRenderSettings.flags & ~kInspectionFlags) | originalInspectionFlags;
                     throw; // Re-throw the exception
                 }
             }

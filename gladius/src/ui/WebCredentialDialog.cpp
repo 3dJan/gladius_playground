@@ -22,8 +22,9 @@ namespace gladius::ui
     {
         /**
          * @brief Receives the credential the browser form submitted
-         * @details The secret is copied into WASM memory only. It is never written to the
-         *          filesystem, the console, or any log.
+         * @details The secret is copied into WASM memory for the active session. It is never
+         *          written to the filesystem, the console, or any log; browser-managed copies
+         *          are outside Gladius's zeroization guarantees.
          */
         EMSCRIPTEN_KEEPALIVE void gladiusOnCredentialResult(char const * username,
                                                             char const * apiKey)

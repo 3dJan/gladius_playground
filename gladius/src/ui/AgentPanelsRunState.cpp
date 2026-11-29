@@ -1,0 +1,320 @@
+#include "AgentPanels.h"
+#include "../design/ManufacturingValidator.h"
+
+#include "AgentRequestTuning.h"
+#include "ClipboardImageHelper.h"
+#include "WebCredentialDialog.h"
+#include "AgentDemoState.h"
+#include "OrbitalCamera.h"
+#include "SignalColors.h"
+#include "../ConfigManager.h"
+#include "../Document.h"
+#include "../compute/ViewportFraming.h"
+#include "../ExpressionParser.h"
+#include "../ExpressionToGraphConverter.h"
+#include "../ProgramSnippetApplier.h"
+#include "../agent/VisionJudge.h"
+#include "../agent/providers/AnthropicProvider.h"
+#include "../agent/providers/FallbackProvider.h"
+#include "../agent/providers/OpenAiProvider.h"
+#include "../agent/trace/AgentTrace.h"
+#include "../agent/trace/AgentTraceProfile.h"
+#include "../design/Renderability.h"
+#if defined(GLADIUS_ENABLE_OPENCL)
+#include "../compute/ComputeCore.h"
+#endif
+
+#ifndef __EMSCRIPTEN__
+#include <sago/platform_folders.h>
+#endif
+
+#include <IconsFontAwesome5.h>
+#include <imgui.h>
+#include <lodepng.h>
+#include <tinyfiledialogs/tinyfiledialogs.h>
+#if defined(GLADIUS_UI_BACKEND_OPENGL)
+#include <glad/glad.h>
+#endif
+#if defined(GLADIUS_UI_BACKEND_WEBGPU)
+#include "../compute/ApplicationComputeRuntime.h"
+#include "../webgpu/WebGPUComputeContext.h"
+#endif
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+
+namespace gladius::ui
+{
+    design::DesignGraph const & AgentPanels::uiGraph() const noexcept
+    {
+        return m_running.load() ? m_uiGraph : m_graph;
+    }
+
+    design::TodoStore const & AgentPanels::uiTodos() const noexcept
+    {
+        return m_running.load() ? m_uiTodos : m_todos;
+    }
+
+    void AgentPanels::publishUiSnapshot()
+    {
+        PublishedDesignState snapshot{m_graph, m_todos};
+        std::lock_guard<std::mutex> lock(m_publishedStateMutex);
+        m_publishedState = std::move(snapshot);
+    }
+
+    void AgentPanels::consumePublishedUiSnapshot()
+    {
+        std::optional<PublishedDesignState> snapshot;
+        {
+            std::lock_guard<std::mutex> lock(m_publishedStateMutex);
+            if (m_publishedState.has_value())
+            {
+                snapshot = std::move(m_publishedState);
+                m_publishedState.reset();
+            }
+        }
+        if (snapshot.has_value())
+        {
+            m_uiGraph = std::move(snapshot->graph);
+            m_uiTodos = std::move(snapshot->todos);
+        }
+    }
+
+    void AgentPanels::stageGoalEdit(std::string goal)
+    {
+        if (m_running.load())
+        {
+            m_uiGraph.setGoal(goal);
+            std::lock_guard<std::mutex> lock(m_pendingGoalMutex);
+            m_pendingGoal = std::move(goal);
+            return;
+        }
+        m_graph.setGoal(std::move(goal));
+    }
+
+    void AgentPanels::applyPendingGoalEdit()
+    {
+        std::optional<std::string> goal;
+        {
+            std::lock_guard<std::mutex> lock(m_pendingGoalMutex);
+            if (m_pendingGoal.has_value())
+            {
+                goal = std::move(m_pendingGoal);
+                m_pendingGoal.reset();
+            }
+        }
+        if (goal.has_value())
+        {
+            m_graph.setGoal(std::move(*goal));
+        }
+    }
+
+    void AgentPanels::drainEvents()
+    {
+        pollModelFetch();
+        pollCredentialDialog();
+        consumePublishedUiSnapshot();
+        if (!m_running.load() && m_steeringClosed)
+        {
+            m_steeringClosed = false;
+            applyLeftoverSteers();
+        }
+#ifdef __EMSCRIPTEN__
+        if (m_webRunTask && m_webRunTask->is_ready())
+        {
+            m_webRunTask.reset();
+        }
+        if (m_webConfirmHandle && m_confirmationResolved)
+        {
+            auto h = std::exchange(m_webConfirmHandle, {});
+            h.resume();
+        }
+        // A answered design question parks the run coroutine on this thread too.
+        if (auto h = m_userDecisions.takeResumable())
+        {
+            h.resume();
+        }
+        {
+            ClipboardImageResult webClip;
+            if (ClipboardImageHelper::consumePendingWebImage(webClip) && webClip.success)
+            {
+                std::string const key = "att_" + std::to_string(m_nextAttachmentId++);
+                m_pendingImages.push_back(PendingImageAttachment{
+                  std::move(webClip.filename),
+                  std::move(webClip.pngBytes),
+                  std::move(webClip.mimeType),
+                  "",
+                  key});
+            }
+        }
+#endif
+        if (m_documentModifiedPending.exchange(false) && m_onDocumentModified)
+        {
+            m_onDocumentModified();
+        }
+
+        for (auto const & ev : m_eventQueue.drain())
+        {
+            if (auto const * td = std::get_if<agent::TextDeltaEvent>(&ev))
+            {
+                m_streamingBuffer += td->text;
+            }
+            else if (auto const * ts = std::get_if<agent::ToolCallStartedEvent>(&ev))
+            {
+                m_activeToolName = ts->name;
+                m_activityLog.push_back({"Running " + ts->name, ts->arguments.dump(), true});
+            }
+            else if (auto const * tc = std::get_if<agent::ToolCallCompletedEvent>(&ev))
+            {
+                m_activeToolName.clear();
+                std::string label = (tc->success ? "Completed " : "Failed ") + tc->name;
+                if (!tc->success && tc->result.is_object())
+                {
+                    std::string const errMsg = tc->result.value("error", "");
+                    if (!errMsg.empty())
+                    {
+                        label += ": " + errMsg;
+                    }
+                    m_lastToolError = label;
+                    m_lastToolErrorHint = tc->result.value("hint", "");
+                }
+                else if (tc->success)
+                {
+                    m_lastToolError.clear();
+                    m_lastToolErrorHint.clear();
+                }
+                m_activityLog.push_back({std::move(label), tc->result.dump(), tc->success});
+            }
+            else if (auto const * ig = std::get_if<agent::ImageGeneratedEvent>(&ev))
+            {
+                m_activityLog.push_back({"Generated reference image", ig->caption, true});
+            }
+            else if (auto const * ud = std::get_if<agent::UserDecisionRequiredEvent>(&ev))
+            {
+                std::lock_guard<std::mutex> lock(m_confirmMutex);
+                m_pendingConfirmPrompt = ud->prompt;
+                m_awaitingConfirmation = true;
+                m_confirmationResolved = false;
+            }
+            else if (auto const * ac = std::get_if<agent::AgentCompletedEvent>(&ev))
+            {
+                m_activeToolName.clear();
+                m_streamingBuffer.clear();
+                m_lastAgentMessage = ac->summary;
+                m_awaitingUserReply = ac->awaitingUserReply;
+                saveSessionState();
+            }
+            else if (auto const * lim = std::get_if<agent::AgentLimitReachedEvent>(&ev))
+            {
+                // The run parks on the worker; the banner offers the continue choices. This is not
+                // an error, so m_lastError stays untouched and keeps showing real failures only.
+                m_activeToolName.clear();
+                m_streamingBuffer.clear();
+                m_pendingLimitKind = lim->kind;
+                m_pendingLimitError = lim->error;
+                m_pendingLimitUsed = lim->used;
+            }
+            else if (auto const * af = std::get_if<agent::AgentFailedEvent>(&ev))
+            {
+                m_activeToolName.clear();
+                m_lastError = af->error;
+                m_lastProviderError = af->errorInfo;
+                m_streamingBuffer.clear();
+                saveSessionState();
+            }
+        }
+    }
+
+    agent::DecisionPolicy AgentPanels::decisionPolicy() const
+    {
+        // Questions are only useful when a human is watching the panel: a run that works on its own
+        // must take the recommendation instead of parking forever.
+        return m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously
+                 ? agent::DecisionPolicy::UseRecommendation
+                 : agent::DecisionPolicy::AskUser;
+    }
+
+    agent::DesignContextSnapshot AgentPanels::buildContextSnapshot(std::string const & knowledgeQuery)
+    {
+        // Requirement and goal edits from the UI wait here: this lambda runs on the run thread, at
+        // the point where the loop is about to build its request, so the graph stays single-writer
+        // and the edits land in this turn's live context as user requirement changes.
+        applyPendingGoalEdit();
+        m_requirementEdits.applyTo(m_graph);
+        agent::DesignContextSnapshot snap;
+        snap.autonomy = m_policy.autonomy();
+        snap.isIncremental = (m_conversation.size() > 1)
+                             || (m_document && m_document->getAssembly()
+                                 && m_document->getAssembly()->getFunctions().size() > 1);
+        snap.isFollowUpRequest = m_followUpRequest && m_graph.phase() != design::DesignPhase::Complete;
+        if (snap.isIncremental && m_document && m_document->getAssembly())
+        {
+            std::string funcList;
+            for (auto const & [fid, model] : m_document->getAssembly()->getFunctions())
+            {
+                if (model)
+                {
+                    funcList += "- " + model->getDisplayName().value_or(std::to_string(fid))
+                                + " (id=" + std::to_string(fid) + ")\n";
+                }
+            }
+            snap.existingModelSummary = std::move(funcList);
+        }
+        for (auto const & req : m_graph.requirements())
+        {
+            snap.requirementsSummary += "- " + req.id + " [" + req.category
+                                        + (req.mandatory ? ", mandatory" : ", optional") + "] \""
+                                        + req.description + "\"\n";
+        }
+        for (auto const & ch : m_graph.consumePendingRequirementChanges())
+        {
+            snap.requirementChangesSummary += "- " + ch + "\n";
+        }
+        snap.designPhase = design::toString(m_graph.phase());
+        if (m_document != nullptr)
+        {
+            // Cheaper for the model than discovering it at finish_design or in a blank viewport
+            // screenshot: the reason is stated before the next snippet is written.
+            auto const facts = design::collectRenderabilityFacts(m_document);
+            if (!facts.isRenderable())
+            {
+                snap.renderabilitySummary = facts.blockersAsText();
+            }
+        }
+        snap.designGraphSummary = m_graph.summarize();
+        snap.availableSkillsSummary = m_skills.summarizeForPrompt();
+        snap.todoSummary = m_todos.summarize();
+        snap.knowledgeSummary = m_knowledge.summarizeForPrompt(knowledgeQuery, 5);
+        publishUiSnapshot();
+        return snap;
+    }
+
+    bool AgentPanels::hasUsableModel() const
+    {
+        // The legacy single-provider config still counts: a run falls back to it when the profile
+        // list has nothing usable.
+        if (m_modelBuf[0] != '\0')
+        {
+            return true;
+        }
+        for (auto const & prof : m_providerProfiles)
+        {
+            for (auto const & model : prof.models)
+            {
+                if (isModelUsable(prof, model))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+
+} // namespace gladius::ui

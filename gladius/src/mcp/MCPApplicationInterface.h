@@ -285,7 +285,10 @@ namespace gladius
          *   - format: output format "png", "jpg" (default: "png")
          *   - quality: quality 0.0-1.0 for lossy formats (default: 0.9)
          *   - background_color: [r, g, b, a] normalized (default: [0.2, 0.2, 0.2, 1.0])
-         *   - enable_shadows: boolean (default: true)
+         *   - enable_shadows: boolean (default: false; opt in for presentation renders)
+         *   - disable_shadows: boolean (default: true)
+         *   - enable_ao: boolean (default: false; opt in for presentation renders)
+         *   - disable_ao: boolean (default: true)
          *   - enable_lighting: boolean (default: true)
          * @return true on success, false otherwise
          */

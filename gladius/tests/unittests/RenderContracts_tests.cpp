@@ -1,9 +1,11 @@
 #include "compute/RenderContracts.h"
 #include "compute/IComputeRenderer.h"
+#include "compute/ViewportFraming.h"
 
 #include <gtest/gtest.h>
 
 #include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace gladius::compute::tests
@@ -74,6 +76,35 @@ namespace gladius::compute::tests
         RenderBounds const bounds{.min = {0.0f, 0.0f, 0.0f}, .max = {4.0f, 0.0f, 6.0f}};
 
         EXPECT_FALSE(bounds.isValid());
+    }
+
+    TEST(ViewportFraming, FitOrthographicFrame_ProjectsBoundsWithMargin)
+    {
+        RenderCamera camera;
+        camera.rightDirection = {1.0f, 0.0f, 0.0f};
+        camera.upDirection = {0.0f, 1.0f, 0.0f};
+        RenderBounds const bounds{.min = {-10.0f, -5.0f, -2.0f},
+                                  .max = {10.0f, 5.0f, 2.0f}};
+
+        auto const frame = fitOrthographicFrame(camera, bounds, 200u, 100u);
+
+        EXPECT_EQ(frame.camera.projection, ProjectionMode::Orthographic);
+        EXPECT_NEAR(frame.mmPerPixel, 0.12f, 1.0e-5f);
+        EXPECT_NEAR(frame.widthMm, 24.0f, 1.0e-4f);
+        EXPECT_NEAR(frame.heightMm, 12.0f, 1.0e-4f);
+        EXPECT_FLOAT_EQ(frame.settings.orthoWidthMm, frame.widthMm);
+        EXPECT_FLOAT_EQ(frame.settings.orthoHeightMm, frame.heightMm);
+    }
+
+    TEST(ViewportFraming, FitOrthographicFrame_WithInvalidCamera_Throws)
+    {
+        RenderCamera camera;
+        camera.rightDirection = {0.0f, 0.0f, 0.0f};
+        RenderBounds const bounds{.min = {-1.0f, -1.0f, -1.0f},
+                                  .max = {1.0f, 1.0f, 1.0f}};
+
+        EXPECT_THROW(static_cast<void>(fitOrthographicFrame(camera, bounds, 64u, 64u)),
+                     std::invalid_argument);
     }
 
     TEST(RenderRequest, IsValid_WithInvalidModelBounds_ReturnsFalse)

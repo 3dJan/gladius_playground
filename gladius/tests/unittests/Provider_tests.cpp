@@ -20,12 +20,22 @@ namespace gladius::agent::tests
             std::vector<std::pair<std::string, std::string>> sseEvents;
             HttpResponse nextResponse{200, "{}", "", false};
             HttpRequest lastRequest;
+            bool asyncGetCalled = false;
 
             HttpResponse getJson(HttpRequest const & request,
                                  io::CancellationToken const & /*cancellation*/) override
             {
                 lastRequest = request;
                 return nextResponse;
+            }
+
+            coro::task<HttpResponse> getJsonAsync(
+              HttpRequest const & request,
+              io::CancellationToken const & /*cancellation*/) override
+            {
+                lastRequest = request;
+                asyncGetCalled = true;
+                co_return nextResponse;
             }
 
             HttpResponse postJson(HttpRequest const & request,
@@ -333,6 +343,30 @@ namespace gladius::agent::tests
         ASSERT_EQ(res.models.size(), 2u);
         EXPECT_EQ(res.models[0], "meta-llama/llama-3.3-70b-instruct:free");
         EXPECT_EQ(res.models[1], "google/gemma-3-27b-it:free");
+    }
+
+    TEST(ModelDiscovery, FetchModelsAsync_OpenRouterWithoutApiKey_ReturnsOnlyFreeModels)
+    {
+        MockHttpTransport mock;
+        mock.nextResponse = HttpResponse{
+          200,
+          R"({"data":[
+                {"id":"openai/gpt-4o","pricing":{"prompt":"0.000005","completion":"0.000015"}},
+                {"id":"meta-llama/llama-3.3-70b-instruct:free","pricing":{"prompt":"0","completion":"0"}}
+              ]})",
+          "",
+          false};
+        ProviderProfile profile{
+          "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}};
+        io::CancellationToken cancel;
+
+        auto const result =
+          coro::sync_wait(ModelDiscovery::fetchModelsAsync(profile, {}, mock, cancel));
+
+        EXPECT_TRUE(mock.asyncGetCalled);
+        ASSERT_TRUE(result.success);
+        ASSERT_EQ(result.models.size(), 1u);
+        EXPECT_EQ(result.models.front(), "meta-llama/llama-3.3-70b-instruct:free");
     }
 
     TEST(ModelDiscovery, FetchModels_OpenRouterWithApiKeyAndFreeOnly_ExcludesPaidModelsAndParsesMetadata)

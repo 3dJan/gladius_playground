@@ -3,10 +3,12 @@
 #include "Document.h"
 #include "EventLogger.h"
 #include "FileSystemUtils.h"
+#include "agent/DesignOrchestrator.h"
 #include "agent/providers/AnthropicProvider.h"
 #include "agent/providers/OpenAiProvider.h"
 #include "compute/BoundingBoxContracts.h"
 #include "compute/RenderContracts.h"
+#include "compute/ViewportFraming.h"
 #include "design/Renderability.h"
 #include "io/SurfaceExtractionOptions.h"
 #include "ui/OrbitalCamera.h"
@@ -16,6 +18,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <utility>
 
@@ -130,11 +133,42 @@ namespace gladius::agent::bench
             return {kQuarterPi * 0.8f, -2.0f}; // isometric
         }
 
-        /// @brief Fallback domain used when the WebGPU bounds probe is inconclusive
-        constexpr float kFallbackHalfExtent = 40.0f;
-
         /// @brief Extra camera distance so judge views do not touch the image borders
         constexpr float kJudgeViewMargin = 0.6f;
+
+        [[nodiscard]] bool hasComponentDescendant(design::DesignGraph const & graph,
+                                                  design::DesignNode const & node)
+        {
+            for (auto const & childId : node.children)
+            {
+                auto const * child = graph.findNode(childId);
+                if (child == nullptr)
+                {
+                    continue;
+                }
+                if (child->type == design::DesignNodeType::Component
+                    || hasComponentDescendant(graph, *child))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [[nodiscard]] std::vector<agent::ComponentTask>
+        leafComponentTasks(design::DesignGraph const & graph)
+        {
+            std::vector<agent::ComponentTask> tasks;
+            for (auto const & [nodeId, node] : graph.nodes())
+            {
+                if (node.type == design::DesignNodeType::Component
+                    && !hasComponentDescendant(graph, node))
+                {
+                    tasks.push_back(agent::ComponentTask{.nodeId = nodeId});
+                }
+            }
+            return tasks;
+        }
     } // namespace
 
     UserLibrarySandbox::UserLibrarySandbox(std::filesystem::path directory)
@@ -269,7 +303,9 @@ namespace gladius::agent::bench
           m_transactions,
           m_checkpoints,
           m_document.get(),
-          [this](int w, int h, std::string const & preset) { return captureViewport(w, h, preset); },
+          [this](int w, int h, std::string const & preset, compute::ProjectionMode projection) {
+              return captureViewport(w, h, preset, projection);
+          },
           nullptr,
           []() {},
           &m_skills,
@@ -286,13 +322,27 @@ namespace gladius::agent::bench
         return {true, {}};
     }
 
-    std::vector<std::byte> HeadlessAgentHost::captureViewport(int width,
-                                                              int height,
-                                                              std::string const & preset) const
+    design::ViewportCaptureResult HeadlessAgentHost::captureViewport(
+      int width,
+      int height,
+      std::string const & preset,
+      compute::ProjectionMode const projection) const
     {
-        auto const size = static_cast<std::uint32_t>(
-          std::max(std::min(std::max(width, height), 1024), 64));
-        return renderView(preset.empty() ? "isometric" : preset, size);
+        auto const clampedWidth = static_cast<std::uint32_t>(std::clamp(width, 64, 1024));
+        auto const clampedHeight = static_cast<std::uint32_t>(std::clamp(height, 64, 1024));
+        return renderView(preset.empty() ? "isometric" : preset,
+                          clampedWidth,
+                          clampedHeight,
+                          projection);
+    }
+
+    design::ViewportCaptureResult HeadlessAgentHost::renderView(std::string const & view,
+                                                                std::uint32_t const size) const
+    {
+        return renderView(view,
+                          size,
+                          size,
+                          compute::ProjectionMode::Orthographic);
     }
 
     std::filesystem::path HeadlessAgentHost::templatePath() const
@@ -386,7 +436,7 @@ namespace gladius::agent::bench
                                 {"maxToolCalls", m_config.maxToolCalls},
                                 {"renderSize", m_config.renderWidth},
                                 {"toolSurface", m_config.toolSurface},
-                                {"topology", m_config.topology},
+                                {"requestedTopology", m_config.topology},
                                 {"role", agentRoleName(m_role)},
                                 {"scopeNodeId", m_config.scopeNodeId},
                                 {"autoCompleteDesignGraph", m_config.autoCompleteDesignGraph},
@@ -424,7 +474,8 @@ namespace gladius::agent::bench
     }
 
     AgentRunResult HeadlessAgentHost::runTask(AgentBenchTask const & task,
-                                              std::unique_ptr<IAiProvider> provider)
+                                              std::unique_ptr<IAiProvider> provider,
+                                              ProviderFactory componentProviderFactory)
     {
         if (!provider)
         {
@@ -459,64 +510,39 @@ namespace gladius::agent::bench
         limits.maxToolCalls = m_config.maxToolCalls;
         limits.maxWallTime = m_config.maxWallTime;
 
-        auto const prompt = task.prompt;
-        agent::AgentLoop loop;
-        AgentRunResult result = coro::sync_wait(loop.run(
-          m_conversation,
-          *provider,
-          m_registry,
-          m_executor,
-          m_contextBuilder,
-          m_policy,
-          m_events,
-          limits,
-          m_cancellation,
-          [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
-          nullptr,
-          [this, prompt]() {
-              // Scripted steering: queued while this turn's context is built, so the loop drains it
-              // at the start of the next turn, exactly where a live user submit would arrive.
-              ++m_snapshotTurns;
-              for (auto const & [afterTurn, text] : m_config.steeringScript)
-              {
-                  if (static_cast<std::size_t>(afterTurn) == m_snapshotTurns)
-                  {
-                      (void) m_steering.push(SteeringMessage{text, {}, {}});
-                  }
-              }
-              agent::DesignContextSnapshot snap;
-              snap.autonomy = m_policy.autonomy();
-              snap.designPhase = design::toString(m_graph.phase());
-              if (m_document != nullptr)
-              {
-                  auto const facts = design::collectRenderabilityFacts(m_document.get());
-                  if (!facts.isRenderable())
-                  {
-                      snap.renderabilitySummary = facts.blockersAsText();
-                  }
-              }
-              snap.designGraphSummary = m_graph.summarize();
-              snap.availableSkillsSummary = m_skills.summarizeForPrompt();
-              snap.todoSummary = m_todos.summarize();
-              snap.knowledgeSummary = m_knowledge.summarizeForPrompt(prompt, 5);
-              snap.scopeNodeId = m_config.scopeNodeId;
-              if (!snap.scopeNodeId.empty())
-              {
-                  snap.subtreeSummary = m_graph.describeSubtree(snap.scopeNodeId);
-                  snap.inheritedContract = m_graph.describeInheritedContract(snap.scopeNodeId);
-              }
-              for (auto const & req : m_graph.requirements())
-              {
-                  snap.requirementsSummary += "- " + req.id + " [" + req.category
-                                              + (req.mandatory ? ", mandatory" : ", optional") + "] \""
-                                              + req.description + "\"\n";
-              }
-              return snap;
-          },
-          m_trace.get(),
-          nullptr,
-          nullptr,
-          &m_steering));
+        AgentRunResult result;
+        if (m_config.topology == "single")
+        {
+            result = runAgentLoop(m_conversation,
+                                  *provider,
+                                  m_registry,
+                                  m_executor,
+                                  m_contextBuilder,
+                                  limits,
+                                  task.prompt,
+                                  m_config.scopeNodeId,
+                                  [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+                                  true);
+        }
+        else if (m_config.topology == "hierarchical")
+        {
+            if (!m_config.scopeNodeId.empty())
+            {
+                result.effectiveTopology = "not_executed";
+                result.error = "A scoped benchmark run cannot use hierarchical topology";
+            }
+            else
+            {
+                result = runHierarchicalTask(
+                  task, std::move(provider), std::move(componentProviderFactory), limits);
+            }
+        }
+        else
+        {
+            result.effectiveTopology = "not_executed";
+            result.error = "Unsupported benchmark topology '" + m_config.topology
+                           + "'; expected 'single' or 'hierarchical'";
+        }
 
         if (m_trace != nullptr)
         {
@@ -524,6 +550,11 @@ namespace gladius::agent::bench
                                 {{"configured", m_config.steeringScript.size()},
                                  {"applied", result.steersApplied},
                                  {"leftover", result.leftoverSteers.size()}});
+            m_trace->recordNote("topology_execution",
+                                {{"requested", m_config.topology},
+                                 {"effective", result.effectiveTopology},
+                                 {"subAgentRuns", result.subAgentRuns},
+                                 {"redesigns", result.redesigns}});
         }
 
         // Decisions are part of the measured behaviour: recording them makes a run replayable and
@@ -544,6 +575,241 @@ namespace gladius::agent::bench
         return result;
     }
 
+    AgentRunResult HeadlessAgentHost::runAgentLoop(
+      Conversation & conversation,
+      IAiProvider & provider,
+      tools::ToolRegistry const & registry,
+      tools::ToolExecutor const & executor,
+      ContextBuilder const & contextBuilder,
+      AgentLimits const & limits,
+      std::string const & userPrompt,
+      std::string const & scopeNodeId,
+      AgentLoop::CompletionPredicate completionPredicate,
+      bool allowSteering)
+    {
+        agent::AgentLoop loop;
+        return coro::sync_wait(loop.run(
+          conversation,
+          provider,
+          registry,
+          executor,
+          contextBuilder,
+          m_policy,
+          m_events,
+          limits,
+          m_cancellation,
+          std::move(completionPredicate),
+          nullptr,
+          [this, userPrompt, scopeNodeId, allowSteering]() {
+              // Scripted steering: queued while this turn's context is built, so the loop drains it
+              // at the start of the next turn, exactly where a live user submit would arrive.
+              ++m_snapshotTurns;
+              if (allowSteering)
+              {
+                  for (auto const & [afterTurn, text] : m_config.steeringScript)
+                  {
+                      if (static_cast<std::size_t>(afterTurn) == m_snapshotTurns)
+                      {
+                          (void) m_steering.push(SteeringMessage{text, {}, {}});
+                      }
+                  }
+              }
+              agent::DesignContextSnapshot snap;
+              snap.autonomy = m_policy.autonomy();
+              snap.designPhase = design::toString(m_graph.phase());
+              if (m_document != nullptr)
+              {
+                  auto const facts = design::collectRenderabilityFacts(m_document.get());
+                  if (!facts.isRenderable())
+                  {
+                      snap.renderabilitySummary = facts.blockersAsText();
+                  }
+              }
+              snap.designGraphSummary = m_graph.summarize();
+              snap.availableSkillsSummary = m_skills.summarizeForPrompt();
+              snap.todoSummary = m_todos.summarize();
+              snap.knowledgeSummary = m_knowledge.summarizeForPrompt(userPrompt, 5);
+              snap.scopeNodeId = scopeNodeId;
+              if (!snap.scopeNodeId.empty())
+              {
+                  snap.subtreeSummary = m_graph.describeSubtree(snap.scopeNodeId);
+                  snap.inheritedContract = m_graph.describeInheritedContract(snap.scopeNodeId);
+              }
+              for (auto const & req : m_graph.requirements())
+              {
+                  snap.requirementsSummary += "- " + req.id + " [" + req.category
+                                              + (req.mandatory ? ", mandatory" : ", optional") + "] \""
+                                              + req.description + "\"\n";
+              }
+              return snap;
+          },
+          m_trace.get(),
+          nullptr,
+          nullptr,
+          allowSteering ? &m_steering : nullptr));
+    }
+
+    AgentRunResult HeadlessAgentHost::runHierarchicalTask(
+      AgentBenchTask const & task,
+      std::unique_ptr<IAiProvider> decompositionProvider,
+      ProviderFactory componentProviderFactory,
+      AgentLimits const & limits)
+    {
+        AgentRunResult result;
+        result.effectiveTopology = "hierarchical";
+
+        if (!m_toolCtx)
+        {
+            result.effectiveTopology = "not_executed";
+            result.error = "Design tools are not initialized";
+            return result;
+        }
+
+        if (!componentProviderFactory)
+        {
+            componentProviderFactory = [this]() { return makeDefaultProvider(); };
+        }
+
+        m_graph.setPhase(design::DesignPhase::DecomposeFunctions);
+        tools::ToolRegistry decompositionRegistry;
+        design::registerDesignTools(
+          decompositionRegistry, *m_toolCtx, design::DesignToolSurface::Decomposition);
+        tools::ToolExecutor decompositionExecutor(
+          decompositionRegistry,
+          [this](tools::ToolDefinition const & def, nlohmann::json const & args)
+          { return m_policy.evaluateTool(def, args); });
+
+        ContextBuilder decompositionContext = m_contextBuilder;
+        decompositionContext.setGeometryToolSurface(false);
+        decompositionContext.setRole(AgentRole::Decomposition);
+
+        AgentLimits decompositionLimits = limits;
+        decompositionLimits.maxModelTurns =
+          limits.maxModelTurns > 0 ? std::max(1, limits.maxModelTurns / 4) : 12;
+        decompositionLimits.maxToolCalls =
+          limits.maxToolCalls > 0 ? std::max<std::size_t>(1, limits.maxToolCalls / 4) : 48;
+        decompositionLimits.maxWallTime =
+          limits.maxWallTime.count() > 0
+            ? std::max(std::chrono::milliseconds{1}, limits.maxWallTime / 4)
+            : std::chrono::minutes{5};
+
+        Conversation decompositionConversation;
+        decompositionConversation.appendUserText(task.prompt);
+        m_snapshotTurns = 0;
+        AgentRunResult decompositionResult =
+          runAgentLoop(decompositionConversation,
+                       *decompositionProvider,
+                       decompositionRegistry,
+                       decompositionExecutor,
+                       decompositionContext,
+                       decompositionLimits,
+                       task.prompt,
+                       {},
+                       nullptr,
+                       true);
+
+        result = decompositionResult;
+        result.effectiveTopology = "hierarchical";
+        if (!decompositionResult.completed || !decompositionResult.error.empty())
+        {
+            if (result.error.empty())
+            {
+                result.error = "Hierarchical decomposition did not complete";
+            }
+            return result;
+        }
+
+        std::vector<agent::ComponentTask> const componentTasks = leafComponentTasks(m_graph);
+        if (componentTasks.empty())
+        {
+            result.completed = false;
+            result.error = "Hierarchical decomposition produced no leaf component nodes";
+            return result;
+        }
+
+        agent::OrchestratorConfig orchestratorConfig;
+        orchestratorConfig.componentLimits = limits;
+        orchestratorConfig.componentLimits.maxModelTurns =
+          limits.maxModelTurns > 0 ? limits.maxModelTurns : 16;
+        orchestratorConfig.componentLimits.maxToolCalls =
+          limits.maxToolCalls > 0 ? limits.maxToolCalls : 80;
+        orchestratorConfig.componentLimits.maxWallTime =
+          limits.maxWallTime.count() > 0 ? limits.maxWallTime : std::chrono::minutes{10};
+        orchestratorConfig.componentLimits.maxViewportReviews =
+          static_cast<std::size_t>(std::max(0, m_config.maxViewportReviews));
+        orchestratorConfig.maxTotalModelTurns =
+          limits.maxModelTurns > 0
+            && decompositionResult.modelTurns < static_cast<std::size_t>(limits.maxModelTurns)
+            ? static_cast<std::size_t>(limits.maxModelTurns) - decompositionResult.modelTurns
+            : 0;
+        orchestratorConfig.maxTotalToolCalls =
+          limits.maxToolCalls > 0
+            ? limits.maxToolCalls - std::min(limits.maxToolCalls, decompositionResult.toolCalls)
+            : 0;
+        orchestratorConfig.maxTotalWallTime =
+          limits.maxWallTime.count() > 0
+            ? limits.maxWallTime - decompositionLimits.maxWallTime
+            : std::chrono::minutes{25};
+        orchestratorConfig.composeIntoTargetDocument = true;
+
+        if (orchestratorConfig.maxTotalModelTurns == 0 && limits.maxModelTurns > 0)
+        {
+            result.completed = false;
+            result.error = "Global model-turn budget exhausted during decomposition";
+            return result;
+        }
+        if (orchestratorConfig.maxTotalToolCalls == 0 && limits.maxToolCalls > 0)
+        {
+            result.completed = false;
+            result.error = "Global tool-call budget exhausted during decomposition";
+            return result;
+        }
+        if (orchestratorConfig.maxTotalWallTime.count() <= 0)
+        {
+            result.completed = false;
+            result.error = "Global wall-time budget exhausted during decomposition";
+            return result;
+        }
+        if (limits.maxToolCalls > 0)
+        {
+            orchestratorConfig.componentLimits.maxToolCalls =
+              std::min(orchestratorConfig.componentLimits.maxToolCalls,
+                       orchestratorConfig.maxTotalToolCalls);
+        }
+
+        agent::DesignOrchestrator orchestrator(
+          m_graph, m_todos, m_document.get(), m_runtime.get());
+        orchestrator.setProviderFactory(std::move(componentProviderFactory));
+        orchestrator.setEventQueue(&m_events);
+        agent::OrchestratorResult const orchestratorResult =
+          orchestrator.run(componentTasks, orchestratorConfig, m_cancellation, m_trace.get());
+
+        result.completed = orchestratorResult.completed;
+        result.cancelled = m_cancellation.isCancelled();
+        result.modelTurns += orchestratorResult.totalModelTurns;
+        result.toolCalls += orchestratorResult.totalToolCalls;
+        result.usage.accumulate(orchestratorResult.totalUsage);
+        result.truncatedTurns += orchestratorResult.truncatedTurns;
+        result.emptyTurns += orchestratorResult.emptyTurns;
+        result.subAgentRuns = orchestratorResult.subAgentRuns;
+        result.redesigns = orchestratorResult.redesigns;
+        result.perRoleTurns["decomposition"] = decompositionResult.modelTurns;
+        result.perRoleUsage["decomposition"] = decompositionResult.usage;
+        for (auto const & [role, turns] : orchestratorResult.perRoleTurns)
+        {
+            result.perRoleTurns[role] += turns;
+        }
+        for (auto const & [role, usage] : orchestratorResult.perRoleUsage)
+        {
+            result.perRoleUsage[role].accumulate(usage);
+        }
+        if (!orchestratorResult.error.empty())
+        {
+            result.error = orchestratorResult.error;
+        }
+        return result;
+    }
+
     std::vector<agent::ScriptedDecision> HeadlessAgentHost::decisions() const
     {
         return m_decisions;
@@ -560,7 +826,8 @@ namespace gladius::agent::bench
     }
 
     compute::RenderCamera HeadlessAgentHost::frameCamera(std::string const & view,
-                                                         std::uint32_t size,
+                                                         std::uint32_t width,
+                                                         std::uint32_t height,
                                                          BoundingBox const & bounds)
     {
         ui::OrbitalCamera camera;
@@ -571,7 +838,8 @@ namespace gladius::agent::bench
         camera.setAngle(pitch, yaw);
         camera.snapToTarget();
         // Fit the whole model into the frame; the shipped thumbnail renderer frames the same way.
-        camera.adjustDistanceToTarget(bounds, static_cast<float>(size), static_cast<float>(size));
+        camera.adjustDistanceToTarget(
+          bounds, static_cast<float>(width), static_cast<float>(height));
         // The fit is exact, so the object touches all four edges. Judge views read better (and the
         // silhouette stays recognisable) with some empty space around it.
         camera.zoom(kJudgeViewMargin);
@@ -586,43 +854,73 @@ namespace gladius::agent::bench
           .upDirection = {matrix.s4, matrix.s5, matrix.s6}};
     }
 
-    std::vector<std::byte> HeadlessAgentHost::renderView(std::string const & view,
-                                                         std::uint32_t size) const
+    design::ViewportCaptureResult HeadlessAgentHost::renderView(
+      std::string const & view,
+      std::uint32_t width,
+      std::uint32_t height,
+      compute::ProjectionMode const projection) const
     {
+        design::ViewportCaptureResult result;
         if (!m_document)
         {
-            return {};
-        }
-        BoundingBox bounds{float4{-kFallbackHalfExtent, -kFallbackHalfExtent, -kFallbackHalfExtent, 0.0f},
-                           float4{kFallbackHalfExtent, kFallbackHalfExtent, kFallbackHalfExtent, 0.0f}};
-        auto const probed = m_document->computeModelBoundsBlocking();
-        if (probed && probed->isUsable() && probed->modelBounds.has_value())
-        {
-            auto const & b = *probed->modelBounds;
-            bounds = BoundingBox{float4{b.min[0], b.min[1], b.min[2], 0.0f},
-                                 float4{b.max[0], b.max[1], b.max[2], 0.0f}};
+            result.error = "Viewport capture requires an active document";
+            return result;
         }
 
         try
         {
-            auto cam = frameCamera(view, size, bounds);
-            cam.projection = compute::ProjectionMode::Orthographic;
+            auto const viewportBounds = compute::resolveViewportBounds(*m_document);
+            auto const & b = viewportBounds.bounds;
+            BoundingBox const bounds{float4{b.min[0], b.min[1], b.min[2], 0.0f},
+                                     float4{b.max[0], b.max[1], b.max[2], 0.0f}};
+            auto cam = frameCamera(view, width, height, bounds);
+            cam.projection = projection;
             compute::RenderSettingsSnapshot renderSettings{};
+            if (projection == compute::ProjectionMode::Orthographic)
+            {
+                auto const frame =
+                  compute::fitOrthographicFrame(cam, viewportBounds.bounds, width, height);
+                cam = frame.camera;
+                renderSettings = frame.settings;
+                result.framing = {{"projection", "orthographic"},
+                                  {"width", width},
+                                  {"height", height},
+                                  {"mmPerPixel", frame.mmPerPixel},
+                                  {"orthographicWidthMm", frame.widthMm},
+                                  {"orthographicHeightMm", frame.heightMm},
+                                  {"boundsSource", viewportBounds.source}};
+            }
+            else
+            {
+                result.framing = {{"projection", "perspective"},
+                                  {"width", width},
+                                  {"height", height},
+                                  {"scale", "depth-dependent"},
+                                  {"boundsSource", viewportBounds.source}};
+            }
+            if (!viewportBounds.warning.empty())
+            {
+                result.framing["warning"] = viewportBounds.warning;
+            }
             renderSettings.flags = compute::RENDER_FLAG_DISABLE_AO |
                                    compute::RENDER_FLAG_DISABLE_SHADOWS |
                                    compute::RENDER_FLAG_ENABLE_TRANSLUCENCY;
-            auto const image = m_document->createThumbnailPng(
-              size, size, cam, renderSettings);
-            std::vector<std::byte> out(image.data.size());
-            std::transform(image.data.begin(), image.data.end(), out.begin(), [](unsigned char b) {
+            auto const image = m_document->createThumbnailPng(width, height, cam, renderSettings);
+            if (image.data.empty())
+            {
+                result.error = "Viewport renderer returned an empty PNG image";
+                return result;
+            }
+            result.png.resize(image.data.size());
+            std::transform(image.data.begin(), image.data.end(), result.png.begin(), [](unsigned char b) {
                 return static_cast<std::byte>(b);
             });
-            return out;
         }
-        catch (std::exception const &)
+        catch (std::exception const & exception)
         {
-            return {};
+            result.error = std::string("Viewport capture failed: ") + exception.what();
         }
+        return result;
     }
 
     std::vector<std::string> HeadlessAgentHost::modelErrors() const

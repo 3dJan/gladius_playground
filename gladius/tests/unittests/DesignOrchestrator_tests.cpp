@@ -157,6 +157,38 @@ namespace gladius::agent::tests
         EXPECT_TRUE(graph.isNodeFrozen(tyreId));
     }
 
+    TEST(DesignOrchestrator_InterfaceGate, DeclaredInterfacesWithoutConfiguration_FailClosed)
+    {
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Wheel");
+        auto const variantId = graph.createVariant(nodeId, "Ring", "Wheel ring");
+        ASSERT_TRUE(graph.defineInterface(
+          variantId, {"if_mount", "mount", "axle", {{"diameterMm", 5.0}}}));
+
+        DesignOrchestrator orchestrator(graph, todos, nullptr);
+        orchestrator.setLeafRunner(
+          [](ComponentTask const & task,
+             std::size_t,
+             std::string const &,
+             design::DesignGraph &,
+             design::TodoStore &,
+             io::CancellationToken const &)
+          { return makePassingOutcome(task.nodeId); });
+
+        OrchestratorConfig config;
+        config.composeIntoTargetDocument = false;
+        config.maxRedesignsPerNode = 0;
+        io::CancellationToken cancellation;
+
+        auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, config, cancellation);
+
+        EXPECT_FALSE(result.completed);
+        EXPECT_NE(result.error.find("declares interfaces but has no active configuration"),
+                  std::string::npos) << result.error;
+        EXPECT_FALSE(graph.isNodeFrozen(nodeId));
+    }
+
     TEST(DesignOrchestrator_RequirementRevision, UnfreezesAffectedNodeAndDependents)
     {
         design::DesignGraph graph;

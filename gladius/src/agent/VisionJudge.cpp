@@ -127,6 +127,7 @@ namespace gladius::agent
       std::vector<std::string> const & requirements,
       std::vector<std::string> const & visualRubric,
       std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+      std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
       std::vector<VisionReferenceImage> const & referenceImages)
     {
         VisionVerdict verdict;
@@ -194,6 +195,18 @@ namespace gladius::agent
             prompt += views[i].first;
         }
         prompt += ").";
+
+        if (!viewFraming.empty())
+        {
+            prompt +=
+              "\nFraming metadata is provided for rendered views. Orthographic mmPerPixel values "
+              "can be used to compare physical scale; a bounds fallback warning means the scale "
+              "is approximate.\n";
+            for (auto const & [viewName, framing] : viewFraming)
+            {
+                prompt += "- " + viewName + ": " + framing.dump() + "\n";
+            }
+        }
 
         Conversation conversation;
         std::vector<Content> parts;

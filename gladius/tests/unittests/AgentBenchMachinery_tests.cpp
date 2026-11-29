@@ -95,6 +95,10 @@ namespace gladius::agent::bench::tests
                         {
                             ++seenImages;
                         }
+                        else if (auto const * text = std::get_if<TextContent>(&part))
+                        {
+                            seenText += text->text;
+                        }
                     }
                 }
                 co_return CompletionResponse{
@@ -103,6 +107,7 @@ namespace gladius::agent::bench::tests
 
             std::size_t seenTools = 0;
             std::size_t seenImages = 0;
+            std::string seenText;
 
           private:
             std::string m_answer;
@@ -325,6 +330,22 @@ namespace gladius::agent::bench::tests
         EXPECT_EQ(judge.totalUsage().outputTokens, 7);
     }
 
+    TEST(AgentBenchJudge, JudgeCall_IncludesOrthographicScaleMetadata)
+    {
+        auto scripted = std::make_unique<ScriptedJudge>(
+          R"({"passes": true, "confidence": 0.9, "observed": "sphere", "issues": []})");
+        auto * raw = scripted.get();
+        AgentBenchJudge judge{std::move(scripted), 64u};
+        std::vector<std::pair<std::string, nlohmann::json>> const framing{
+          {"front", {{"projection", "orthographic"}, {"mmPerPixel", 0.125}}}};
+
+        auto const verdict = judge.judge(agent::bench::defaultBenchTasks()[0], {kFakePng}, framing);
+
+        EXPECT_TRUE(verdict.available);
+        EXPECT_NE(raw->seenText.find("mmPerPixel"), std::string::npos);
+        EXPECT_NE(raw->seenText.find("front"), std::string::npos);
+    }
+
     TEST(AgentBenchMetrics, CollectFrom_FoldsToolFailuresAndLibraryUsage)
     {
         // Arrange: a host-less event stream is enough for the collector itself
@@ -477,6 +498,51 @@ namespace gladius::agent::bench::tests
                                          << nlohmann::json(phaseNames).dump();
         }
         std::filesystem::remove_all(outputDir, ec);
+    }
+
+    TEST(AgentBenchHarness, HierarchicalTopology_DispatchesComponentAgentsAndReportsEffectiveMode)
+    {
+        BenchRunConfig config;
+        config.topology = "hierarchical";
+        UserLibrarySandbox sandbox{std::filesystem::temp_directory_path()
+                                   / "gladius_agent_bench_hierarchical_library"};
+        HeadlessAgentHost host{config};
+        auto const availability = host.initialize();
+        if (!availability.available)
+        {
+            GTEST_SKIP() << availability.reason;
+        }
+
+        auto decompositionProvider = std::make_unique<ScriptedProvider>("decomposition");
+        decompositionProvider->turns.push(CompletionResponse{
+          "Create a component for the design.",
+          {ToolCall{"d1", "add_function", {{"name", "Body"}, {"type", "component"}}}},
+          "tool_calls",
+          true,
+          ""});
+        std::size_t componentProviderCalls = 0;
+        auto const componentProviderFactory = [&componentProviderCalls]()
+        {
+            ++componentProviderCalls;
+            return std::make_unique<ScriptedProvider>("component");
+        };
+
+        auto const result = host.runTask(defaultBenchTasks().front(),
+                                         std::move(decompositionProvider),
+                                         componentProviderFactory);
+
+        EXPECT_EQ(result.effectiveTopology, "hierarchical");
+        EXPECT_GT(componentProviderCalls, 0u);
+        EXPECT_EQ(result.subAgentRuns, componentProviderCalls);
+        EXPECT_FALSE(result.completed) << "The scripted component deliberately omits report_component";
+        EXPECT_NE(result.error.find("without calling report_component"), std::string::npos) << result.error;
+        EXPECT_TRUE(result.perRoleTurns.contains("decomposition"));
+        EXPECT_TRUE(result.perRoleTurns.contains("component"));
+
+        AgentBenchMetricsCollector collector{"hierarchical_dispatch"};
+        collector.collectFrom(host, result, 0u);
+        EXPECT_EQ(collector.metrics().effectiveTopology, "hierarchical");
+        EXPECT_EQ(collector.metrics().subAgentRuns, result.subAgentRuns);
     }
 
     TEST(AgentBenchHarness, ScriptedWrongGeometry_FailsGeometryGates)

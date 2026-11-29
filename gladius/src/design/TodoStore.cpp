@@ -22,6 +22,10 @@ namespace gladius::design
         {
             entry.evidence = json["evidence"];
         }
+        if (json.contains("specification") && json["specification"].is_object())
+        {
+            entry.specification = json["specification"];
+        }
         return entry;
     }
 
@@ -42,6 +46,10 @@ namespace gladius::design
             if (!entry.evidence.empty() && !entry.evidence.is_null())
             {
                 json["evidence"] = entry.evidence;
+            }
+            if (!entry.specification.empty())
+            {
+                json["specification"] = entry.specification;
             }
             if (entry.assumed)
             {

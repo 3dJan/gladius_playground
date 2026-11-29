@@ -141,6 +141,15 @@ namespace gladius::agent
                             "Try again, or choose a smaller model while iterating.",
                             detail);
             }
+            if (containsAny(lowerText, {"failed to fetch", "fetch failed", "networkerror"}))
+            {
+                return make(ProviderErrorKind::Network,
+                            "The browser could not reach the provider endpoint.",
+                            "Check the endpoint and network. Browser fetch errors may also be caused "
+                            "by CORS or mixed-content blocking; use browser developer tools to "
+                            "inspect the request.",
+                            detail);
+            }
             if (containsAny(lowerText,
                             {"could not resolve",
                              "couldn't resolve",

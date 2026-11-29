@@ -46,6 +46,7 @@ namespace gladius::agent
           std::vector<std::string> const & requirements,
           std::vector<std::string> const & visualRubric,
           std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+          std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
           std::vector<VisionReferenceImage> const & referenceImages = {});
 
         /// @brief Extracts the first JSON object from a model answer; null json when absent

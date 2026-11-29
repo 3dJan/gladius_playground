@@ -69,6 +69,15 @@ namespace gladius::agent::tests
         EXPECT_NE(err.message.find("could not be reached"), std::string::npos);
     }
 
+    TEST(ProviderError, ClassifyErrorText_BrowserFetchFailure_QualifiesCorsGuidance)
+    {
+        auto const err = classifyErrorText("TypeError: Failed to fetch", false);
+
+        EXPECT_EQ(err.kind, ProviderErrorKind::Network);
+        EXPECT_NE(err.hint.find("CORS"), std::string::npos);
+        EXPECT_NE(err.hint.find("developer tools"), std::string::npos);
+    }
+
     TEST(ProviderError, ClassifyErrorText_CurlTimeout_ReportsTimeout)
     {
         // Act

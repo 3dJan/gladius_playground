@@ -174,6 +174,8 @@ namespace gladius::agent
               "  orchestrator checks compatibility against exactly those values.\n"
               "- Where several solution principles are legitimately possible (combustion vs electric engine, spokes vs\n"
               "  disc wheel), create_variant per principle instead of deciding for the user.\n"
+              "- If variants or interfaces are created, use create_configuration and activate_configuration to select\n"
+              "  a coherent configuration before stopping; the orchestrator uses it to verify interface contracts.\n"
               "- Do not write geometry snippets. Report the tree and stop.\n";
             break;
         case AgentRole::Component:

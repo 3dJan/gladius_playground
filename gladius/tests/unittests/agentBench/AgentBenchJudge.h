@@ -37,7 +37,9 @@ namespace gladius::agent::bench
         }
 
         [[nodiscard]] JudgeVerdict judge(AgentBenchTask const & task,
-                                         std::vector<std::vector<std::byte>> const & views);
+                                         std::vector<std::vector<std::byte>> const & views,
+                                         std::vector<std::pair<std::string, nlohmann::json>> const &
+                                           viewFraming = {});
 
         /// @brief Records the judge completion as a `phase: judge` record when set.
         /// @details The judge is measurement cost, not agent cost, so it is recorded as a harness

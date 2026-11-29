@@ -315,7 +315,7 @@ namespace gladius::design::tests
         EXPECT_FALSE(evaluateGate(ChecklistKind::Visual, context).passed);
     }
 
-    TEST(CadGates_EvaluateGate, GeometryWithEmptyDocument_FailsOnMissingMeshMetrics)
+    TEST(CadGates_EvaluateGate, GeometryWithEmptyDocument_FailsWithoutPositiveSdfVolume)
     {
         auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
         Document doc(logger);
@@ -326,7 +326,8 @@ namespace gladius::design::tests
         auto const result = evaluateGate(ChecklistKind::Geometry, context);
 
         EXPECT_FALSE(result.passed);
-        EXPECT_NE(result.message.find("could not be meshed"), std::string::npos) << result.message;
+        EXPECT_NE(result.message.find("SDF plane metrics did not prove positive solid volume"),
+                  std::string::npos) << result.message;
     }
 
     TEST(CadGates_EvaluateGate, RenderabilityOfBlockedScene_FailsWithBlockers)
@@ -388,6 +389,22 @@ namespace gladius::design::tests
         ASSERT_EQ(gaps.size(), 1u);
         EXPECT_EQ(gaps[0].kind, ChecklistKind::DomainBounds);
         EXPECT_FALSE(store.items()[0].checklist[0].checked);
+    }
+
+    TEST(TodoStore_GateEvaluator, PlaneIntersectionWithoutDocument_FailsClosed)
+    {
+        DesignGraph graph;
+        Configuration configuration;
+        RenderabilityFacts facts;
+        auto evaluator = buildChecklistGateEvaluator(graph, configuration, nullptr, facts);
+        ChecklistEntry entry{"Bore section", false, ChecklistKind::PlaneIntersection};
+        entry.specification = {{"plane", {{"preset", "xy"}}}, {"minFilledAreaMm2", 10.0}};
+
+        auto const verdict = evaluator(entry);
+
+        EXPECT_FALSE(verdict.passed);
+        EXPECT_NE(verdict.message.find("No document to sample"), std::string::npos) << verdict.message;
+        EXPECT_FALSE(verdict.evidence.value("measured", true));
     }
 
     TEST(TodoStore_GateEvaluator, InterfaceEntry_IsCheckedAgainstItsOwnScope)
@@ -456,6 +473,7 @@ namespace gladius::design::tests
         ChecklistEntry entry{"Mates with the chassis", false, ChecklistKind::Interface, "node_2"};
         entry.evidence = {{"compatible", true}};
         entry.assumed = true;
+        entry.specification = {{"plane", {{"preset", "xy"}}}, {"minFilledAreaMm2", 10.0}};
         store.addItem("Wheel", "Ring", {entry, ChecklistEntry{"Plain label"}});
 
         nlohmann::json const json = store.toJson();
@@ -469,6 +487,7 @@ namespace gladius::design::tests
         EXPECT_EQ(checklist[0].scopeNodeId, "node_2");
         EXPECT_TRUE(checklist[0].assumed);
         EXPECT_TRUE(checklist[0].evidence.at("compatible").get<bool>());
+        EXPECT_DOUBLE_EQ(checklist[0].specification.at("minFilledAreaMm2").get<double>(), 10.0);
         EXPECT_EQ(checklist[1].kind, ChecklistKind::Manual);
         EXPECT_EQ(checklist[1].label, "Plain label");
     }
@@ -514,9 +533,9 @@ namespace gladius::design::tests
                       transactions,
                       checkpoints,
                       document.get(),
-                      [](int, int, std::string const &)
+                      [](int, int, std::string const &, compute::ProjectionMode)
                       {
-                          return std::vector<std::byte>{};
+                          return ViewportCaptureResult{};
                       },
                       nullptr,
                       nullptr,

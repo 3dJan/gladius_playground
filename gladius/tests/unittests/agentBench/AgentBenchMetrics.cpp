@@ -99,6 +99,7 @@ namespace gladius::agent::bench
                 {"decisions", std::move(decisionList)},
                 {"subAgentRuns", subAgentRuns},
                 {"redesigns", redesigns},
+                {"effectiveTopology", effectiveTopology},
                 {"perRoleTurns", std::move(roleTurns)},
                 {"perRoleUsage", std::move(roleTokens)},
                 {"checklistEntriesTotal", checklistEntriesTotal},
@@ -222,10 +223,16 @@ namespace gladius::agent::bench
             record(event);
         }
         m_metrics.modelTurns = result.modelTurns;
+        m_metrics.toolCalls = result.toolCalls;
         m_metrics.agentCompleted = result.completed;
         m_metrics.usage = result.usage;
         m_metrics.finalMessage = result.finalMessage;
         m_metrics.providerFailures = providerFailures;
+        m_metrics.subAgentRuns = result.subAgentRuns;
+        m_metrics.redesigns = result.redesigns;
+        m_metrics.effectiveTopology = result.effectiveTopology;
+        m_metrics.perRoleTurns = result.perRoleTurns;
+        m_metrics.perRoleUsage = result.perRoleUsage;
         m_metrics.truncatedTurns = result.truncatedTurns;
         m_metrics.emptyTurns = result.emptyTurns;
         m_metrics.steersApplied = result.steersApplied;

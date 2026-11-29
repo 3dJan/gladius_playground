@@ -50,6 +50,7 @@ namespace gladius::design
     {
         Manual,
         Geometry,
+        PlaneIntersection,
         Manufacturing,
         Renderability,
         Interface,
@@ -67,6 +68,8 @@ namespace gladius::design
             return "manual";
         case ChecklistKind::Geometry:
             return "geometry";
+        case ChecklistKind::PlaneIntersection:
+            return "plane_intersection";
         case ChecklistKind::Manufacturing:
             return "manufacturing";
         case ChecklistKind::Renderability:
@@ -89,6 +92,8 @@ namespace gladius::design
     {
         if (str == "geometry")
             return ChecklistKind::Geometry;
+        if (str == "plane_intersection")
+            return ChecklistKind::PlaneIntersection;
         if (str == "manufacturing")
             return ChecklistKind::Manufacturing;
         if (str == "renderability")
@@ -109,7 +114,8 @@ namespace gladius::design
     /// @brief Names a checklist kind, refusing unknown spellings instead of defaulting to Manual
     [[nodiscard]] inline std::optional<ChecklistKind> parseChecklistKind(std::string const & str) noexcept
     {
-        if (str == "manual" || str == "geometry" || str == "manufacturing" || str == "renderability" ||
+        if (str == "manual" || str == "geometry" || str == "plane_intersection" ||
+            str == "manufacturing" || str == "renderability" ||
             str == "interface" || str == "domain_bounds" || str == "flat_node_budget" ||
             str == "visual" || str == "user")
         {
@@ -137,6 +143,8 @@ namespace gladius::design
         nlohmann::json evidence = nlohmann::json::object();
         /// @brief True when no user was asked and a default was assumed instead
         bool assumed = false;
+        /// @brief Criteria for a deterministic plane-intersection checklist entry
+        nlohmann::json specification = nlohmann::json::object();
     };
 
     /// @brief Reads one checklist entry from a plain label string or an extended object
@@ -171,6 +179,38 @@ namespace gladius::design
         /// @details Accepts a plain requirement label or an extended object carrying a gate `kind`.
         static nlohmann::json checklistSchema()
         {
+            nlohmann::json planeSpecification = {
+              {"type", "object"},
+              {"description", "A preset plane, or an arbitrary originMm and normal plane."},
+              {"properties",
+               {{"preset", {{"type", "string"}, {"enum", {"xy", "xz", "yz"}}}},
+                {"offsetMm", {{"type", "number"}, {"description", "Offset along a preset plane normal."}}},
+                {"originMm",
+                 {{"type", "array"},
+                  {"items", {{"type", "number"}}},
+                  {"minItems", 3},
+                  {"maxItems", 3}}},
+                {"normal",
+                 {{"type", "array"},
+                  {"items", {{"type", "number"}}},
+                  {"minItems", 3},
+                  {"maxItems", 3}}},
+                {"width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1024}}},
+                {"height", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1024}}},
+                {"spanMm", {{"type", "number"}, {"minimum", 0}}}}}};
+            nlohmann::json specification = {
+              {"type", "object"},
+              {"description",
+               "Plane-intersection thresholds; at least one threshold is required. Area is mm^2, "
+               "contour length is mm, and perimeter-to-area ratio is 1/mm."},
+              {"properties",
+               {{"plane", std::move(planeSpecification)},
+                {"minFilledAreaMm2", {{"type", "number"}, {"minimum", 0}}},
+                {"maxFilledAreaMm2", {{"type", "number"}, {"minimum", 0}}},
+                {"minContourLengthMm", {{"type", "number"}, {"minimum", 0}}},
+                {"maxContourLengthMm", {{"type", "number"}, {"minimum", 0}}},
+                {"minPerimeterToAreaRatio", {{"type", "number"}, {"minimum", 0}}},
+                {"maxPerimeterToAreaRatio", {{"type", "number"}, {"minimum", 0}}}}}};
             nlohmann::json objectEntry = {{"type", "object"},
                                           {"required", {"label"}},
                                           {"properties",
@@ -178,11 +218,13 @@ namespace gladius::design
                                             {"checked", {{"type", "boolean"}}},
                                             {"scopeNodeId", {{"type", "string"}}},
                                             {"evidence", {{"type", "object"}}},
-                                            {"assumed", {{"type", "boolean"}}}}}};
+                                            {"assumed", {{"type", "boolean"}}},
+                                            {"specification", std::move(specification)}}}};
             objectEntry["properties"]["kind"] = {{"type", "string"},
                                                  {"enum",
                                                   {"manual",
                                                    "geometry",
+                                                   "plane_intersection",
                                                    "manufacturing",
                                                    "renderability",
                                                    "interface",

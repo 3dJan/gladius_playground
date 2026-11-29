@@ -3,6 +3,7 @@
 #include "DesignCatalogue.h"
 #include "DesignGraph.h"
 #include "TodoStore.h"
+#include "../compute/RenderContracts.h"
 #include "../agent/KnowledgeStore.h"
 #include "../agent/SkillLoader.h"
 #include "../agent/UserDecision.h"
@@ -28,9 +29,20 @@ namespace gladius
 
 namespace gladius::design
 {
-    /// @brief Callback for capturing the current 3D viewport as in-memory PNG bytes
-    using ViewportCaptureCallback = std::function<std::vector<std::byte>(
-      int width, int height, std::string const & cameraPreset)>;
+    /// @brief Captured image and the framing information needed to interpret its scale
+    struct ViewportCaptureResult
+    {
+        std::vector<std::byte> png;
+        nlohmann::json framing = nlohmann::json::object();
+        std::string error;
+    };
+
+    /// @brief Callback for capturing the current 3D viewport with a typed projection mode
+    using ViewportCaptureCallback = std::function<ViewportCaptureResult(
+      int width,
+      int height,
+      std::string const & cameraPreset,
+      compute::ProjectionMode projection)>;
 
     /// @brief Callback for running deterministic model/manufacturing validation
     using ModelValidationCallback = std::function<Evaluation(DesignGraph const &, Configuration const &)>;
@@ -57,6 +69,7 @@ namespace gladius::design
       std::vector<std::string> const & requirements,
       std::vector<std::string> const & visualChecks,
       std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+      std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
       std::vector<ReferenceImage> const & referenceImages)>;
 
     /// @brief How much of the tool surface a host exposes to its model

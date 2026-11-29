@@ -339,8 +339,11 @@ namespace gladius::design::tests
           tx,
           checkpoints,
           nullptr,
-          [](int, int, std::string const &) {
-              return std::vector<std::byte>{std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}};
+          [](int, int, std::string const &, compute::ProjectionMode) {
+              return ViewportCaptureResult{
+                {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}},
+                nlohmann::json::object(),
+                {}};
           },
           nullptr};
         tools::ToolRegistry registry;

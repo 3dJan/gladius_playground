@@ -51,6 +51,8 @@ namespace gladius::agent::bench
         std::vector<agent::ScriptedDecision> decisions;
         std::size_t subAgentRuns = 0;
         std::size_t redesigns = 0;
+        /// @brief Topology that the host actually executed
+        std::string effectiveTopology = "single";
         std::map<std::string, std::size_t> perRoleTurns;
         std::map<std::string, TokenUsage> perRoleUsage;
         std::size_t checklistEntriesTotal = 0;

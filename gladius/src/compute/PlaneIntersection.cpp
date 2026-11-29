@@ -238,8 +238,11 @@ namespace gladius::compute
       float const heightMm)
     {
         PlaneIntersectionMetrics metrics;
-        if (width < 2u || height < 2u || widthMm <= 0.0f || heightMm <= 0.0f ||
-            sdfValues.size() != static_cast<std::size_t>(width) * height)
+        if (width < 2u || height < 2u || !std::isfinite(widthMm) || !std::isfinite(heightMm)
+            || widthMm <= 0.0f || heightMm <= 0.0f
+            || sdfValues.size() != static_cast<std::size_t>(width) * height
+            || !std::all_of(sdfValues.begin(), sdfValues.end(),
+                            [](float value) { return std::isfinite(value); }))
         {
             return metrics;
         }

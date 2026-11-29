@@ -1,0 +1,423 @@
+#include "AgentPanels.h"
+#include "../design/ManufacturingValidator.h"
+
+#include "AgentRequestTuning.h"
+#include "ClipboardImageHelper.h"
+#include "WebCredentialDialog.h"
+#include "AgentDemoState.h"
+#include "OrbitalCamera.h"
+#include "SignalColors.h"
+#include "../ConfigManager.h"
+#include "../Document.h"
+#include "../compute/ViewportFraming.h"
+#include "../ExpressionParser.h"
+#include "../ExpressionToGraphConverter.h"
+#include "../ProgramSnippetApplier.h"
+#include "../agent/VisionJudge.h"
+#include "../agent/providers/AnthropicProvider.h"
+#include "../agent/providers/FallbackProvider.h"
+#include "../agent/providers/OpenAiProvider.h"
+#include "../agent/trace/AgentTrace.h"
+#include "../agent/trace/AgentTraceProfile.h"
+#include "../design/Renderability.h"
+#if defined(GLADIUS_ENABLE_OPENCL)
+#include "../compute/ComputeCore.h"
+#endif
+
+#ifndef __EMSCRIPTEN__
+#include <sago/platform_folders.h>
+#endif
+
+#include <IconsFontAwesome5.h>
+#include <imgui.h>
+#include <lodepng.h>
+#include <tinyfiledialogs/tinyfiledialogs.h>
+#if defined(GLADIUS_UI_BACKEND_OPENGL)
+#include <glad/glad.h>
+#endif
+#if defined(GLADIUS_UI_BACKEND_WEBGPU)
+#include "../compute/ApplicationComputeRuntime.h"
+#include "../webgpu/WebGPUComputeContext.h"
+#endif
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+
+namespace gladius::ui
+{
+    void AgentPanels::renderProviderSettingsPanel()
+    {
+        if (!ImGui::Begin("Agent Provider Settings", &m_showSettings))
+        {
+            ImGui::End();
+            return;
+        }
+
+        if (ImGui::Button(ICON_FA_MAGIC " Setup Wizard..."))
+        {
+            openProviderSetupWizard();
+        }
+        ImGui::Separator();
+
+        if (m_providerProfiles.empty())
+        {
+            // Empty is a valid state, but it must never be a dead end: the wizard and a blank
+            // profile are both one click away.
+            ImGui::TextDisabled("No provider configured yet.");
+            if (ImGui::SmallButton("+ Profile"))
+            {
+                addProviderProfile();
+            }
+        }
+
+        if (!m_providerProfiles.empty())
+        {
+            m_editingProfileIndex =
+              std::clamp(m_editingProfileIndex, 0, static_cast<int>(m_providerProfiles.size()) - 1);
+            std::string const curName =
+              m_providerProfiles[static_cast<std::size_t>(m_editingProfileIndex)].name;
+            if (ImGui::BeginCombo("Profile", curName.c_str()))
+            {
+                for (int i = 0; i < static_cast<int>(m_providerProfiles.size()); ++i)
+                {
+                    bool const sel = (i == m_editingProfileIndex);
+                    if (ImGui::Selectable(m_providerProfiles[static_cast<std::size_t>(i)].name.c_str(),
+                                          sel))
+                    {
+                        m_editingProfileIndex = i;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("+ Profile"))
+            {
+                addProviderProfile();
+            }
+            if (m_providerProfiles.size() > 1)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Remove"))
+                {
+                    m_providerProfiles.erase(m_providerProfiles.begin() + m_editingProfileIndex);
+                    m_editingProfileIndex = std::max(0, m_editingProfileIndex - 1);
+                }
+            }
+
+            auto & prof = m_providerProfiles[static_cast<std::size_t>(m_editingProfileIndex)];
+            char nameBuf[128];
+            std::snprintf(nameBuf, sizeof(nameBuf), "%s", prof.name.c_str());
+            if (ImGui::InputText("Provider Name", nameBuf, sizeof(nameBuf)))
+            {
+                prof.name = nameBuf;
+            }
+
+            int apiTypeInt = static_cast<int>(prof.apiType);
+            char const * apiTypes[] = {"OpenAI-compatible", "Anthropic Messages"};
+            if (ImGui::Combo("API Type", &apiTypeInt, apiTypes, 2))
+            {
+                prof.apiType = static_cast<agent::ApiType>(apiTypeInt);
+            }
+
+            char epBuf[512];
+            std::snprintf(epBuf, sizeof(epBuf), "%s", prof.endpoint.c_str());
+            if (ImGui::InputText("Endpoint", epBuf, sizeof(epBuf)))
+            {
+                prof.endpoint = epBuf;
+            }
+
+            renderCredentialEditor(prof.id);
+            if (!m_credentialWarning.empty())
+            {
+                ImGui::TextColored(colorWarn(), "%s", m_credentialWarning.c_str());
+            }
+
+            ImGui::BeginDisabled(m_modelFetchRunning.load() || prof.endpoint.empty());
+            if (ImGui::Button("Fetch Free Models"))
+            {
+                startModelFetch(prof.id, true, false);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Fetch All Models"))
+            {
+                startModelFetch(prof.id, false, false);
+            }
+            ImGui::EndDisabled();
+            if (!m_modelFetchStatus.empty())
+            {
+                ImGui::TextDisabled("%s", m_modelFetchStatus.c_str());
+            }
+
+            if (m_queriedModelsProfileId == prof.id && !m_queriedModels.empty())
+            {
+                ImGui::Text("Queried Models (%zu) - check to add to profile:",
+                            m_queriedModels.size());
+                ImGui::InputTextWithHint(
+                  "##ModelFilter", "Filter queried models...", m_modelFilterBuf, sizeof(m_modelFilterBuf));
+                ImGui::BeginChild("QueriedModelsList", ImVec2(0, 140.f), true);
+                std::string filterLower(m_modelFilterBuf);
+                std::transform(filterLower.begin(),
+                               filterLower.end(),
+                               filterLower.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+                for (auto const & qm : m_queriedModels)
+                {
+                    if (!filterLower.empty())
+                    {
+                        std::string idLow = qm.id;
+                        std::transform(idLow.begin(),
+                                       idLow.end(),
+                                       idLow.begin(),
+                                       [](unsigned char c) {
+                                           return static_cast<char>(std::tolower(c));
+                                       });
+                        if (idLow.find(filterLower) == std::string::npos)
+                        {
+                            continue;
+                        }
+                    }
+                    auto it = std::find(prof.models.begin(), prof.models.end(), qm.id);
+                    bool inProfile = (it != prof.models.end());
+                    std::string label = qm.id + " [" + qm.formatPriceSummary();
+                    if (qm.contextLength > 0)
+                    {
+                        label += ", " + std::to_string(qm.contextLength / 1000) + "k";
+                    }
+                    if (qm.supportsVision)
+                    {
+                        label += ", Vision";
+                    }
+                    label += "]";
+                    if (ImGui::Checkbox(label.c_str(), &inProfile))
+                    {
+                        if (inProfile && it == prof.models.end())
+                        {
+                            prof.models.push_back(qm.id);
+                        }
+                        else if (!inProfile && it != prof.models.end())
+                        {
+                            prof.models.erase(it);
+                        }
+                        saveSettings();
+                    }
+                }
+                ImGui::EndChild();
+            }
+
+            std::string modelsJoined;
+            for (std::size_t i = 0; i < prof.models.size(); ++i)
+            {
+                if (i > 0)
+                {
+                    modelsJoined += ", ";
+                }
+                modelsJoined += prof.models[i];
+            }
+            char modelsBuf[4096];
+            std::snprintf(modelsBuf, sizeof(modelsBuf), "%s", modelsJoined.c_str());
+            if (ImGui::InputText("Models (comma-separated)", modelsBuf, sizeof(modelsBuf)))
+            {
+                prof.models.clear();
+                std::string s(modelsBuf);
+                std::size_t pos = 0;
+                while (pos < s.size())
+                {
+                    auto const comma = s.find(',', pos);
+                    std::string tok =
+                      (comma == std::string::npos) ? s.substr(pos) : s.substr(pos, comma - pos);
+                    auto const first = tok.find_first_not_of(" \t\r\n");
+                    auto const last = tok.find_last_not_of(" \t\r\n");
+                    if (first != std::string::npos)
+                    {
+                        prof.models.push_back(tok.substr(first, last - first + 1));
+                    }
+                    if (comma == std::string::npos)
+                    {
+                        break;
+                    }
+                    pos = comma + 1;
+                }
+            }
+        }
+
+        int autonomy = static_cast<int>(m_policy.autonomy());
+        char const * autonomyLabels[] = {
+            "Ask frequently", "Ask at major design decisions", "Work autonomously"};
+        if (ImGui::Combo("Autonomy", &autonomy, autonomyLabels, 3))
+        {
+            m_policy.setAutonomy(static_cast<agent::AutonomyLevel>(autonomy));
+            if (m_configManager != nullptr)
+            {
+                m_configManager->setValue<int>("Agent", "autonomy", autonomy);
+                m_configManager->save();
+            }
+        }
+
+        ImGui::Separator();
+        ImGui::Text("Execution Limits");
+        renderExecutionLimits();
+
+        ImGui::Separator();
+        ImGui::Text("Per-request Tunables");
+        int maxOutputTokens = m_maxOutputTokens;
+        if (ImGui::SliderInt("Max output tokens", &maxOutputTokens, 1024, 32768))
+        {
+            m_maxOutputTokens = maxOutputTokens;
+            if (m_configManager != nullptr)
+            {
+                m_configManager->setValue<int>("Agent", "maxOutputTokens", m_maxOutputTokens);
+                m_configManager->save();
+            }
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Completion budget per model turn. A whole program snippet has to fit "
+                              "in here; too small makes the model stop mid-tool-call.");
+        }
+        int thinkingTokens = m_thinkingTokens;
+        if (ImGui::SliderInt("Thinking tokens", &thinkingTokens, 0, 8192))
+        {
+            m_thinkingTokens = thinkingTokens;
+            if (m_configManager != nullptr)
+            {
+                m_configManager->setValue<int>("Agent", "thinkingTokens", m_thinkingTokens);
+                m_configManager->save();
+            }
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Cap on the model's hidden reasoning. 0 leaves it unbounded, which on "
+                              "reasoning models dominates the wall time of every turn.");
+        }
+        int timeoutSeconds = m_requestTimeoutSeconds;
+        if (ImGui::SliderInt("Request timeout", &timeoutSeconds, 30, 1800, "%d s"))
+        {
+            m_requestTimeoutSeconds = timeoutSeconds;
+            if (m_configManager != nullptr)
+            {
+                m_configManager->setValue<int>(
+                  "Agent", "requestTimeoutSeconds", m_requestTimeoutSeconds);
+                m_configManager->save();
+            }
+        }
+        int cacheModeIndex = 0;
+        char const * cacheModes[] = {"Auto (Anthropic only)", "None", "Tools", "All",
+                                     "End of conversation"};
+        char const * cacheModeKeys[] = {"auto", "none", "tools", "all", "conversation"};
+        for (int i = 0; i < 5; ++i)
+        {
+            if (m_cacheBreakpointMode == cacheModeKeys[i])
+            {
+                cacheModeIndex = i;
+            }
+        }
+        if (ImGui::Combo("Prompt cache", &cacheModeIndex, cacheModes, 5))
+        {
+            m_cacheBreakpointMode = cacheModeKeys[cacheModeIndex];
+            if (m_configManager != nullptr)
+            {
+                m_configManager->setValue<std::string>(
+                  "Agent", "cacheBreakpoints", m_cacheBreakpointMode);
+                m_configManager->save();
+            }
+        }
+
+        ImGui::Separator();
+        ImGui::Text("Image Generation Provider");
+        int imgApiType = static_cast<int>(m_imageProviderConfig.apiType);
+        char const * imgApiTypes[] = {
+            "OpenAI-compatible (/images/generations)",
+            "SD WebUI / Forge (/sdapi/v1/txt2img)",
+            "Google Gemini / Imagen"};
+        if (ImGui::Combo("Image Backend", &imgApiType, imgApiTypes, 3))
+        {
+            m_imageProviderConfig.apiType = static_cast<agent::ImageApiType>(imgApiType);
+        }
+
+        char imgEpBuf[512];
+        std::snprintf(imgEpBuf, sizeof(imgEpBuf), "%s", m_imageProviderConfig.endpoint.c_str());
+        if (ImGui::InputText("Image Endpoint", imgEpBuf, sizeof(imgEpBuf)))
+        {
+            m_imageProviderConfig.endpoint = imgEpBuf;
+        }
+
+#ifdef __EMSCRIPTEN__
+        // Same rule as the LLM providers: the key is typed into the DOM form so the browser's
+        // password manager owns it, and it lives only in this session's memory.
+        if (m_imageProviderConfig.apiKey.empty())
+        {
+            ImGui::TextDisabled("Image credential: not configured");
+        }
+        else
+        {
+            ImGui::TextDisabled("Image credential: available for this session");
+        }
+        if (ImGui::Button(ICON_FA_KEY " Configure image credential..."))
+        {
+            requestImageCredential();
+        }
+        if (!m_imageProviderConfig.apiKey.empty())
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Forget image key"))
+            {
+                m_imageProviderConfig.apiKey.clear();
+                (void) m_credentialStore->deleteSecret(agent::kCredentialService, "image_provider");
+                saveSettings();
+            }
+        }
+#else
+        char imgKeyBuf[512];
+        std::snprintf(imgKeyBuf, sizeof(imgKeyBuf), "%s", m_imageProviderConfig.apiKey.c_str());
+        ImGui::PushID("imageApiKey");
+        if (ImGui::InputText("Image API Key", imgKeyBuf, sizeof(imgKeyBuf), ImGuiInputTextFlags_Password))
+        {
+            m_imageProviderConfig.apiKey = imgKeyBuf;
+        }
+        ImGui::PopID();
+#endif
+
+        char imgMdlBuf[256];
+        std::snprintf(imgMdlBuf, sizeof(imgMdlBuf), "%s", m_imageProviderConfig.model.c_str());
+        if (ImGui::InputText("Image Model", imgMdlBuf, sizeof(imgMdlBuf)))
+        {
+            m_imageProviderConfig.model = imgMdlBuf;
+        }
+
+        char imgSizeBuf[64];
+        std::snprintf(imgSizeBuf, sizeof(imgSizeBuf), "%s", m_imageProviderConfig.defaultSize.c_str());
+        if (ImGui::InputText("Default Image Size", imgSizeBuf, sizeof(imgSizeBuf)))
+        {
+            m_imageProviderConfig.defaultSize = imgSizeBuf;
+        }
+
+        ImGui::Separator();
+        ImGui::Text("Privacy Controls");
+        auto privacy = m_policy.privacy();
+        bool changed = false;
+        changed |= ImGui::Checkbox("Send conversation text", &privacy.allowConversationText);
+        changed |= ImGui::Checkbox("Send model metadata", &privacy.allowModelMetadata);
+        changed |= ImGui::Checkbox("Send deterministic validation results", &privacy.allowValidationResults);
+        changed |= ImGui::Checkbox("Send viewport images", &privacy.allowViewportImages);
+        changed |= ImGui::Checkbox("Send reference images", &privacy.allowReferenceImages);
+        changed |= ImGui::Checkbox("Send raw geometry", &privacy.allowRawGeometry);
+        if (changed)
+        {
+            m_policy.setPrivacy(privacy);
+        }
+
+        if (ImGui::Button("Save Settings"))
+        {
+            saveSettings();
+        }
+        ImGui::End();
+    }
+
+} // namespace gladius::ui

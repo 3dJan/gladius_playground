@@ -74,6 +74,7 @@ namespace gladius::agent
         bool loopCompleted = false;
         std::string error;
         std::size_t modelTurns = 0;
+        std::size_t toolCalls = 0;
         TokenUsage usage;
         std::size_t emptyTurns = 0;
         std::size_t truncatedTurns = 0;
@@ -91,6 +92,7 @@ namespace gladius::agent
           .maxToolCalls = 80,
           .maxWallTime = std::chrono::minutes(10)};
         std::size_t maxTotalModelTurns = 80;
+        std::size_t maxTotalToolCalls = 0;
         std::chrono::milliseconds maxTotalWallTime{std::chrono::minutes(25)};
         std::size_t maxRedesignsPerNode = kMaxRedesignsPerNode;
         std::size_t maxFlatNodesPerComponent = design::kDefaultFlatNodeBudget;
@@ -105,6 +107,7 @@ namespace gladius::agent
         std::size_t subAgentRuns = 0;
         std::size_t redesigns = 0;
         std::size_t totalModelTurns = 0;
+        std::size_t totalToolCalls = 0;
         std::size_t emptyTurns = 0;
         std::size_t truncatedTurns = 0;
         TokenUsage totalUsage;
@@ -146,6 +149,12 @@ namespace gladius::agent
         /// @brief Provide a provider factory for production `AgentLoop` leaf runs
         void setProviderFactory(std::function<std::unique_ptr<IAiProvider>()> factory);
 
+        /// @brief Forward leaf-agent events to the owning host when supplied
+        void setEventQueue(AgentEventQueue * eventQueue) noexcept
+        {
+            m_eventQueue = eventQueue;
+        }
+
         /// @brief Re-queue `nodeId` and any downstream dependents after a requirement revision
         void reviseRequirementAndRequeue(std::string const & requirementId,
                                          std::string const & newDescription,
@@ -185,5 +194,6 @@ namespace gladius::agent
         compute::IBackendRuntime * m_runtime = nullptr;
         LeafRunner m_leafRunner;
         std::function<std::unique_ptr<IAiProvider>()> m_providerFactory;
+        AgentEventQueue * m_eventQueue = nullptr;
     };
 } // namespace gladius::agent

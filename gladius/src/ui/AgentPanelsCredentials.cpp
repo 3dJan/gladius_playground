@@ -124,7 +124,7 @@ namespace gladius::ui
             {
                 continue;
             }
-            std::string const apiKey = profileCredential(pit->id);
+            std::string apiKey = profileCredential(pit->id);
             if (!pit->isModelAvailable(sel.model, !apiKey.empty()))
             {
                 continue;

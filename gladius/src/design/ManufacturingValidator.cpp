@@ -293,7 +293,39 @@ namespace gladius::design
         {
             if (slices.empty() || slices.size() != sliceHeightsMm.size())
             {
+                report.warnings.push_back("SDF plane-intersection metrics unavailable: no complete slice stack");
                 return;
+            }
+
+            for (std::size_t axis = 0; axis < 3u; ++axis)
+            {
+                if (!std::isfinite(boundsMin[axis]) || !std::isfinite(boundsMax[axis])
+                    || boundsMin[axis] >= boundsMax[axis])
+                {
+                    report.warnings.push_back("SDF plane-intersection metrics unavailable: invalid model bounds");
+                    return;
+                }
+            }
+            for (std::size_t i = 0; i < slices.size(); ++i)
+            {
+                auto const & grid = slices[i];
+                if (grid.width < 3u || grid.height < 3u
+                    || grid.values.size() != static_cast<std::size_t>(grid.width) * grid.height
+                    || !std::isfinite(grid.cellSizeX()) || !std::isfinite(grid.cellSizeY())
+                    || grid.cellSizeX() <= 0.0f || grid.cellSizeY() <= 0.0f
+                    || !std::all_of(grid.values.begin(), grid.values.end(),
+                                    [](float value) { return std::isfinite(value); }))
+                {
+                    report.warnings.push_back("SDF plane-intersection metrics unavailable: invalid or non-finite slice");
+                    return;
+                }
+                if (!std::isfinite(sliceHeightsMm[i])
+                    || (i > 0u && sliceHeightsMm[i] <= sliceHeightsMm[i - 1u]))
+                {
+                    report.warnings.push_back(
+                      "SDF plane-intersection metrics unavailable: slice heights must be finite and increasing");
+                    return;
+                }
             }
 
             if (!report.hasBounds)
@@ -309,7 +341,6 @@ namespace gladius::design
             }
 
             report.hasSdfPlaneMetrics = true;
-            report.hasMeshMetrics = true;
             report.sliceCount = slices.size();
 
             double totalVolume = 0.0;
@@ -641,7 +672,7 @@ namespace gladius::design
     }
 
     ManufacturingReport ManufacturingValidator::analyzeDocument(Document & document,
-                                                                DesignGraph const & graph,
+                                                                DesignGraph const &,
                                                                 PrintabilityLimits const & limits)
     {
         ManufacturingReport report;
@@ -769,44 +800,23 @@ namespace gladius::design
                                       report);
                 }
             }
-            catch (...)
+            catch (std::exception const & ex)
             {
-                // SDF plane sampling may be unavailable on headless/non-GPU documents.
+                report.warnings.push_back(std::string("SDF plane-intersection sampling failed: ") + ex.what());
             }
         }
 
-        // Check parameter-level wall thickness on decomposed variants if SDF plane metrics weren't measured.
         if (!report.hasSdfPlaneMetrics)
         {
-            report.warnings.push_back(
-              "SDF plane-intersection metrics unavailable; wall thickness, overhang, and bridge checks were not measured");
-            for (auto const & [_vid, var] : graph.variants())
+            bool const hasUnavailableWarning =
+              std::any_of(report.warnings.begin(), report.warnings.end(), [](std::string const & warning)
             {
-                if (var.status == DesignStatus::Rejected)
-                {
-                    continue;
-                }
-                if (var.parameters.contains("wallThickness") && var.parameters["wallThickness"].is_number())
-                {
-                    double const wt = var.parameters["wallThickness"].get<double>();
-                    if (report.minWallThicknessMm <= 0.0 || wt < report.minWallThicknessMm)
-                    {
-                        report.minWallThicknessMm = wt;
-                    }
-                }
-            }
-            if (report.minWallThicknessMm > 0.0)
+                return warning.find("SDF plane-intersection") != std::string::npos;
+            });
+            if (!hasUnavailableWarning)
             {
-                if (report.minWallThicknessMm >= limits.minWallThicknessMm)
-                {
-                    report.passedChecks.push_back("Variant wallThickness parameter >= " +
-                                                  std::to_string(limits.minWallThicknessMm) + " mm");
-                }
-                else
-                {
-                    report.warnings.push_back("Variant wallThickness parameter < " +
-                                              std::to_string(limits.minWallThicknessMm) + " mm");
-                }
+                report.warnings.push_back(
+                  "SDF plane-intersection metrics unavailable; wall thickness, overhang, and bridge checks were not measured");
             }
         }
 

@@ -65,9 +65,15 @@ namespace gladius::design::tests
           tx,
           checkpoints,
           nullptr,
-          [&](int /*w*/, int /*h*/, std::string const & /*cam*/) {
+          [&](int /*w*/,
+              int /*h*/,
+              std::string const & /*cam*/,
+              compute::ProjectionMode) {
               viewportCaptured = true;
-              return std::vector<std::byte>{std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}};
+              return ViewportCaptureResult{
+                {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}},
+                nlohmann::json::object(),
+                {}};
           },
           nullptr};
 
