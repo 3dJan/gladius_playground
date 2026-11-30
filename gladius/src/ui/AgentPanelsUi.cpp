@@ -155,6 +155,10 @@ namespace gladius::ui
         {
             renderProviderSetupWizard();
         }
+        if (m_showImageSetupWizard)
+        {
+            renderImageProviderSetupWizard();
+        }
         if (m_showRulesPanel)
         {
             m_rulesPanel.render(m_showRulesPanel,

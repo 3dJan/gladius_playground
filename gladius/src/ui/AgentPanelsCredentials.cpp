@@ -331,6 +331,59 @@ namespace gladius::ui
         WebCredentialDialog::show(imageCredentialUsername(), "Image generation API key");
     }
 
+    void AgentPanels::renderImageCredentialEditor()
+    {
+#ifdef __EMSCRIPTEN__
+        // Same rule as the LLM providers: the key is typed into the DOM form so the browser's
+        // password manager owns it, and it lives only in this session's memory.
+        bool const available = !m_imageProviderConfig.apiKey.empty();
+        ImGui::TextDisabled("Account: %s", imageCredentialUsername().c_str());
+        ImGui::TextDisabled("Credential: %s",
+                            available ? "available for this session" : "not configured");
+        if (ImGui::Button(available ? ICON_FA_KEY " Change image credential..."
+                                    : ICON_FA_KEY " Configure image credential..."))
+        {
+            requestImageCredential();
+        }
+        if (available)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Forget image key"))
+            {
+                m_imageProviderConfig.apiKey.clear();
+                (void) m_credentialStore->deleteSecret(agent::kCredentialService,
+                                                       kImageCredentialRequest);
+                saveSettings();
+            }
+        }
+#else
+        // ImGui re-draws every frame, so the key is staged in a buffer while the field has focus
+        // and written to the OS store once, when the user leaves the field.
+        if (!m_imageKeyEditing)
+        {
+            std::snprintf(m_imageKeyBuf,
+                          sizeof(m_imageKeyBuf),
+                          "%s",
+                          m_imageProviderConfig.apiKey.c_str());
+        }
+        ImGui::PushID("imageApiKey");
+        ImGui::InputText(m_imageProviderConfig.apiKey.empty() ? "Image API Key (not configured)"
+                                                              : "Image API Key",
+                         m_imageKeyBuf,
+                         sizeof(m_imageKeyBuf),
+                         ImGuiInputTextFlags_Password);
+        bool const focused = ImGui::IsItemActive();
+        ImGui::PopID();
+        if (m_imageKeyEditing && !focused)
+        {
+            m_imageProviderConfig.apiKey = m_imageKeyBuf;
+            m_imageKeyEditing = false;
+            saveSettings();
+        }
+        m_imageKeyEditing = m_imageKeyEditing || focused;
+#endif
+    }
+
     void AgentPanels::pollCredentialDialog()
     {
         if (!WebCredentialDialog::isAvailable())

@@ -42,9 +42,11 @@ namespace gladius::ui
     float AgentPanels::measureControlRowHeight() const
     {
         // Compact tool buttons are square and font-derived, so the row keeps its proportions at
-        // any UI scale and matches the composer's icon buttons.
-        return std::max(ImGui::GetFrameHeight(),
-                        agentMetrics::compactButtonHeight * ImGui::GetFontSize());
+        // any UI scale and matches the composer's icon buttons. On touch surfaces the shared
+        // minimum target applies, exactly as iconButton() sizes them when drawn.
+        return std::max({ImGui::GetFrameHeight(),
+                         agentMetrics::compactButtonHeight * ImGui::GetFontSize(),
+                         minTouchTargetHeight()});
     }
 
     std::vector<float> AgentPanels::measureIdleButtonWidths() const

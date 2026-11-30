@@ -272,6 +272,8 @@ namespace gladius::ui
                                     bool keyOptional);
         /// @brief Credential row of the desktop provider settings (password field + OS store)
         void renderCredentialEditor(std::string const & profileId);
+        /// @brief Shared credential row of the image provider (settings section and setup wizard)
+        void renderImageCredentialEditor();
         void releaseTextures();
         std::uintptr_t getOrCreatePreviewTexture(std::string const & key,
                                                  std::vector<std::byte> const & imageBytes,
@@ -374,6 +376,10 @@ namespace gladius::ui
         /// @brief Clears wizard draft state (and a credential configured for a profile that was
         ///        never created) once the wizard is closed
         void discardWizardDraft();
+        void renderImageProviderSetupWizard();
+        void openImageProviderSetupWizard();
+        /// @brief Copies the image wizard step-1 buffers into the live config and saves
+        void applyImageWizardStep1();
         void applyModelContextLimit();
         void startModelFetch(std::string const & profileId,
                              bool freeOnly = false,
@@ -415,6 +421,18 @@ namespace gladius::ui
         std::string m_profileKeyBufProfileId;
         bool m_profileKeyEditing = false;
         int m_wizardApiType = 0;
+        bool m_showImageSetupWizard = false;
+        int m_imageWizardStep = 0;
+        int m_imageWizardPresetIndex = 0;
+        int m_imageWizardApiType = 0;
+        char m_imageWizardEndpointBuf[512] = "";
+        char m_imageWizardModelBuf[256] = "";
+        char m_imageWizardSizeBuf[64] = "";
+        /// @brief Key typed in the desktop image wizard; browser builds use the DOM credential form
+        char m_imageWizardApiKeyBuf[512] = "";
+        /// @brief Desktop edit of the image provider key, committed on focus loss
+        char m_imageKeyBuf[512] = "";
+        bool m_imageKeyEditing = false;
         bool m_showDeveloperTrace = false;
         Document * m_document = nullptr;
         ConfigManager * m_configManager = nullptr;

@@ -1,6 +1,8 @@
-// Execution Limits section of the Agent Provider Settings panel. Every limit is unlimited-capable
-// (0 means unlimited) and written to the config immediately, so a crash or exit never loses the
-// choice. The rows live here instead of AgentPanels.cpp to keep that file about run control.
+// Execution Limits section of the Agent Provider Settings panel. Each row is a "Limit X" checkbox:
+// checked means a constraint is active and reveals its slider; unchecked removes the limit
+// (0 in config = unlimited). Values are written to the config immediately, so a crash or exit
+// never loses the choice. The rows live here instead of AgentPanels.cpp to keep that file about
+// run control.
 
 #include "AgentPanels.h"
 #include "../ConfigManager.h"
@@ -41,13 +43,13 @@ namespace gladius::ui
             }
         };
 
-        bool unlimitedTurns = m_limits.maxModelTurns <= 0;
-        if (ImGui::Checkbox("Unlimited model turns", &unlimitedTurns))
+        bool limitTurns = m_limits.maxModelTurns > 0;
+        if (ImGui::Checkbox("Limit model turns", &limitTurns))
         {
-            m_limits.maxModelTurns = unlimitedTurns ? 0 : kFallbackMaxModelTurns;
+            m_limits.maxModelTurns = limitTurns ? kFallbackMaxModelTurns : 0;
             persist("maxModelTurns", m_limits.maxModelTurns);
         }
-        if (!unlimitedTurns)
+        if (limitTurns)
         {
             int maxTurns = m_limits.maxModelTurns;
             if (ImGui::SliderInt("Max model turns", &maxTurns, 1, 1024))
@@ -57,14 +59,14 @@ namespace gladius::ui
             }
         }
 
-        bool unlimitedToolCalls = m_limits.maxToolCalls == 0;
-        if (ImGui::Checkbox("Unlimited tool calls", &unlimitedToolCalls))
+        bool limitToolCalls = m_limits.maxToolCalls > 0;
+        if (ImGui::Checkbox("Limit tool calls", &limitToolCalls))
         {
             m_limits.maxToolCalls =
-              unlimitedToolCalls ? 0 : static_cast<std::size_t>(kFallbackMaxToolCalls);
+              limitToolCalls ? static_cast<std::size_t>(kFallbackMaxToolCalls) : 0;
             persist("maxToolCalls", static_cast<int>(m_limits.maxToolCalls));
         }
-        if (!unlimitedToolCalls)
+        if (limitToolCalls)
         {
             int maxToolCalls = static_cast<int>(m_limits.maxToolCalls);
             if (ImGui::SliderInt("Max tool calls", &maxToolCalls, 1, 4096))
@@ -74,13 +76,14 @@ namespace gladius::ui
             }
         }
 
-        bool unlimitedViewportReviews = m_limits.maxViewportReviews == 0;
-        if (ImGui::Checkbox("Unlimited viewport reviews", &unlimitedViewportReviews))
+        bool limitViewportReviews = m_limits.maxViewportReviews > 0;
+        if (ImGui::Checkbox("Limit viewport reviews", &limitViewportReviews))
         {
-            m_limits.maxViewportReviews = 0;
-            persist("maxViewportReviews", 0);
+            m_limits.maxViewportReviews =
+              limitViewportReviews ? static_cast<std::size_t>(kFallbackMaxViewportReviews) : 0;
+            persist("maxViewportReviews", static_cast<int>(m_limits.maxViewportReviews));
         }
-        if (!unlimitedViewportReviews)
+        if (limitViewportReviews)
         {
             int maxViewportReviews = static_cast<int>(m_limits.maxViewportReviews);
             if (ImGui::SliderInt("Max viewport reviews", &maxViewportReviews, 1, 64))
@@ -88,22 +91,22 @@ namespace gladius::ui
                 m_limits.maxViewportReviews = static_cast<std::size_t>(maxViewportReviews);
                 persist("maxViewportReviews", maxViewportReviews);
             }
-        }
-        if (ImGui::IsItemHovered())
-        {
-            ImGui::SetTooltip("Viewport images the agent may request per segment. Each image costs "
-                              "a fixed share of every later turn.");
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Viewport images the agent may request per segment. Each image "
+                                  "costs a fixed share of every later turn.");
+            }
         }
 
-        bool unlimitedWallTime = m_limits.maxWallTime.count() <= 0;
-        if (ImGui::Checkbox("Unlimited wall time", &unlimitedWallTime))
+        bool limitWallTime = m_limits.maxWallTime.count() > 0;
+        if (ImGui::Checkbox("Limit wall time", &limitWallTime))
         {
             m_limits.maxWallTime =
-              unlimitedWallTime ? std::chrono::milliseconds(0)
-                                : wallTimeFromMinutes(kFallbackWallTimeMinutes);
+              limitWallTime ? wallTimeFromMinutes(kFallbackWallTimeMinutes)
+                            : std::chrono::milliseconds(0);
             persist("maxWallTimeMinutes", minutesFromWallTime(m_limits.maxWallTime));
         }
-        if (!unlimitedWallTime)
+        if (limitWallTime)
         {
             int wallTimeMinutes = minutesFromWallTime(m_limits.maxWallTime);
             if (ImGui::SliderInt("Wall time limit", &wallTimeMinutes, 1, 720, "%d min"))
@@ -113,7 +116,7 @@ namespace gladius::ui
             }
         }
 
-        if (ImGui::Button("Make all unlimited"))
+        if (ImGui::Button("Clear all limits"))
         {
             m_limits.maxModelTurns = 0;
             m_limits.maxToolCalls = 0;

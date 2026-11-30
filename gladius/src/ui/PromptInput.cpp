@@ -163,9 +163,10 @@ namespace gladius::ui
                 bool const lastRow = row + 1 == layout.rowCount;
                 if (row > 0)
                 {
-                    // Row 0 ends with an item (the host's leading controls), so a line break
-                    // puts this row's controls on their own line.
-                    ImGui::NewLine();
+                    // Spacing-only line break for this row's controls: a Dummy costs exactly
+                    // ItemSpacing.y, which is what computeCardHeight() charges per row break.
+                    // NewLine would cost a full text line and under-reserve the card.
+                    ImGui::Dummy(ImVec2(0.f, style.ItemSpacing.y));
                 }
 
                 ToolbarLayout rowLayout = layout;

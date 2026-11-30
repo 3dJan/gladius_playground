@@ -1,4 +1,5 @@
 #include "AgentPanels.h"
+#include "SetupWizardCommon.h"
 #include "../design/ManufacturingValidator.h"
 
 #include "AgentRequestTuning.h"
@@ -91,22 +92,21 @@ namespace gladius::ui
           {"Strata (Local)", "strata", "Strata", "http://127.0.0.1:47831/v1", agent::ApiType::Anthropic, true},
           {"Custom Endpoint", "custom", "Custom Provider", "http://localhost:8080/v1", agent::ApiType::OpenAiCompatible, true}};
 
-        ImGui::Text("Step %d of 3", m_wizardStep + 1);
-        ImGui::Separator();
+        setupWizard::renderStepHeader(m_wizardStep, 3);
 
         if (m_wizardStep == 0)
         {
             ImGui::TextWrapped("Choose an AI provider preset to configure:");
             ImGui::Spacing();
-            for (int i = 0; i < static_cast<int>(std::size(kPresets)); ++i)
+            std::vector<char const *> labels;
+            labels.reserve(std::size(kPresets));
+            for (auto const & preset : kPresets)
             {
-                if (ImGui::RadioButton(kPresets[i].label, m_wizardPresetIndex == i))
-                {
-                    m_wizardPresetIndex = i;
-                }
+                labels.push_back(preset.label);
             }
+            setupWizard::renderPresetList(labels, m_wizardPresetIndex);
             ImGui::Spacing();
-            if (ImGui::Button("Next >"))
+            if (setupWizard::renderNavigation(false, "Next >") == setupWizard::NavAction::Forward)
             {
                 auto const & p = kPresets[m_wizardPresetIndex];
                 std::snprintf(m_wizardNameBuf, sizeof(m_wizardNameBuf), "%s", p.name);
@@ -147,14 +147,20 @@ namespace gladius::ui
                              ImGuiInputTextFlags_Password);
 #endif
             ImGui::Spacing();
-            if (ImGui::Button("< Back"))
-            {
-                m_wizardStep = 0;
-            }
-            ImGui::SameLine();
             bool const canQuery = m_wizardEndpointBuf[0] != '\0' && !m_modelFetchRunning.load();
-            ImGui::BeginDisabled(!canQuery);
-            if (ImGui::Button("Query Models & Continue >"))
+            bool proceed = false;
+            switch (setupWizard::renderNavigation(true, "Query Models & Continue >", canQuery))
+            {
+            case setupWizard::NavAction::Back:
+                m_wizardStep = 0;
+                break;
+            case setupWizard::NavAction::Forward:
+                proceed = true;
+                break;
+            default:
+                break;
+            }
+            if (proceed)
             {
                 std::string const prefix = p.idPrefix;
                 std::string newId = prefix;
@@ -189,7 +195,6 @@ namespace gladius::ui
                 startModelFetch(m_wizardProfileId, freeOnly, false);
                 m_wizardStep = 2;
             }
-            ImGui::EndDisabled();
         }
         else
         {
@@ -266,13 +271,12 @@ namespace gladius::ui
             }
 
             ImGui::Spacing();
-            if (ImGui::Button("< Back"))
+            switch (setupWizard::renderNavigation(true, "Finish"))
             {
+            case setupWizard::NavAction::Back:
                 m_wizardStep = 1;
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Finish"))
-            {
+                break;
+            case setupWizard::NavAction::Forward:
                 if (pit != m_providerProfiles.end() && m_primarySelection.profileId.empty())
                 {
                     for (auto const & m : pit->models)
@@ -287,6 +291,9 @@ namespace gladius::ui
                 applyModelContextLimit();
                 saveSettings();
                 m_showSetupWizard = false;
+                break;
+            default:
+                break;
             }
         }
         ImGui::End();
