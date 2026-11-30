@@ -67,12 +67,10 @@ namespace gladius::design::tests
           nullptr,
           /*manufacturingRules=*/nullptr,
           /*manufacturingRulesUserFile=*/{},
-          [&](int /*w*/,
-              int /*h*/,
-              std::string const & /*cam*/,
-              compute::ProjectionMode) {
+           [&](int /*w*/, int /*h*/, std::string const & /*cam*/, compute::ProjectionMode) -> coro::task<ViewportCaptureResult>
+           {
               viewportCaptured = true;
-              return ViewportCaptureResult{
+              co_return ViewportCaptureResult{
                 {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}},
                 nlohmann::json::object(),
                 {}};

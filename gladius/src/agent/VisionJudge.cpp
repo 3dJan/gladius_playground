@@ -122,7 +122,7 @@ namespace gladius::agent
         return parsed.is_discarded() ? nlohmann::json() : parsed;
     }
 
-    VisionVerdict VisionJudge::judge(
+    coro::task<VisionVerdict> VisionJudge::judge(
       std::string const & goal,
       std::vector<std::string> const & requirements,
       std::vector<std::string> const & visualRubric,
@@ -134,7 +134,7 @@ namespace gladius::agent
         if (views.empty())
         {
             verdict.error = "No rendered views to judge";
-            return verdict;
+            co_return verdict;
         }
 
         std::string prompt = "Design goal: " + (goal.empty() ? "(unspecified)" : goal) + "\n";
@@ -226,14 +226,14 @@ namespace gladius::agent
         request.systemPrompt = kVisionJudgeSystemPrompt;
         request.messages = conversation.messages();
 
-        CompletionResponse const response =
-          coro::sync_wait(m_provider.complete(request, nullptr, io::CancellationToken{}));
+        CompletionResponse response =
+          co_await m_provider.complete(request, nullptr, io::CancellationToken{});
         verdict.usage = response.usage;
 
         if (!response.success)
         {
             verdict.error = response.error.empty() ? "Vision judge call failed" : response.error;
-            return verdict;
+            co_return verdict;
         }
 
         auto const parsed = extractJson(response.text);
@@ -241,7 +241,7 @@ namespace gladius::agent
         {
             verdict.error = "Vision judge answer had no usable verdict JSON";
             verdict.observed = response.text;
-            return verdict;
+            co_return verdict;
         }
 
         verdict.available = true;
@@ -256,6 +256,30 @@ namespace gladius::agent
                 verdict.issues.push_back(issue.is_string() ? issue.get<std::string>() : issue.dump());
             }
         }
+        co_return verdict;
+    }
+
+    VisionVerdict VisionJudge::judgeBlocking(
+      std::string const & goal,
+      std::vector<std::string> const & requirements,
+      std::vector<std::string> const & visualRubric,
+      std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+      std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
+      std::vector<VisionReferenceImage> const & referenceImages)
+    {
+#ifdef __EMSCRIPTEN__
+        (void) goal;
+        (void) requirements;
+        (void) visualRubric;
+        (void) views;
+        (void) viewFraming;
+        (void) referenceImages;
+        VisionVerdict verdict;
+        verdict.error = "Blocking vision judge is unavailable in web builds";
         return verdict;
+#else
+        return coro::sync_wait(
+          judge(goal, requirements, visualRubric, views, viewFraming, referenceImages));
+#endif
     }
 } // namespace gladius::agent

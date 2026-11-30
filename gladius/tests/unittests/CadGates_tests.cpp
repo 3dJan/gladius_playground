@@ -535,9 +535,9 @@ namespace gladius::design::tests
                       document.get(),
                       /*manufacturingRules=*/nullptr,
                       /*manufacturingRulesUserFile=*/{},
-                      [](int, int, std::string const &, compute::ProjectionMode)
+                      [](int, int, std::string const &, compute::ProjectionMode) -> coro::task<ViewportCaptureResult>
                       {
-                          return ViewportCaptureResult{};
+                          co_return ViewportCaptureResult{};
                       },
                       nullptr,
                       nullptr,

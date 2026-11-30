@@ -276,10 +276,10 @@ namespace gladius::design::tests
                       nullptr,
                       /*manufacturingRules=*/nullptr,
                       /*manufacturingRulesUserFile=*/{},
-                      [this](int, int, std::string const &, compute::ProjectionMode)
+                      [this](int, int, std::string const &, compute::ProjectionMode) -> coro::task<ViewportCaptureResult>
                       {
                           ++captures;
-                          return ViewportCaptureResult{
+                          co_return ViewportCaptureResult{
                             {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
                             {{"projection", "orthographic"},
                              {"mmPerPixel", 0.5},
@@ -458,8 +458,9 @@ namespace gladius::design::tests
           nullptr,
           /*manufacturingRules=*/nullptr,
           /*manufacturingRulesUserFile=*/{},
-          [](int, int, std::string const &, compute::ProjectionMode) {
-              return ViewportCaptureResult{
+           [](int, int, std::string const &, compute::ProjectionMode) -> coro::task<ViewportCaptureResult>
+           {
+              co_return ViewportCaptureResult{
                 {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
                 nlohmann::json::object(),
                 {}};
@@ -480,13 +481,13 @@ namespace gladius::design::tests
             std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
             std::vector<std::pair<std::string, nlohmann::json>> const &,
             std::vector<ReferenceImage> const &)
-          -> VisualJudgeResult {
+          -> coro::task<VisualJudgeResult> {
             EXPECT_EQ(views.size(), 4u);
             if (shouldPass)
             {
-                return {true, true, 0.95, "Connectors and grooves visible", {}, ""};
+                co_return VisualJudgeResult{true, true, 0.95, "Connectors and grooves visible", {}, ""};
             }
-            return {true, false, 0.9, "Plain ramp", {"Missing end connectors"}, ""};
+            co_return VisualJudgeResult{true, false, 0.9, "Plain ramp", {"Missing end connectors"}, ""};
         };
         tools::ToolRegistry registry;
         registerDesignTools(registry, ctx, DesignToolSurface::Full);
@@ -763,8 +764,9 @@ namespace gladius::design::tests
           nullptr,
           /*manufacturingRules=*/nullptr,
           /*manufacturingRulesUserFile=*/{},
-          [](int, int, std::string const &, compute::ProjectionMode) {
-              return ViewportCaptureResult{
+           [](int, int, std::string const &, compute::ProjectionMode) -> coro::task<ViewportCaptureResult>
+           {
+              co_return ViewportCaptureResult{
                 {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}},
                 nlohmann::json::object(),
                 {}};
@@ -787,13 +789,15 @@ namespace gladius::design::tests
             std::vector<std::pair<std::string, std::vector<std::byte>>> const &,
             std::vector<std::pair<std::string, nlohmann::json>> const &,
             std::vector<ReferenceImage> const & refs)
-          -> VisualJudgeResult {
+          -> coro::task<VisualJudgeResult> {
             forwardedRefCount = refs.size();
             if (shouldPass)
             {
-                return {true, true, 0.95, "Matches organic branching reference", {}, ""};
+                co_return VisualJudgeResult{
+                  true, true, 0.95, "Matches organic branching reference", {}, ""};
             }
-            return {true, false, 0.9, "Flat rectangular fin stack", {"Does not match reference"}, ""};
+            co_return VisualJudgeResult{
+              true, false, 0.9, "Flat rectangular fin stack", {"Does not match reference"}, ""};
         };
 
         tools::ToolRegistry registry;

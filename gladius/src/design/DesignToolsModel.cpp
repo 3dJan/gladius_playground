@@ -96,9 +96,9 @@ namespace gladius::design::detail
               std::vector<std::byte> png;
               if (ctx.captureViewport)
               {
-                  png = co_await(ctx.captureViewport(256, 256, "isometric",
-                                                    compute::ProjectionMode::Orthographic))
-                          .png;
+                  png = (co_await ctx.captureViewport(
+                256, 256, "isometric", compute::ProjectionMode::Orthographic))
+                .png;
               }
               std::string id;
               if (ctx.document && ctx.document->getAssembly())

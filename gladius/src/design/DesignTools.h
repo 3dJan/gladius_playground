@@ -66,7 +66,7 @@ namespace gladius::design
     };
 
     /// @brief Callback that evaluates rendered views against the design goal, requirements, visual rubric, and reference images
-    using VisualJudgeCallback = std::function<VisualJudgeResult(
+    using VisualJudgeCallback = std::function<coro::task<VisualJudgeResult>(
       std::string const & goal,
       std::vector<std::string> const & requirements,
       std::vector<std::string> const & visualChecks,

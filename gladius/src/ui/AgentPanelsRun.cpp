@@ -331,7 +331,7 @@ namespace gladius::ui
                           std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
                           std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
                           std::vector<design::ReferenceImage> const & referenceImages)
-                          -> design::VisualJudgeResult {
+                          -> coro::task<design::VisualJudgeResult> {
                           agent::VisionJudge judge(provider);
                           std::vector<agent::VisionReferenceImage> refs;
                           refs.reserve(referenceImages.size());
@@ -345,9 +345,9 @@ namespace gladius::ui
                                     ref.mimeType});
                               }
                           }
-                          auto const v =
-                            judge.judge(goal, requirements, visualChecks, views, viewFraming, refs);
-                          return design::VisualJudgeResult{
+                          auto const v = co_await judge.judge(
+                            goal, requirements, visualChecks, views, viewFraming, refs);
+                          co_return design::VisualJudgeResult{
                             v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
                       };
                   }
@@ -514,7 +514,7 @@ namespace gladius::ui
                     std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
                     std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
                     std::vector<design::ReferenceImage> const & referenceImages)
-                    -> design::VisualJudgeResult {
+                    -> coro::task<design::VisualJudgeResult> {
                     agent::VisionJudge judge(provider);
                     std::vector<agent::VisionReferenceImage> refs;
                     refs.reserve(referenceImages.size());
@@ -528,9 +528,9 @@ namespace gladius::ui
                               ref.mimeType});
                         }
                     }
-                    auto const v =
-                      judge.judge(goal, requirements, visualChecks, views, viewFraming, refs);
-                    return design::VisualJudgeResult{
+                    auto const v = co_await judge.judge(
+                      goal, requirements, visualChecks, views, viewFraming, refs);
+                    co_return design::VisualJudgeResult{
                       v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
                 };
             }

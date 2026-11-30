@@ -301,8 +301,8 @@ namespace gladius::design::detail
               bool const ok = ctx.graph.activateConfiguration(cid);
               if (ok && ctx.captureViewport)
               {
-                  auto png = co_await(ctx.captureViewport(256, 256, "isometric",
-                                                          compute::ProjectionMode::Orthographic))
+                  auto png = (co_await ctx.captureViewport(
+                              256, 256, "isometric", compute::ProjectionMode::Orthographic))
                                .png;
                   if (!png.empty())
                   {

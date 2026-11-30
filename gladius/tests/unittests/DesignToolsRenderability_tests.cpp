@@ -49,9 +49,9 @@ namespace gladius::design::tests
                       document.get(),
                       /*manufacturingRules=*/nullptr,
                       /*manufacturingRulesUserFile=*/{},
-                      [](int, int, std::string const &, compute::ProjectionMode)
-                      {
-                          return ViewportCaptureResult{
+                       [](int, int, std::string const &, compute::ProjectionMode) -> coro::task<ViewportCaptureResult>
+                       {
+                          co_return ViewportCaptureResult{
                             {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
                             nlohmann::json::object(),
                             {}};

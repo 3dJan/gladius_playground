@@ -1,3 +1,8 @@
+#include "../compute/ApplicationComputeRuntime.h"
+#include "../compute/AsyncTaskBridge.h"
+#if defined(GLADIUS_ENABLE_WEBGPU)
+#include "../webgpu/WebGPUComputeContext.h"
+#endif
 #include "DesignToolsInternal.h"
 
 #include "CadGates.h"
@@ -456,10 +461,10 @@ namespace gladius::design::detail
                         "The image shows no geometry: " + facts.blockersAsText();
                   }
               }
-              return res;
+              co_return res;
           });
 
-        registry.registerSyncTool(
+        design::registerCoroutineTool(registry,
           {"inspect_plane_intersection",
            "Render an orthographic plane intersection view of the model (axis-aligned preset 'xy'/'xz'/'yz' with optional offsetMm, or arbitrary originMm + normal) as either a 2D SDF distance field or a shaded cross-section, with mm scale bar, coordinate grid, and scale metadata.",
            {{"type", "object"},
@@ -496,11 +501,11 @@ namespace gladius::design::detail
                {{"type", "number"},
                 {"description", "Coordinate grid spacing in mm (default: 10, 0 = off)"}}}}}},
            tools::ToolPolicy::ReadOnly},
-          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
           {
               if (ctx.document == nullptr)
               {
-                  return {{"success", false}, {"error", "No active document"}};
+                  co_return nlohmann::json{{"success", false}, {"error", "No active document"}};
               }
               try
               {
@@ -537,8 +542,23 @@ namespace gladius::design::detail
 
                   compute::RenderBounds renderBounds{.min = {-40.0f, -40.0f, -40.0f},
                                                      .max = {40.0f, 40.0f, 40.0f}};
-                  if (auto const probed = ctx.document->computeModelBoundsBlocking();
-                      probed && probed->isUsable() && probed->modelBounds.has_value())
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                  auto const pumpWebGpu = [&ctx]
+                  {
+                      if (auto * runtime = ctx.document->getBackendRuntime())
+                      {
+                          if (auto context = runtime->getWebGPUContext())
+                          {
+                              context->processEvents();
+                          }
+                      }
+                  };
+                  auto const probed =
+                    co_await compute::driveAsyncTask(ctx.document->computeModelBoundsAsync(), pumpWebGpu);
+#else
+                  auto const probed = ctx.document->computeModelBoundsBlocking();
+#endif
+                  if (probed && probed->isUsable() && probed->modelBounds.has_value())
                   {
                       renderBounds = *probed->modelBounds;
                   }
@@ -555,33 +575,46 @@ namespace gladius::design::detail
                   }
 
                   auto const resolved = compute::resolvePlaneIntersection(spec, renderBounds);
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                  auto image = co_await compute::driveAsyncTask(
+                    ctx.document->createThumbnailPngAsync(
+                      resolved.width, resolved.height, resolved.camera, resolved.settings),
+                    pumpWebGpu);
+#else
                   auto image = ctx.document->createThumbnailPng(
                     resolved.width, resolved.height, resolved.camera, resolved.settings);
+#endif
                   if (spec.drawScaleBar)
                   {
                       compute::annotatePlaneIntersectionPng(image, resolved);
                   }
 
+#ifndef __EMSCRIPTEN__
                   std::uint32_t const metricW = std::min(resolved.width, 256u);
                   std::uint32_t const metricH = std::min(resolved.height, 256u);
                   auto const sdfSamples = ctx.document->sampleSdfPlane(resolved, metricW, metricH);
                   auto const metrics = compute::computePlaneIntersectionMetrics(
                     sdfSamples, metricW, metricH, resolved.widthMm, resolved.heightMm);
+#endif
 
                   std::vector<std::byte> bytes(image.data.size());
                   std::transform(image.data.begin(),
                                  image.data.end(),
                                  bytes.begin(),
                                  [](unsigned char b) { return static_cast<std::byte>(b); });
-                  return {{"success", true},
-                          {"mimeType", "image/png"},
-                          {"base64", agent::encodeBase64(bytes)},
-                          {"plane", resolved.toMetadataJson()},
-                          {"metrics", metrics.toJson()}};
+                  co_return nlohmann::json{{"success", true},
+                                           {"mimeType", "image/png"},
+                                           {"base64", agent::encodeBase64(bytes)},
+                                           {"plane", resolved.toMetadataJson()}
+#ifndef __EMSCRIPTEN__
+                                           ,
+                                           {"metrics", metrics.toJson()}
+#endif
+          };
               }
               catch (std::exception const & ex)
               {
-                  return {{"success", false}, {"error", ex.what()}};
+                  co_return nlohmann::json{{"success", false}, {"error", ex.what()}};
               }
           });
 
@@ -695,7 +728,7 @@ namespace gladius::design::detail
                               viewFraming.emplace_back(preset, std::move(capture.framing));
                           }
                       }
-                      visualVerdict = ctx.visualJudge(ctx.graph.goal(),
+                      visualVerdict = co_await ctx.visualJudge(ctx.graph.goal(),
                                                       reqDescriptions,
                                                       visualLabels,
                                                       views,
@@ -783,8 +816,9 @@ namespace gladius::design::detail
               notifyDesignStateChanged(ctx, DesignPhase::Complete);
               if (ctx.captureViewport)
               {
-                  auto png = co_await ctx.captureViewport(
-                    256, 256, "isometric", compute::ProjectionMode::Orthographic).png;
+                  auto png = (co_await ctx.captureViewport(
+                  256, 256, "isometric", compute::ProjectionMode::Orthographic))
+                    .png;
                   if (!png.empty())
                   {
                       ctx.graph.setConfigurationPreview(active->id, std::move(png));

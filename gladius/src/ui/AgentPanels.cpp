@@ -9,6 +9,11 @@
 #include "SignalColors.h"
 #include "../ConfigManager.h"
 #include "../Document.h"
+#include "../compute/ApplicationComputeRuntime.h"
+#include "../compute/AsyncTaskBridge.h"
+#if defined(GLADIUS_ENABLE_WEBGPU)
+#include "../webgpu/WebGPUComputeContext.h"
+#endif
 #include "../compute/ViewportFraming.h"
 #include "../ExpressionParser.h"
 #include "../ExpressionToGraphConverter.h"
@@ -173,7 +178,19 @@ namespace gladius::ui
                       effectiveProjection = compute::ProjectionMode::Orthographic;
                       effectiveCam.erase(0, kOrthographicPrefix.size());
                   }
-                  auto const viewportBounds = co_await compute::resolveViewportBoundsAsync(*m_document);
+                  auto const pumpWebGpu = [this]
+                  {
+                      if (auto * runtime = m_document->getBackendRuntime())
+                      {
+                          if (auto context = runtime->getWebGPUContext())
+                          {
+                              context->processEvents();
+                          }
+                      }
+                  };
+                  auto const viewportBounds =
+                    co_await compute::driveAsyncTask(compute::resolveViewportBoundsAsync(*m_document),
+                                                     pumpWebGpu);
 
                   constexpr float kQuarterPi = 0.7853981633974483f;
                   std::pair<float, float> pitchYaw{kQuarterPi * 0.8f, -2.0f};
@@ -253,8 +270,9 @@ namespace gladius::ui
                                          compute::RENDER_FLAG_ENABLE_TRANSLUCENCY;
 
 #if defined(GLADIUS_ENABLE_WEBGPU)
-                  auto const png = co_await m_document->createThumbnailPngAsync(
-                    clampedW, clampedH, renderCam, renderSettings);
+                  auto const png = co_await compute::driveAsyncTask(
+                    m_document->createThumbnailPngAsync(clampedW, clampedH, renderCam, renderSettings),
+                    pumpWebGpu);
 #else
                   auto const png = m_document->createThumbnailPng(
                     clampedW, clampedH, renderCam, renderSettings);

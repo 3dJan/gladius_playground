@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../tools/ITool.h"
+#include "../tools/ToolRegistry.h"
 
 #include <coro/coro.hpp>
 #include <functional>
@@ -49,7 +50,7 @@ namespace gladius::design
     /**
      * @brief Convenience registration helper mirroring `Registry::registerSyncTool`.
      */
-    inline void registerCoroutineTool(tools::Registry & registry,
+    inline void registerCoroutineTool(tools::ToolRegistry & registry,
                                       tools::ToolDefinition definition,
                                       std::function<coro::task<nlohmann::json>(nlohmann::json const &)> callback)
     {

@@ -2,6 +2,8 @@
 
 #include "providers/IAiProvider.h"
 
+#include <coro/coro.hpp>
+
 #include <cstddef>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -41,7 +43,18 @@ namespace gladius::agent
         {
         }
 
-        [[nodiscard]] VisionVerdict judge(
+        [[nodiscard]] coro::task<VisionVerdict> judge(
+          std::string const & goal,
+          std::vector<std::string> const & requirements,
+          std::vector<std::string> const & visualRubric,
+          std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+          std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
+          std::vector<VisionReferenceImage> const & referenceImages = {});
+
+        /// @brief Blocking convenience wrapper of `judge` for native hosts only
+        /// @details Web builds must never block the browser thread: provider callbacks can only
+        ///        fire during a JavaScript turn, so awaiting synchronously there deadlocks.
+        [[nodiscard]] VisionVerdict judgeBlocking(
           std::string const & goal,
           std::vector<std::string> const & requirements,
           std::vector<std::string> const & visualRubric,
