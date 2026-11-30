@@ -118,6 +118,24 @@ namespace gladius::agent
                             detail);
             }
             if (containsAny(lowerText,
+                            {"context_length_exceeded",
+                             "context length",
+                             "exceed_context_size",
+                             "exceeds the available context",
+                             "prompt is too long",
+                             "input is too long",
+                             "too many tokens",
+                             "maximum context",
+                             "n_ctx",
+                             "context window",
+                             "token limit"}))
+            {
+                return make(ProviderErrorKind::ContextLengthExceeded,
+                            "The conversation exceeded the model's context window.",
+                            "Compact history, start a new session, or pick a larger-context model.",
+                            detail);
+            }
+            if (containsAny(lowerText,
                             {"model_not_found",
                              "model not found",
                              "does not exist",
@@ -288,6 +306,8 @@ namespace gladius::agent
             return "rate-limited";
         case ProviderErrorKind::QuotaExceeded:
             return "quota-exceeded";
+        case ProviderErrorKind::ContextLengthExceeded:
+            return "context-length-exceeded";
         case ProviderErrorKind::Network:
             return "network";
         case ProviderErrorKind::Timeout:

@@ -13,6 +13,7 @@ namespace gladius::agent
         ModelNotFound,
         RateLimited,
         QuotaExceeded,
+        ContextLengthExceeded,
         Network,
         Timeout,
         MalformedResponse,

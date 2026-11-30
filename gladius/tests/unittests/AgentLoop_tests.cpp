@@ -749,6 +749,54 @@ namespace gladius::agent::tests
                   std::string::npos);
     }
 
+    TEST(AgentLoop, Run_ContextLengthExceeded_CompactsHistoryAndRetries)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        CompletionResponse overflowResp;
+        overflowResp.success = false;
+        overflowResp.error = "HTTP 400: prompt is too long";
+        overflowResp.errorInfo = classifyHttpError(400, "prompt is too long", false, "local");
+        provider.responses.push(overflowResp);
+        provider.responses.push(CompletionResponse{"Recovered after compaction.", {}, "stop", true, ""});
+
+        Conversation conv;
+        for (int i = 0; i < 6; ++i)
+        {
+            conv.appendUserText("Turn " + std::to_string(i));
+            conv.append(Message{MessageRole::Assistant, {TextContent{"Reply " + std::to_string(i)}}});
+        }
+
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy(AutonomyLevel::WorkAutonomously, PrivacySettings{});
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv,
+          provider,
+          registry,
+          executor,
+          ctxBuilder,
+          policy,
+          queue,
+          limits,
+          cancel));
+
+        // Assert
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(res.finalMessage, "Recovered after compaction.");
+        ASSERT_EQ(provider.capturedRequests.size(), 2u);
+        EXPECT_LT(provider.capturedRequests[1].messages.size(),
+                  provider.capturedRequests[0].messages.size());
+    }
+
     TEST(AgentLoop, Run_PausedBeforeModelTurn_WaitsThenResumes)
     {
         // Arrange

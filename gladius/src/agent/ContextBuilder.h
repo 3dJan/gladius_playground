@@ -134,6 +134,12 @@ namespace gladius::agent
             m_policy = policy;
         }
 
+        /// @brief Active history budget used for image and tool-result retention
+        [[nodiscard]] ContextPolicy const & contextPolicy() const noexcept
+        {
+            return m_policy;
+        }
+
         /**
          * @brief Tell the builder that only the geometry tool surface is registered.
          * @details Prompt text that describes unregistered tools is pure cost: it is re-prefilled on

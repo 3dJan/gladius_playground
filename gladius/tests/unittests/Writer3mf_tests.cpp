@@ -141,4 +141,32 @@ namespace gladius_tests
 
         std::filesystem::remove(tempFile);
     }
+
+    TEST(Writer3mfTest, SaveSnapshot_OversizedAgentSessionMetadata_FallsBackAndSavesModel)
+    {
+        // Arrange: a valid document with a gladius:agent-session metadata blob larger than
+        // lib3mf's XML writer text buffer limit (~16 MB triggers Invalid buffer size).
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document doc{logger};
+        doc.newModel();
+
+        std::string const hugeSession(16u * 1024u * 1024u, 'a');
+        doc.setAgentSessionJson(hugeSession);
+
+        auto const snapshot = doc.createSaveSnapshot();
+        auto const tempFile =
+          std::filesystem::temp_directory_path() / "gladius_oversized_session_test.3mf";
+        std::filesystem::remove(tempFile);
+
+        io::Writer3mf writer(logger);
+
+        // Act
+        bool const saved = writer.save(tempFile, snapshot, false);
+
+        // Assert: the 3MF file still saves without failing on the oversized metadata.
+        EXPECT_TRUE(saved);
+        EXPECT_TRUE(std::filesystem::exists(tempFile));
+
+        std::filesystem::remove(tempFile);
+    }
 } // namespace gladius_tests

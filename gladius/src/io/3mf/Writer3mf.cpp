@@ -579,6 +579,61 @@ namespace gladius::io
     {
     }
 
+    namespace
+    {
+        bool removeAgentSessionMetadata(Lib3MF::PModel const & model)
+        {
+            if (!model)
+            {
+                return false;
+            }
+            auto metaGroup = model->GetMetaDataGroup();
+            if (!metaGroup)
+            {
+                return false;
+            }
+            bool removed = false;
+            for (Lib3MF_uint32 i = metaGroup->GetMetaDataCount(); i > 0; --i)
+            {
+                auto meta = metaGroup->GetMetaData(i - 1);
+                if (meta && meta->GetNameSpace() == "gladius"
+                    && meta->GetName() == "agent-session")
+                {
+                    metaGroup->RemoveMetaDataByIndex(i - 1);
+                    removed = true;
+                }
+            }
+            return removed;
+        }
+
+        void writeModelWithMetadataFallback(Lib3MF::PModel const & model,
+                                            std::filesystem::path const & filename,
+                                            events::SharedLogger const & logger)
+        {
+            auto writer = model->QueryWriter("3mf");
+            try
+            {
+                writer->WriteToFile(filename.string().c_str());
+            }
+            catch (Lib3MF::ELib3MFException const &)
+            {
+                if (!removeAgentSessionMetadata(model))
+                {
+                    throw;
+                }
+                if (logger)
+                {
+                    logger->addEvent(
+                      {"Agent session metadata exceeded 3MF XML buffer limit; saving 3MF without "
+                       "embedded agent session.",
+                       events::Severity::Warning});
+                }
+                auto fallbackWriter = model->QueryWriter("3mf");
+                fallbackWriter->WriteToFile(filename.string().c_str());
+            }
+        }
+    } // namespace
+
     void Writer3mf::save(std::filesystem::path const & filename,
                          Document const & doc,
                          bool writeThumbnail)
@@ -645,9 +700,8 @@ namespace gladius::io
         try
         {
             m_logger->logInfo("Creating 3MF writer");
-            auto writer = model->QueryWriter("3mf");
             m_logger->logInfo(fmt::format("Writing to file: {}", filename.string()));
-            writer->WriteToFile(filename.string().c_str());
+            writeModelWithMetadataFallback(model, filename, m_logger);
             m_logger->logInfo("File write completed successfully");
         }
         catch (Lib3MF::ELib3MFException const & e)
@@ -678,8 +732,7 @@ namespace gladius::io
         {
             addDefaultMetadata(snapshot.model);
             updateModel(snapshot);
-            auto writer = snapshot.model->QueryWriter("3mf");
-            writer->WriteToFile(filename.string().c_str());
+            writeModelWithMetadataFallback(snapshot.model, filename, m_logger);
             return true;
         }
         catch (Lib3MF::ELib3MFException const & e)

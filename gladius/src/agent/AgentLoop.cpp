@@ -275,6 +275,9 @@ namespace gladius::agent
         // retries before the run is reported as failed instead of three nudges and a fake success.
         std::size_t emptyCompletionRetries = 0;
         constexpr std::size_t kMaxEmptyCompletionRetries = 2;
+        std::size_t contextOverflowRetries = 0;
+        constexpr std::size_t kMaxContextOverflowRetries = 3;
+        ContextBuilder effectiveContextBuilder = contextBuilder;
 
         // Prompt-cache latch: `isIncremental` and `autonomy` are the only snapshot fields that reach
         // the system prompt, and both are derived from state that changes during a run (conversation
@@ -405,8 +408,8 @@ namespace gladius::agent
             }
             std::int64_t const buildStartMs = traceRecorder ? traceRecorder->mark() : 0;
             ContextBuildStats contextStats;
-            CompletionRequest const req =
-              contextBuilder.build(conversation, registry, policy.privacy(), snapshot, &contextStats);
+            CompletionRequest const req = effectiveContextBuilder.build(
+              conversation, registry, policy.privacy(), snapshot, &contextStats);
             std::int64_t const buildMs = traceRecorder ? traceRecorder->mark() - buildStartMs : 0;
 
             ++result.modelTurns;
@@ -498,15 +501,50 @@ namespace gladius::agent
 
             if (!response.success)
             {
-                result.error = response.error.empty() ? "Provider completion failed" : response.error;
-                eventQueue.push(AgentFailedEvent{
-                  result.error,
+                ProviderError const errInfo =
                   response.errorInfo.isSet()
                     ? response.errorInfo
-                    : classifyErrorText(result.error, false, false, response.providerName)});
+                    : classifyErrorText(
+                        response.error, false, false, response.providerName);
+                bool const isHttp400 =
+                  response.error.find("HTTP 400") != std::string::npos;
+                bool const canCompactAndRetry =
+                  (errInfo.kind == ProviderErrorKind::ContextLengthExceeded
+                   || (isHttp400 && errInfo.kind == ProviderErrorKind::Unknown))
+                  && contextStats.messagesSent > 2
+                  && contextOverflowRetries < kMaxContextOverflowRetries;
+                if (canCompactAndRetry)
+                {
+                    ++contextOverflowRetries;
+                    ContextPolicy tightened = effectiveContextBuilder.contextPolicy();
+                    tightened.maxImagesInHistory = 1;
+                    tightened.imagePruneChunk = 1;
+                    tightened.maxHistoryMessages =
+                      std::max<std::size_t>(4, contextStats.messagesSent / 2);
+                    tightened.pruneChunkMessages =
+                      std::max<std::size_t>(2, tightened.maxHistoryMessages / 2);
+                    if (tightened.maxContextTokens > 0)
+                    {
+                        tightened.maxContextTokens =
+                          std::max<std::size_t>(2048, tightened.maxContextTokens / 2);
+                    }
+                    effectiveContextBuilder.setContextPolicy(tightened);
+                    if (traceRecorder != nullptr)
+                    {
+                        traceRecorder->recordNote(
+                          "context_overflow_retry",
+                          {{"turnIndex", result.modelTurns},
+                           {"attempt", contextOverflowRetries},
+                           {"newMaxHistoryMessages", tightened.maxHistoryMessages}});
+                    }
+                    continue;
+                }
+                result.error = response.error.empty() ? "Provider completion failed" : response.error;
+                eventQueue.push(AgentFailedEvent{result.error, errInfo});
                 drainLeftoverSteers();
                 co_return result;
             }
+            contextOverflowRetries = 0;
 
             // Nothing to act on: retry a bounded number of times, then report a failure. Ending the
             // run as "completed" here would leave the user with an empty document and no message.

@@ -285,6 +285,12 @@ namespace gladius::agent
         ContextBuilder contextBuilder;
         contextBuilder.setGeometryToolSurface(true);
         contextBuilder.setRole(AgentRole::Component);
+        {
+            ContextPolicy compPolicy = contextBuilder.contextPolicy();
+            compPolicy.maxImagesInHistory = 4;
+            compPolicy.imagePruneChunk = 2;
+            contextBuilder.setContextPolicy(compPolicy);
+        }
 
         Conversation conversation;
         std::ostringstream prompt;

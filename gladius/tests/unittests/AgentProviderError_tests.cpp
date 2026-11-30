@@ -189,4 +189,20 @@ namespace gladius::agent::tests
         EXPECT_EQ(err.summarised(), "Rate limited. Wait and retry.");
         EXPECT_TRUE(err.isSet());
     }
+
+    TEST(ProviderError, ClassifyHttpError_Status400ContextLengthExceeded_ReportsContextLengthExceeded)
+    {
+        // Arrange
+        char const * body =
+          "{\"error\":{\"message\":\"request (40123 tokens) exceeds the available context size "
+          "(32768 tokens)\",\"type\":\"exceed_context_size_error\"}}";
+
+        // Act
+        auto const err = classifyHttpError(400, body, false, "Local / Strata");
+
+        // Assert
+        EXPECT_EQ(err.kind, ProviderErrorKind::ContextLengthExceeded);
+        EXPECT_NE(err.message.find("context window"), std::string::npos);
+        EXPECT_FALSE(err.isSettingsFixable());
+    }
 } // namespace gladius::agent::tests

@@ -125,13 +125,61 @@ namespace gladius::ui
                 std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
                 traceHistoryJson = m_sessionTraceHistory.toJson();
             }
+            nlohmann::json conversationJson = m_conversation.toJson();
+            // Strip base64 image payloads from the 3MF-embedded copy so long sessions do not
+            // exceed lib3mf's XML text buffer limit; full images remain in agent_session.json.
+            if (conversationJson.is_array())
+            {
+                for (auto & msg : conversationJson)
+                {
+                    if (!msg.contains("parts") || !msg["parts"].is_array())
+                    {
+                        continue;
+                    }
+                    for (auto & part : msg["parts"])
+                    {
+                        if (part.value("type", "") == "image" && part.contains("dataBase64"))
+                        {
+                            part["type"] = "text";
+                            part["text"] = "[Image omitted from 3MF metadata]";
+                            part.erase("dataBase64");
+                            part.erase("mimeType");
+                        }
+                    }
+                }
+            }
+            nlohmann::json designGraphJson = uiGraph().toJson();
             nlohmann::json state = {
               {"version", 1},
-              {"designGraph", uiGraph().toJson()},
-              {"conversation", m_conversation.toJson()},
+              {"designGraph", std::move(designGraphJson)},
+              {"conversation", std::move(conversationJson)},
               {"todos", uiTodos().toJson()},
               {"traceHistory", std::move(traceHistoryJson)}};
-            m_document->setAgentSessionJson(state.dump());
+            constexpr std::size_t kMaxEmbeddedMetadataBytes = 2u * 1024u * 1024u;
+            std::string dumped = state.dump();
+            if (dumped.size() > kMaxEmbeddedMetadataBytes)
+            {
+                if (state["designGraph"].is_object())
+                {
+                    state["designGraph"].erase("referenceImages");
+                }
+                dumped = state.dump();
+            }
+            if (dumped.size() > kMaxEmbeddedMetadataBytes && state["conversation"].is_array())
+            {
+                auto & conv = state["conversation"];
+                while (conv.size() > 16 && state.dump().size() > kMaxEmbeddedMetadataBytes)
+                {
+                    conv.erase(conv.begin());
+                }
+                dumped = state.dump();
+            }
+            if (dumped.size() > kMaxEmbeddedMetadataBytes)
+            {
+                state["conversation"] = nlohmann::json::array();
+                dumped = state.dump();
+            }
+            m_document->setAgentSessionJson(std::move(dumped));
         }
         catch (...)
         {
