@@ -3,6 +3,10 @@
 #include "Renderability.h"
 #include "TodoStore.h"
 
+#if defined(GLADIUS_ENABLE_WEBGPU)
+#include "../compute/AsyncTask.h"
+#endif
+
 #include <cstddef>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -115,5 +119,14 @@ namespace gladius::design
       Document * document,
       RenderabilityFacts const & facts,
       std::size_t maxFlatNodes = kDefaultFlatNodeBudget,
-      std::function<GateResult(ChecklistEntry const &)> visualEvaluator = {});
+      std::function<GateResult(ChecklistEntry const &)> visualEvaluator = {},
+      std::function<GateResult(ChecklistEntry const &)> planeIntersectionEvaluator = {});
+
+#if defined(GLADIUS_ENABLE_WEBGPU)
+    /// @brief Asynchronous plane-intersection checklist gate for WebGPU/browser builds
+    [[nodiscard]] compute::AsyncTask<GateResult> checkPlaneIntersectionAsync(
+      Document & document,
+      ChecklistEntry const & entry,
+      RenderabilityFacts const & facts);
+#endif
 } // namespace gladius::design

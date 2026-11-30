@@ -387,6 +387,14 @@ namespace gladius
           std::uint32_t sampleWidth = 256u,
           std::uint32_t sampleHeight = 256u);
 
+#if defined(GLADIUS_ENABLE_WEBGPU)
+        /// Asynchronously evaluates the model SDF on an arbitrary resolved intersection plane.
+        [[nodiscard]] compute::AsyncTask<std::vector<float>> sampleSdfPlaneAsync(
+          compute::ResolvedPlaneIntersection const & plane,
+          std::uint32_t sampleWidth = 256u,
+          std::uint32_t sampleHeight = 256u);
+#endif
+
         /// Runs a blocking analytic bounds probe on the WebGPU backend for the current
         /// flattened assembly. Returns std::nullopt when no WebGPU bounds service is
         /// available or the probe did not complete.

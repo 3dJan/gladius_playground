@@ -589,13 +589,16 @@ namespace gladius::design::detail
                       compute::annotatePlaneIntersectionPng(image, resolved);
                   }
 
-#ifndef __EMSCRIPTEN__
                   std::uint32_t const metricW = std::min(resolved.width, 256u);
                   std::uint32_t const metricH = std::min(resolved.height, 256u);
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                  auto const sdfSamples = co_await compute::driveAsyncTask(
+                    ctx.document->sampleSdfPlaneAsync(resolved, metricW, metricH), pumpWebGpu);
+#else
                   auto const sdfSamples = ctx.document->sampleSdfPlane(resolved, metricW, metricH);
+#endif
                   auto const metrics = compute::computePlaneIntersectionMetrics(
                     sdfSamples, metricW, metricH, resolved.widthMm, resolved.heightMm);
-#endif
 
                   std::vector<std::byte> bytes(image.data.size());
                   std::transform(image.data.begin(),
@@ -605,12 +608,8 @@ namespace gladius::design::detail
                   co_return nlohmann::json{{"success", true},
                                            {"mimeType", "image/png"},
                                            {"base64", agent::encodeBase64(bytes)},
-                                           {"plane", resolved.toMetadataJson()}
-#ifndef __EMSCRIPTEN__
-                                           ,
-                                           {"metrics", metrics.toJson()}
-#endif
-          };
+                                           {"plane", resolved.toMetadataJson()},
+                                           {"metrics", metrics.toJson()}};
               }
               catch (std::exception const & ex)
               {
@@ -630,21 +629,67 @@ namespace gladius::design::detail
               // nothing, so the scene itself has to be checked before the design may be complete.
               RenderabilityFacts facts;
               bool factsCollected = false;
-              auto const collectFacts = [&ctx, &facts, &factsCollected]() -> RenderabilityFacts const &
+              auto const pumpWebGpu = [&ctx]
+              {
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                  if (ctx.document != nullptr)
+                  {
+                      if (auto * runtime = ctx.document->getBackendRuntime())
+                      {
+                          if (auto context = runtime->getWebGPUContext())
+                          {
+                              context->processEvents();
+                          }
+                      }
+                  }
+#else
+                  (void) ctx;
+#endif
+              };
+              auto const collectFacts =
+                [&ctx, &facts, &factsCollected, &pumpWebGpu]() -> coro::task<RenderabilityFacts const &>
               {
                   if (!factsCollected)
                   {
                       // Measuring bounds blocks on the render thread, so the run collects them once
                       // and shares them with every checklist gate.
                       facts = collectRenderabilityFacts(ctx.document, true);
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                      if (ctx.document != nullptr && !facts.boundsNumeric)
+                      {
+                          if (auto const bounds = co_await compute::driveAsyncTask(
+                                ctx.document->computeModelBoundsAsync(), pumpWebGpu);
+                              bounds.has_value() && bounds->modelBounds.has_value())
+                          {
+                              auto const & b = *bounds->modelBounds;
+                              facts.boundsUsable = bounds->isUsable();
+                              facts.boundsNumeric = true;
+                              for (std::size_t axis = 0; axis < 3; ++axis)
+                              {
+                                  facts.boundsMinMax[axis] = b.min[axis];
+                                  facts.boundsMinMax[axis + 3] = b.max[axis];
+                              }
+                              facts.modelBounds = fmt::format(
+                                "[{:.1f},{:.1f},{:.1f}]..[{:.1f},{:.1f},{:.1f}]",
+                                b.min[0],
+                                b.min[1],
+                                b.min[2],
+                                b.max[0],
+                                b.max[1],
+                                b.max[2]);
+                          }
+                      }
+#else
+                      (void) pumpWebGpu;
+#endif
                       factsCollected = true;
                   }
-                  return facts;
+                  co_return facts;
               };
 
               if (ctx.document != nullptr)
               {
-                  auto const & renderFacts = collectFacts();
+                  auto const & renderFacts = co_await collectFacts();
                   if (!renderFacts.isRenderable())
                   {
                       nlohmann::json blockers = nlohmann::json::array();
@@ -773,13 +818,52 @@ namespace gladius::design::detail
                       }
                   }
 
+                  auto const & currentFacts = co_await collectFacts();
+                  std::function<GateResult(ChecklistEntry const &)> planeIntersectionEvaluator;
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                  std::vector<std::pair<ChecklistEntry const *, GateResult>> planeResults;
+                  if (ctx.document != nullptr)
+                  {
+                      for (auto const & item : ctx.todos->items())
+                      {
+                          for (auto const & entry : item.checklist)
+                          {
+                              if (entry.kind == ChecklistKind::PlaneIntersection && !entry.checked)
+                              {
+                                  auto gateResult = co_await compute::driveAsyncTask(
+                                    checkPlaneIntersectionAsync(*ctx.document, entry, currentFacts),
+                                    pumpWebGpu);
+                                  planeResults.emplace_back(&entry, std::move(gateResult));
+                              }
+                          }
+                      }
+                      if (!planeResults.empty())
+                      {
+                          planeIntersectionEvaluator =
+                            [&planeResults](ChecklistEntry const & entry) -> GateResult {
+                              for (auto const & [ptr, res] : planeResults)
+                              {
+                                  if (ptr == &entry)
+                                  {
+                                      return res;
+                                  }
+                              }
+                              return GateResult::fail(
+                                "Plane-intersection checklist entry was not pre-evaluated",
+                                {{"measured", false}});
+                          };
+                      }
+                  }
+#endif
+
                   auto const gaps = ctx.todos->uncheckedDeterministicEntries(
                     buildChecklistGateEvaluator(ctx.graph,
                                                 *active,
                                                 ctx.document,
-                                                collectFacts(),
+                                                currentFacts,
                                                 kDefaultFlatNodeBudget,
-                                                visualEvaluator));
+                                                visualEvaluator,
+                                                planeIntersectionEvaluator));
                   if (!gaps.empty())
                   {
                       nlohmann::json json = nlohmann::json::array();

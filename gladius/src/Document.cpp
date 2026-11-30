@@ -3299,6 +3299,76 @@ namespace gladius
     }
 
 #if defined(GLADIUS_ENABLE_WEBGPU)
+    compute::AsyncTask<std::vector<float>> Document::sampleSdfPlaneAsync(
+      compute::ResolvedPlaneIntersection const & plane,
+      std::uint32_t const sampleWidth,
+      std::uint32_t const sampleHeight)
+    {
+        if (sampleWidth < 2u || sampleHeight < 2u || plane.widthMm <= 0.0f || plane.heightMm <= 0.0f)
+        {
+            co_return {};
+        }
+
+        auto const flatAssembly = getFlatAssembly();
+        if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+        {
+            co_return {};
+        }
+
+        webgpu::WebGPUSdfEvaluator evaluator(
+          m_backendRuntime != nullptr ? m_backendRuntime->getWebGPUContext() : nullptr);
+        if (!evaluator.isAvailable())
+        {
+            co_return {};
+        }
+
+        auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
+          *flatAssembly->assemblyModel(), 1u, getResourceManager());
+        if (!snapshot.isValid())
+        {
+            co_return {};
+        }
+
+        auto const baseRequest = webgpu::makeSdfEvaluationRequest(snapshot);
+        std::size_t const totalPoints = static_cast<std::size_t>(sampleWidth) * sampleHeight;
+        std::vector<float> values(totalPoints, 0.0f);
+
+        auto positionSource = [plane, sampleWidth, sampleHeight](
+                                std::size_t const offset,
+                                std::size_t const count,
+                                std::vector<std::array<float, 3>> & out) {
+            out.resize(count);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                std::size_t const idx = offset + i;
+                std::uint32_t const px = static_cast<std::uint32_t>(idx % sampleWidth);
+                std::uint32_t const py = static_cast<std::uint32_t>(idx / sampleWidth);
+                float const u =
+                  (static_cast<float>(px) / static_cast<float>(sampleWidth - 1u) - 0.5f) *
+                  plane.widthMm;
+                float const v =
+                  (0.5f - static_cast<float>(py) / static_cast<float>(sampleHeight - 1u)) *
+                  plane.heightMm;
+                out[i] = {
+                  plane.originMm[0] + u * plane.right[0] + v * plane.up[0],
+                  plane.originMm[1] + u * plane.right[1] + v * plane.up[1],
+                  plane.originMm[2] + u * plane.right[2] + v * plane.up[2]};
+            }
+        };
+        auto valueSink = [&values](std::size_t const offset, std::vector<float> && batch) {
+            std::copy(batch.begin(), batch.end(), values.begin() + offset);
+        };
+
+        if (co_await evaluator.evaluateGeneratedAsync(
+              baseRequest, totalPoints, std::move(positionSource), std::move(valueSink)))
+        {
+            co_return values;
+        }
+        co_return {};
+    }
+#endif
+
+#if defined(GLADIUS_ENABLE_WEBGPU)
     compute::AsyncTask<std::optional<compute::BoundsResult>> Document::computeModelBoundsAsync()
     {
         if (m_backendRuntime == nullptr ||
