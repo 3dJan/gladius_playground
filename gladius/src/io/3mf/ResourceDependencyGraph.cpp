@@ -887,10 +887,15 @@ namespace gladius::io
             return nullptr;
         }
 
+        auto const uniqueResourceId = resourceIdToUniqueResourceId(m_model, resourceId);
+        if (uniqueResourceId == 0)
+        {
+            return nullptr;
+        }
+
         try
         {
-
-            return m_model->GetResourceByID(resourceIdToUniqueResourceId(m_model, resourceId));
+            return m_model->GetResourceByID(uniqueResourceId);
         }
         catch (const std::exception &)
         {
