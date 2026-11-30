@@ -27,16 +27,32 @@ namespace gladius::ui
         {
             return 0.f;
         }
-        float const textWidth = std::max(
-          1.f, m_prompt.cardOuterWidth() - ImGui::GetFontSize() * agentMetrics::cardPadding * 4.f);
+        float const fontSize = ImGui::GetFontSize();
+        float const innerWidth = m_prompt.cardOuterWidth() - fontSize * agentMetrics::cardPadding * 2.f;
+        float const textWidth = std::max(1.f, innerWidth - fontSize * agentMetrics::cardPadding * 2.f);
         std::size_t const lines = agentWidgets::measureWrappedLines(
                                       m_lastAgentMessage.c_str(), textWidth, kCollapsedLines)
                                       .size();
-        // Wrapped text, one action row, and the card's own padding.
-        return static_cast<float>(lines) * ImGui::GetTextLineHeightWithSpacing()
-             + ImGui::GetFrameHeight()
-             + ImGui::GetFontSize() * agentMetrics::cardPadding * 2.f
-             + ImGui::GetStyle().ItemSpacing.y * 2.f;
+        // Conservative action row set from renderReplyCard(): expand toggle, Continue and
+        // Autonomous. Extra rows only cost blank space below the card; missing them would let
+        // the buttons spill over whatever follows.
+        float const framePaddingX = ImGui::GetStyle().FramePadding.x;
+        std::vector<float> const actionWidths = {
+          ImGui::CalcTextSize("Show more").x + framePaddingX * 2.f,
+          ImGui::CalcTextSize(ICON_FA_PLAY " Continue").x + framePaddingX * 2.f,
+          ImGui::CalcTextSize(ICON_FA_BOLT " Autonomous").x + framePaddingX * 2.f};
+        std::size_t const actionRows
+          = PromptInput::countWrappedRows(actionWidths, innerWidth, ImGui::GetStyle().ItemSpacing.x);
+        float const spacingY = ImGui::GetStyle().ItemSpacing.y;
+        float const textHeight = static_cast<float>(lines) * ImGui::GetTextLineHeightWithSpacing();
+        float const pad = fontSize * agentMetrics::cardPadding;
+        // Card box as drawn, versus where the wrapped action buttons actually end.
+        float const cardBody = textHeight + ImGui::GetFrameHeight() + pad * 2.f;
+        float const actionsBottom
+          = pad + textHeight + spacingY * 0.5f
+            + static_cast<float>(actionRows) * ImGui::GetFrameHeight()
+            + static_cast<float>(actionRows - 1u) * spacingY;
+        return std::max(cardBody, actionsBottom) + spacingY * 2.f;
     }
 
     void AgentPanels::continueAfterReply()

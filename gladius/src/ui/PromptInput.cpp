@@ -161,13 +161,10 @@ namespace gladius::ui
             for (int row = 0; row < layout.rowCount; ++row)
             {
                 bool const lastRow = row + 1 == layout.rowCount;
-                if (row > 0)
-                {
-                    // Spacing-only line break for this row's controls: a Dummy costs exactly
-                    // ItemSpacing.y, which is what computeCardHeight() charges per row break.
-                    // NewLine would cost a full text line and under-reserve the card.
-                    ImGui::Dummy(ImVec2(0.f, style.ItemSpacing.y));
-                }
+                // Every row starts on a new line implicitly: ImGui advances the cursor by one
+                // ItemSpacing.y after each item, which is exactly what computeCardHeight()
+                // charges per break. An explicit NewLine/Dummy would add height and clip the
+                // last row against the card's fixed bottom edge.
 
                 ToolbarLayout rowLayout = layout;
                 rowLayout.leadingWidth = row == 0 ? m_config.leadingToolbarWidth : 0.f;

@@ -7,6 +7,7 @@
 
 #include <imgui.h>
 
+#include <algorithm>
 #include <cstring>
 #include <exception>
 #include <mutex>
@@ -19,13 +20,22 @@ namespace gladius::ui
     {
         constexpr float kImageUrlInputWidth = 360.0f;
         constexpr float kImageUrlRowHeight = 30.0f;
+        constexpr float kImageUrlSpacerHeight = 4.0f;
         constexpr int kImageUrlBuffer = 512;
         constexpr int kImageFetchTimeoutSeconds = 30;
     } // namespace
 
     float AgentPanels::measureImageUrlRow() const
     {
-        return m_imageUrlRowOpen ? kImageUrlRowHeight : 0.0f;
+        if (!m_imageUrlRowOpen)
+        {
+            return 0.0f;
+        }
+        // renderImageUrlRow() draws a leading spacer, then the field with its buttons on one line.
+        // Each item also leaves its own vertical spacing behind, so the row is scale-aware.
+        float const spacing = ImGui::GetStyle().ItemSpacing.y;
+        return kImageUrlSpacerHeight + spacing + std::max(ImGui::GetFrameHeight(), kImageUrlRowHeight)
+             + spacing;
     }
 
     void AgentPanels::cancelImageUrlRow()

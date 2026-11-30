@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,12 @@ namespace gladius::ui
 {
     namespace
     {
+        /// @brief Width a normal button occupies in a SameLine row, including its frame padding.
+        float buttonWidth(char const * label)
+        {
+            return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.f;
+        }
+
         /// @brief Banner continue button with its explanation tooltip
         bool limitContinueButton(char const * label, char const * tooltip)
         {
@@ -74,8 +81,34 @@ namespace gladius::ui
     float AgentPanels::measureStatusLineHeight()
     {
         // The status line carries the run controls inline, so it is as tall as those buttons.
-        return std::max(ImGui::GetTextLineHeightWithSpacing(),
-                        measureControlRowHeight() + ImGui::GetStyle().FramePadding.y);
+        float height = std::max(ImGui::GetTextLineHeightWithSpacing(),
+                                measureControlRowHeight() + ImGui::GetStyle().FramePadding.y);
+        if (m_running.load())
+        {
+            // renderStatusLine() breaks to a second line when the status text, with its queued
+            // count, no longer leaves room for the pause/stop buttons. Charge that line here too.
+            float const buttonsWidth
+              = measureControlRowHeight() * 2.f + ImGui::GetStyle().ItemSpacing.x;
+            float const textWidth
+              = std::max({ImGui::CalcTextSize(ICON_FA_CIRCLE_NOTCH " Waiting for the model").x,
+                          ImGui::CalcTextSize("Limit reached").x,
+                          ImGui::CalcTextSize("Paused").x,
+                          agentText::humaniseName(m_activeToolName).empty()
+                            ? 0.f
+                            : ImGui::CalcTextSize(ICON_FA_CIRCLE_NOTCH " ").x
+                                + ImGui::CalcTextSize(
+                                    agentText::humaniseName(m_activeToolName).c_str())
+                                        .x})
+              + (m_steering.empty()
+                   ? 0.f
+                   : ImGui::GetStyle().ItemSpacing.x
+                       + ImGui::CalcTextSize(ICON_FA_COMMENT_DOTS " Queued: 99").x);
+            if (textWidth > ImGui::GetContentRegionAvail().x - buttonsWidth)
+            {
+                height += ImGui::GetTextLineHeightWithSpacing();
+            }
+        }
+        return height;
     }
 
     void AgentPanels::applyComposerMetrics()
@@ -126,20 +159,24 @@ namespace gladius::ui
             metrics.confirmationHeight = lines * ImGui::GetTextLineHeightWithSpacing()
                                        + ImGui::GetFrameHeight() + style.ItemSpacing.y * 2.f;
         }
+        // renderErrorLine() wraps the message at full width and puts its buttons on the last text
+        // line. Reserve the button width on every wrapped line instead: over-reserving only costs
+        // one blank line, under-reserving would clip the buttons.
         std::string const activeError = !m_lastError.empty() ? errorSummary() : m_lastToolError;
-        metrics.errorLineHeight = activeError.empty()
-                                    ? 0.f
-                                    : std::max(
-                                        1.f,
-                                        std::ceil(ImGui::CalcTextSize(activeError.c_str(),
-                                                                      nullptr,
-                                                                      true)
-                                                    .x
-                                                  / std::max(
-                                                      1.f,
-                                                      ImGui::GetContentRegionAvail().x
-                                                        - ImGui::GetFontSize() * 8.f)))
-                                      * ImGui::GetTextLineHeightWithSpacing();
+        metrics.errorLineHeight = 0.f;
+        if (!activeError.empty())
+        {
+            float const buttonGap = style.ItemSpacing.x;
+            float buttonsWidth = buttonWidth("Dismiss");
+            if (!m_lastError.empty() && m_lastProviderError.isSettingsFixable())
+            {
+                buttonsWidth += buttonGap + buttonWidth("Configure providers");
+            }
+            float const textWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - buttonGap - buttonsWidth);
+            float const lines = static_cast<float>(
+              std::max<std::size_t>(1u, agentWidgets::measureWrappedLines(activeError.c_str(), textWidth).size()));
+            metrics.errorLineHeight = lines * ImGui::GetTextLineHeightWithSpacing();
+        }
         metrics.replyCardHeight = measureReplyCard();
         metrics.userDecisionHeight = m_userDecisions.peek() ? userDecisionHeight() : 0.f;
         metrics.limitBannerHeight = measureLimitBanner();
@@ -677,13 +714,24 @@ namespace gladius::ui
         {
             return 0.f;
         }
-        // One wrapped text line plus the button row.
-        float const lines = std::max(
-          1.f,
-          std::ceil(ImGui::CalcTextSize(agent::agentLimitLabel(*m_pendingLimitKind), nullptr, true)
-                      .x / std::max(1.f, ImGui::GetContentRegionAvail().x)));
-        return lines * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetFrameHeight()
-             + ImGui::GetStyle().ItemSpacing.y;
+        // Same text as renderLimitBanner(), so the wrap is measured at the real width.
+        char text[128];
+        std::snprintf(text,
+                      sizeof(text),
+                      "%s limit reached (%zu used)",
+                      agent::agentLimitLabel(*m_pendingLimitKind),
+                      m_pendingLimitUsed);
+        float const lines = static_cast<float>(std::max<std::size_t>(
+          1u,
+          agentWidgets::measureWrappedLines(text, ImGui::GetContentRegionAvail().x).size()));
+        // The buttons start on their own line; a second one can only be reached via SameLine.
+        float const spacingX = ImGui::GetStyle().ItemSpacing.x;
+        std::size_t const buttonRows
+          = PromptInput::countWrappedRows({buttonWidth("Continue"), buttonWidth("Continue unlimited")},
+                                          ImGui::GetContentRegionAvail().x,
+                                          spacingX);
+        return lines * ImGui::GetTextLineHeightWithSpacing()
+             + static_cast<float>(buttonRows) * ImGui::GetFrameHeightWithSpacing();
     }
 
     void AgentPanels::renderLimitBanner()
