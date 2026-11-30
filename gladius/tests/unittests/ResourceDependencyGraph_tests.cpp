@@ -679,4 +679,21 @@ namespace gladius_tests
         // Assert
         EXPECT_TRUE(unusedResources.empty()) << "With null model, should return empty set";
     }
+
+    TEST_F(ResourceDependencyGraphTest, GetResourceById_MissingResourceId_ReturnsNullptr)
+    {
+        // Arrange
+        Lib3MF::PMeshObject meshObject = m_model->AddMeshObject();
+        Lib3MF_uint32 const validModelId = meshObject->GetModelResourceID();
+        io::ResourceDependencyGraph dependencyGraph(m_model, m_logger);
+
+        // Act
+        auto found = dependencyGraph.getResourceById(validModelId);
+        auto missing = dependencyGraph.getResourceById(999999);
+
+        // Assert
+        ASSERT_NE(found, nullptr);
+        EXPECT_EQ(found->GetModelResourceID(), validModelId);
+        EXPECT_EQ(missing, nullptr);
+    }
 }
