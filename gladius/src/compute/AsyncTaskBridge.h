@@ -75,11 +75,11 @@ namespace gladius::compute
             if (self->m_task.done())
             {
                 auto const h = self->m_handle;
-                delete self;
                 h.resume();
             }
             else
             {
+                self->m_pump();
                 emscripten_async_call(onJsTurn, self, 0);
             }
         }
