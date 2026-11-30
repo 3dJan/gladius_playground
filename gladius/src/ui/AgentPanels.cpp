@@ -142,12 +142,12 @@ namespace gladius::ui
           [this](int w,
                  int h,
                  std::string const & cam,
-                 compute::ProjectionMode projection) -> design::ViewportCaptureResult {
+                 compute::ProjectionMode projection) -> coro::task<design::ViewportCaptureResult> {
               design::ViewportCaptureResult result;
               if (!m_document)
               {
                   result.error = "Viewport capture requires an active document";
-                  return result;
+                  co_return result;
               }
               try
               {
@@ -173,7 +173,7 @@ namespace gladius::ui
                       effectiveProjection = compute::ProjectionMode::Orthographic;
                       effectiveCam.erase(0, kOrthographicPrefix.size());
                   }
-                  auto const viewportBounds = compute::resolveViewportBounds(*m_document);
+                  auto const viewportBounds = co_await compute::resolveViewportBoundsAsync(*m_document);
 
                   constexpr float kQuarterPi = 0.7853981633974483f;
                   std::pair<float, float> pitchYaw{kQuarterPi * 0.8f, -2.0f};
@@ -252,12 +252,17 @@ namespace gladius::ui
                                          compute::RENDER_FLAG_DISABLE_SHADOWS |
                                          compute::RENDER_FLAG_ENABLE_TRANSLUCENCY;
 
-                  auto const png =
-                    m_document->createThumbnailPng(clampedW, clampedH, renderCam, renderSettings);
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                  auto const png = co_await m_document->createThumbnailPngAsync(
+                    clampedW, clampedH, renderCam, renderSettings);
+#else
+                  auto const png = m_document->createThumbnailPng(
+                    clampedW, clampedH, renderCam, renderSettings);
+#endif
                   if (png.data.empty())
                   {
                       result.error = "Viewport renderer returned an empty PNG image";
-                      return result;
+                      co_return result;
                   }
                   result.png.resize(png.data.size());
                   std::transform(png.data.begin(), png.data.end(), result.png.begin(), [](unsigned char b) {
@@ -268,7 +273,7 @@ namespace gladius::ui
               {
                   result.error = std::string("Viewport capture failed: ") + exception.what();
               }
-              return result;
+              co_return result;
           },
           {},
           [this]() { m_documentModifiedPending.store(true); },

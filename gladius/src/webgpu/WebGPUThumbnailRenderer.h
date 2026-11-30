@@ -59,7 +59,8 @@ namespace gladius
               std::uint32_t width,
               std::uint32_t height,
               compute::RenderSettingsSnapshot settings = {},
-              std::function<bool()> shouldCancel = {});
+              std::function<bool()> shouldCancel = {},
+              std::optional<compute::RenderCamera> camera = {});
         };
     }
 }

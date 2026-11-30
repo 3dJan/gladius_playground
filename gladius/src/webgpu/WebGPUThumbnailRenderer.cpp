@@ -302,7 +302,8 @@ namespace gladius::webgpu
       std::uint32_t const width,
       std::uint32_t const height,
       compute::RenderSettingsSnapshot settings,
-      std::function<bool()> shouldCancel)
+      std::function<bool()> shouldCancel,
+      std::optional<compute::RenderCamera> camera)
     {
         if (width == 0u || height == 0u)
         {
@@ -337,7 +338,7 @@ namespace gladius::webgpu
                                            width,
                                            height,
                                            sceneGeneration,
-                                           {},
+                                           std::move(camera),
                                            settings);
         auto submission = renderer.submitFrame(*scene, request);
         bool cancellationRequested = false;

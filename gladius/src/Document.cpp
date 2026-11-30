@@ -2759,29 +2759,26 @@ namespace gladius
                     throw std::runtime_error("WebGPU thumbnail runtime is unavailable: " +
                                              m_backendRuntime->getErrorMessage());
                 }
-
-                if (auto context = m_backendRuntime->getWebGPUContext())
+#ifdef __EMSCRIPTEN__
+                (void) camera;
+                (void) settings;
+                throw webgpu::makeBrowserBlockingUnavailableError("WebGPU thumbnail render");
+#else
                 {
-                    auto assemblyToken = waitForAssemblyToken();
-                    updateFlatAssembly();
-                    auto const flatAssembly = getFlatAssembly();
-                    if (!flatAssembly || !flatAssembly->assemblyModel())
+                    auto const pumpWebGpu = [this]
                     {
-                        throw std::runtime_error("WebGPU thumbnail requires a flattened assembly");
-                    }
-
-                    auto const generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
-                    return webgpu::WebGPUThumbnailRenderer::renderPng(
-                      std::move(context),
-                      *flatAssembly,
-                      getResourceManager(),
-                      width,
-                      height,
-                      generation,
-                      std::move(camera),
-                      settings.value_or(compute::RenderSettingsSnapshot{}));
+                        if (auto context = m_backendRuntime->getWebGPUContext())
+                        {
+                            context->processEvents();
+                        }
+                    };
+                    return compute::runBlocking(createThumbnailPngAsync(width,
+                                                                        height,
+                                                                        std::move(camera),
+                                                                        std::move(settings)),
+                                                pumpWebGpu);
                 }
-                throw std::runtime_error("WebGPU thumbnail context is unavailable");
+#endif
 #else
                 throw std::runtime_error("WebGPU thumbnail generation is unavailable in this build");
 #endif
@@ -2808,6 +2805,113 @@ namespace gladius
 
         throw std::runtime_error("Thumbnail generation is unavailable for the selected backend");
     }
+
+#if defined(GLADIUS_ENABLE_WEBGPU)
+    compute::AsyncTask<PlainImage> Document::createThumbnailPngAsync(
+      std::uint32_t const width,
+      std::uint32_t const height,
+      std::optional<compute::RenderCamera> camera,
+      std::optional<compute::RenderSettingsSnapshot> settings)
+    {
+        if (width == 0u || height == 0u)
+        {
+            throw std::invalid_argument("Thumbnail dimensions must be greater than zero");
+        }
+        if (m_backendRuntime == nullptr ||
+            m_backendRuntime->getBackendKind() != compute::ComputeBackendKind::WebGPU)
+        {
+            throw std::runtime_error("Selected WebGPU runtime is unavailable for thumbnail render");
+        }
+        if (!m_backendRuntime->isAvailable())
+        {
+            throw std::runtime_error("WebGPU thumbnail runtime is unavailable: " +
+                                     m_backendRuntime->getErrorMessage());
+        }
+
+        auto * const boundsService = m_backendRuntime->getBoundsService();
+        auto const context = m_backendRuntime->getWebGPUContext();
+        if (boundsService == nullptr || !context)
+        {
+            throw std::runtime_error("Selected WebGPU runtime does not expose thumbnail services");
+        }
+
+        std::shared_ptr<const compute::RenderSceneSnapshot> thumbnailSnapshot;
+        std::uint64_t generation = 1u;
+        {
+            auto assemblyToken = waitForAssemblyToken();
+            updateFlatAssembly();
+            auto const flatAssembly = getFlatAssembly();
+            if (!flatAssembly || !flatAssembly->assemblyModel())
+            {
+                throw std::runtime_error("WebGPU thumbnail requires a flattened assembly");
+            }
+
+            generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
+              *flatAssembly->assemblyModel(), generation, getResourceManager());
+            if (!snapshot.isValid())
+            {
+                throw std::runtime_error("WebGPU thumbnail could not create a valid scene snapshot");
+            }
+            thumbnailSnapshot =
+              std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
+        }
+
+        auto const renderSettings = settings.value_or(compute::RenderSettingsSnapshot{});
+        compute::RenderBounds modelBounds;
+        {
+            // Probe authoritative bounds so the frame fits the model regardless of camera.
+            auto const previousSnapshot = m_backendRuntime->getRenderBackendSession() != nullptr
+                                            ? m_backendRuntime->getRenderBackendSession()->getSceneSnapshot()
+                                            : nullptr;
+            boundsService->setSceneSnapshot(thumbnailSnapshot);
+            struct SnapshotRestorer
+            {
+                compute::IBoundsService * service;
+                std::shared_ptr<const compute::RenderSceneSnapshot> previous;
+
+                ~SnapshotRestorer()
+                {
+                    service->setSceneSnapshot(previous);
+                }
+            } const restorer{boundsService, previousSnapshot};
+
+            compute::BoundsRequest boundsRequest;
+            boundsRequest.freshness = {.sceneGeneration = generation,
+                                       .viewGeneration = 0u,
+                                       .parameterGeneration = generation,
+                                       .resourceGeneration = generation,
+                                       .evaluationGeneration = generation};
+            boundsRequest.probeSettings.resolution = {256u, 256u, 256u};
+            boundsRequest.probeSettings.tileSize = {64u, 64u, 64u};
+            boundsRequest.probeSettings.allowMetadataFallback = false;
+
+            auto submission = boundsService->submit(std::move(boundsRequest));
+            if (!submission)
+            {
+                throw std::runtime_error("WebGPU bounds service rejected the thumbnail request");
+            }
+            while (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+            {
+                submission->progress();
+                if (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+                {
+                    co_await compute::AsyncYield{};
+                }
+            }
+            auto const result = submission->takeResult();
+            if (!result.has_value() || !result->isUsable() || !result->modelBounds.has_value()
+                || !result->modelBounds->isValid())
+            {
+                throw std::runtime_error("WebGPU thumbnail requires authoritative model bounds");
+            }
+            modelBounds = *result->modelBounds;
+        }
+
+        co_return co_await webgpu::WebGPUThumbnailRenderer::renderPngAsync(
+          context, thumbnailSnapshot, modelBounds, width, height, renderSettings, {}, std::move(camera));
+    }
+#endif
 
     void Document::setAgentSessionJson(std::string json)
     {
@@ -3193,6 +3297,93 @@ namespace gladius
         (void) plane;
         return {};
     }
+
+#if defined(GLADIUS_ENABLE_WEBGPU)
+    compute::AsyncTask<std::optional<compute::BoundsResult>> Document::computeModelBoundsAsync()
+    {
+        if (m_backendRuntime == nullptr ||
+            m_backendRuntime->getBackendKind() != compute::ComputeBackendKind::WebGPU ||
+            !m_backendRuntime->isAvailable())
+        {
+            co_return std::nullopt;
+        }
+
+        auto * const renderSession = m_backendRuntime->getRenderBackendSession();
+        auto * const boundsService = m_backendRuntime->getBoundsService();
+        if (renderSession == nullptr || boundsService == nullptr || !boundsService->isAvailable())
+        {
+            co_return std::nullopt;
+        }
+
+        auto assemblyToken = waitForAssemblyToken();
+        updateFlatAssembly();
+        auto const flatAssembly = getFlatAssembly();
+        if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+        {
+            co_return std::nullopt;
+        }
+
+        auto const generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+        compute::RenderFreshnessStamp const freshness{.sceneGeneration = generation,
+                                                      .viewGeneration = 0u,
+                                                      .parameterGeneration = generation,
+                                                      .resourceGeneration = generation,
+                                                      .evaluationGeneration = generation};
+        if (auto const cached = boundsService->getCachedResult(freshness);
+            cached.has_value() && cached->isUsable())
+        {
+            co_return cached;
+        }
+
+        auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
+          *flatAssembly->assemblyModel(), generation, getResourceManager());
+        if (!snapshot.isValid())
+        {
+            co_return std::nullopt;
+        }
+        auto const boundsSnapshot =
+          std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
+
+        auto const previousSnapshot = renderSession->getSceneSnapshot();
+        boundsService->setSceneSnapshot(boundsSnapshot);
+        struct SnapshotRestorer
+        {
+            compute::IBoundsService * service;
+            std::shared_ptr<const compute::RenderSceneSnapshot> previous;
+
+            ~SnapshotRestorer()
+            {
+                service->setSceneSnapshot(previous);
+            }
+        } const restorer{boundsService, previousSnapshot};
+
+        compute::BoundsRequest boundsRequest;
+        boundsRequest.freshness = freshness;
+        boundsRequest.probeSettings.resolution = {256u, 256u, 256u};
+        boundsRequest.probeSettings.tileSize = {64u, 64u, 64u};
+        boundsRequest.probeSettings.allowMetadataFallback = false;
+
+        auto submission = boundsService->submit(std::move(boundsRequest));
+        if (!submission)
+        {
+            co_return std::nullopt;
+        }
+        while (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+        {
+            submission->progress();
+            if (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+            {
+                co_await compute::AsyncYield{};
+            }
+        }
+        auto result = submission->takeResult();
+        if (result.has_value() && result->isUsable())
+        {
+            co_return result;
+        }
+        co_return std::nullopt;
+    }
+#endif
 
     std::optional<compute::BoundsResult> Document::computeModelBoundsBlocking()
     {

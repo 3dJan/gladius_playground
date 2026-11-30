@@ -288,21 +288,22 @@ namespace gladius::design::detail
                       {"violations", violations}};
           });
 
-        registry.registerSyncTool(
+        design::registerCoroutineTool(registry,
           {"activate_configuration",
            "Activate a system configuration in the design graph (preserving frozen nodes).",
            {{"type", "object"},
             {"required", {"configurationId"}},
             {"properties", {{"configurationId", {{"type", "string"}}}}}},
            tools::ToolPolicy::DesignGraphModification},
-          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
           {
               std::string const cid = args.value("configurationId", "");
               bool const ok = ctx.graph.activateConfiguration(cid);
               if (ok && ctx.captureViewport)
               {
-                  auto png = ctx.captureViewport(
-                    256, 256, "isometric", compute::ProjectionMode::Orthographic).png;
+                  auto png = co_await(ctx.captureViewport(256, 256, "isometric",
+                                                          compute::ProjectionMode::Orthographic))
+                               .png;
                   if (!png.empty())
                   {
                       ctx.graph.setConfigurationPreview(cid, std::move(png));
@@ -311,9 +312,9 @@ namespace gladius::design::detail
               if (ok)
               {
                   notifyDesignStateChanged(ctx, DesignPhase::BuildSystemConcepts);
-                  return nlohmann::json{{"success", true}, {"configurationId", cid}};
+                  co_return nlohmann::json{{"success", true}, {"configurationId", cid}};
               }
-              return {{"success", false},
+              co_return {{"success", false},
                       {"error",
                        unknownIdError("configurationId",
                                       cid,

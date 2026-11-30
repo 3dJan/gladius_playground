@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CadGates.h"
+#include "CoroutineFunctionTool.h"
 #include "DesignTools.h"
 #include "TodoStore.h"
 

@@ -237,8 +237,23 @@ namespace gladius
           std::uint32_t height,
           std::optional<compute::RenderCamera> camera = {},
           std::optional<compute::RenderSettingsSnapshot> settings = {});
+
+#if defined(GLADIUS_ENABLE_WEBGPU)
+        /// @brief Renders a WebGPU PNG thumbnail without blocking; drives GPU readback via
+        ///        coroutine yields, so it is usable from the single-threaded browser build.
+        [[nodiscard]] compute::AsyncTask<PlainImage> createThumbnailPngAsync(
+          std::uint32_t width,
+          std::uint32_t height,
+          std::optional<compute::RenderCamera> camera = {},
+          std::optional<compute::RenderSettingsSnapshot> settings = {});
+#endif
         /// @return The selected backend, or no value if no runtime/core is available.
         [[nodiscard]] std::optional<compute::ComputeBackendKind> getBackendKind() const noexcept;
+
+#if defined(GLADIUS_ENABLE_WEBGPU)
+        /// @brief Non-blocking WebGPU bounds probe; awaitable from the browser event loop.
+        [[nodiscard]] compute::AsyncTask<std::optional<compute::BoundsResult>> computeModelBoundsAsync();
+#endif
 
         /**
          * @brief Captures independent document data for background native 3MF serialization.

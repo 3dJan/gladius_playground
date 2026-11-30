@@ -315,7 +315,7 @@ namespace gladius::design::detail
               }
           });
 
-        registry.registerSyncTool(
+        design::registerCoroutineTool(registry,
           {"export_library_item",
            "Non-destructively export a reusable function from the active document into the user 3MF library without modifying the open document.",
            {{"type", "object"},
@@ -328,11 +328,11 @@ namespace gladius::design::detail
               {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}},
               {"overwrite", {{"type", "boolean"}}}}}},
            tools::ToolPolicy::ReadOnly},
-          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
           {
               if (!ctx.document || !ctx.document->getAssembly() || !ctx.document->get3mfModel())
               {
-                  return {{"success", false}, {"error", "No active document"}};
+                  co_return {{"success", false}, {"error", "No active document"}};
               }
               uint32_t const functionId = args.value("functionId", 0u);
               std::string const category = args.value("category", "");
@@ -341,7 +341,7 @@ namespace gladius::design::detail
               bool const overwrite = args.value("overwrite", false);
               if (functionId == 0 || category.empty() || name.empty())
               {
-                  return {{"success", false},
+                  co_return {{"success", false},
                           {"error", "functionId, category, and name are required"}};
               }
 
@@ -355,7 +355,7 @@ namespace gladius::design::detail
               }
               if (!functionExists)
               {
-                  return {{"success", false}, {"error", "Function ID not found in active document"}};
+                  co_return {{"success", false}, {"error", "Function ID not found in active document"}};
               }
 
               std::filesystem::path const targetDir = getUserLibraryDir() / category;
@@ -365,7 +365,7 @@ namespace gladius::design::detail
               {
                   // Naming the existing entry tells the model the goal is already met, so it moves on
                   // instead of retrying the export for several more turns.
-                  return {{"success", false},
+                  co_return {{"success", false},
                           {"error",
                            "Library item already exists at " + targetPath.string()
                              + ". The component is already reusable: import_library_item to use "
@@ -410,7 +410,7 @@ namespace gladius::design::detail
 
                   if (ctx.captureViewport)
                   {
-                      auto capture = ctx.captureViewport(
+                      auto capture = co_await ctx.captureViewport(
                         256, 256, "iso", compute::ProjectionMode::Orthographic);
                       auto & pngBytes = capture.png;
                       if (!pngBytes.empty())
@@ -435,7 +435,7 @@ namespace gladius::design::detail
                   }
                   std::filesystem::remove(tempPath, ec);
 
-                  return {{"success", true},
+                  co_return {{"success", true},
                           {"category", category},
                           {"name", name},
                           {"path", targetPath.string()},
@@ -443,7 +443,7 @@ namespace gladius::design::detail
               }
               catch (std::exception const & ex)
               {
-                  return {{"success", false}, {"error", ex.what()}};
+                  co_return {{"success", false}, {"error", ex.what()}};
               }
           });
 

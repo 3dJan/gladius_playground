@@ -1,6 +1,7 @@
 #include "ViewportFraming.h"
 
 #include "../Document.h"
+#include "IBoundsService.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,6 +45,47 @@ namespace gladius::compute
                              + "; the evaluation-domain fallback sets the capture scale.";
         }
         return result;
+    }
+
+    compute::AsyncTask<ViewportBounds> resolveViewportBoundsAsync(Document & document)
+    {
+        ViewportBounds result;
+        result.bounds = RenderBounds{.min = {-40.0f, -40.0f, -40.0f},
+                                     .max = {40.0f, 40.0f, 40.0f}};
+
+        try
+        {
+#if defined(GLADIUS_ENABLE_WEBGPU)
+            auto const probed = co_await document.computeModelBoundsAsync();
+#else
+            std::optional<compute::BoundsResult> probed;
+#endif
+            if (probed && probed->isUsable() && probed->modelBounds.has_value()
+                && probed->modelBounds->isValid())
+            {
+                result.bounds = *probed->modelBounds;
+                result.source = "model_bounds";
+                co_return result;
+            }
+
+            auto const bbox = document.computeBoundingBox();
+            RenderBounds const computedBounds{
+              .min = {bbox.min.x, bbox.min.y, bbox.min.z},
+              .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
+            if (computedBounds.isValid())
+            {
+                result.bounds = computedBounds;
+                result.source = "computed_bounding_box";
+                co_return result;
+            }
+            result.warning = "Model bounds were unavailable; the evaluation-domain fallback sets the capture scale.";
+        }
+        catch (std::exception const & ex)
+        {
+            result.warning = std::string("Model bounds lookup failed: ") + ex.what()
+                             + "; the evaluation-domain fallback sets the capture scale.";
+        }
+        co_return result;
     }
 
     OrthographicFrame fitOrthographicFrame(RenderCamera camera,

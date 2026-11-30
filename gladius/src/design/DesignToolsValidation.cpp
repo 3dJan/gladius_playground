@@ -306,7 +306,7 @@ namespace gladius::design::detail
 
     void registerDesignValidationTools(tools::ToolRegistry & registry, DesignToolContext & ctx)
     {
-        registry.registerSyncTool(
+        design::registerCoroutineTool(registry,
           {"capture_viewport",
            "Capture the current 3D viewport as a PNG image for visual assessment. Uses orthographic projection without AO or shadows by default for accurate geometric inspection. Returns framing metadata including scale and bounds provenance; a warning identifies fallback framing. Supports camera presets (isometric, front, back, left, right, top, bottom, side) and optional variant/nodeId preview recording.",
            {{"type", "object"},
@@ -325,15 +325,15 @@ namespace gladius::design::detail
               {"variant", {{"type", "string"}}},
               {"nodeId", {{"type", "string"}}}}}},
            tools::ToolPolicy::ReadOnly},
-          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
           {
               if (!ctx.captureViewport)
               {
-                  return {{"success", false}, {"error", "Viewport capture is not attached"}};
+                  co_return {{"success", false}, {"error", "Viewport capture is not attached"}};
               }
               if (ctx.maxViewportReviews != 0 && ctx.viewportReviewsUsed >= ctx.maxViewportReviews)
               {
-                  return {{"success", false},
+                  co_return {{"success", false},
                           {"error",
                            "Viewport review budget exhausted. Continue with set_program_snippet "
                            "and call finish_design; the geometry is already what you described."}};
@@ -353,7 +353,7 @@ namespace gladius::design::detail
               }
               if (!targetVariantId.empty() && ctx.graph.findVariant(targetVariantId) == nullptr)
               {
-                  return {{"success", false},
+                  co_return {{"success", false},
                           {"error",
                            unknownIdError("variant",
                                           targetVariantId,
@@ -376,7 +376,7 @@ namespace gladius::design::detail
               }
               else
               {
-                  return {{"success", false}, {"error", "Projection must be orthographic or perspective"}};
+                  co_return {{"success", false}, {"error", "Projection must be orthographic or perspective"}};
               }
               ViewportCaptureResult capture;
               bool fromCache = false;
@@ -393,7 +393,7 @@ namespace gladius::design::detail
               }
               if (!fromCache)
               {
-                  capture = ctx.captureViewport(w, h, cam, projectionMode);
+                  capture = co_await ctx.captureViewport(w, h, cam, projectionMode);
                   if (!capture.png.empty())
                   {
                       ctx.cache.viewportCache.push_back(
@@ -402,7 +402,7 @@ namespace gladius::design::detail
               }
               if (capture.png.empty())
               {
-                  return {{"success", false},
+                  co_return {{"success", false},
                           {"error", capture.error.empty() ? "Viewport capture returned empty image"
                                                           : capture.error}};
               }
@@ -585,12 +585,12 @@ namespace gladius::design::detail
               }
           });
 
-        registry.registerSyncTool(
+        design::registerCoroutineTool(registry,
           {"finish_design",
            "Run final deterministic validation and mark the design complete if valid.",
            {{"type", "object"}, {"properties", nlohmann::json::object()}},
            tools::ToolPolicy::DesignGraphModification},
-          [&ctx](nlohmann::json const &) -> nlohmann::json
+          [&ctx](nlohmann::json const &) -> coro::task<nlohmann::json>
           {
               // The document is the only thing that can prove something was actually built. Graph
               // bookkeeping and snippet compilation both succeed on a document that renders
@@ -621,7 +621,7 @@ namespace gladius::design::detail
                                               {"message", blocker.message},
                                               {"fix", blocker.fix}});
                       }
-                      return {{"success", false},
+                      co_return {{"success", false},
                               {"valid", false},
                               {"error", "The design does not render: " + renderFacts.blockersAsText()},
                               {"renderabilityBlockers", std::move(blockers)},
@@ -638,7 +638,7 @@ namespace gladius::design::detail
               auto const active = ctx.graph.activeConfiguration();
               if (!active.has_value())
               {
-                  return {{"success", false},
+                  co_return {{"success", false},
                           {"error",
                            "No active configuration to validate. Create one with "
                            "create_configuration (a selectedVariants entry for every design node), "
@@ -652,7 +652,7 @@ namespace gladius::design::detail
               if (!eval.deterministicWarnings.empty())
               {
                   notifyDesignStateChanged(ctx);
-                  return {{"success", false},
+                  co_return {{"success", false},
                           {"valid", false},
                           {"passed", eval.deterministicPassed},
                           {"warnings", eval.deterministicWarnings}};
@@ -687,7 +687,7 @@ namespace gladius::design::detail
                       std::vector<std::pair<std::string, nlohmann::json>> viewFraming;
                       for (char const * preset : {"isometric", "front", "top", "side"})
                       {
-                          auto capture = ctx.captureViewport(
+                          auto capture = co_await ctx.captureViewport(
                             512, 512, preset, compute::ProjectionMode::Orthographic);
                           if (!capture.png.empty())
                           {
@@ -725,7 +725,7 @@ namespace gladius::design::detail
                       if (visualLabels.empty() && visualVerdict.has_value()
                           && visualVerdict->available && !visualVerdict->passes)
                       {
-                          return {{"success", false},
+                          co_return {{"success", false},
                                   {"valid", false},
                                   {"error",
                                    "Visual inspection against reference image(s) failed: "
@@ -777,20 +777,20 @@ namespace gladius::design::detail
                                                       {"issues", visualVerdict->issues},
                                                       {"error", visualVerdict->error}};
                       }
-                      return failure;
+                      co_return failure;
                   }
               }
               notifyDesignStateChanged(ctx, DesignPhase::Complete);
               if (ctx.captureViewport)
               {
-                  auto png = ctx.captureViewport(
+                  auto png = co_await ctx.captureViewport(
                     256, 256, "isometric", compute::ProjectionMode::Orthographic).png;
                   if (!png.empty())
                   {
                       ctx.graph.setConfigurationPreview(active->id, std::move(png));
                   }
               }
-              return {{"success", true},
+              co_return {{"success", true},
                       {"valid", true},
                       {"phase", toString(ctx.graph.phase())},
                       {"passed", eval.deterministicPassed}};

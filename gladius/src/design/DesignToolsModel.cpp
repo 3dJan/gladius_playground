@@ -84,20 +84,21 @@ namespace gladius::design::detail
                         : nlohmann::json{{"success", false}, {"error", "No active transaction"}};
           });
 
-        registry.registerSyncTool(
+        design::registerCoroutineTool(registry,
           {"create_checkpoint",
            "Create a named design checkpoint of the current assembly.",
            {{"type", "object"},
             {"required", {"label"}},
             {"properties", {{"label", {{"type", "string"}}}, {"level", {{"type", "integer"}}}}}},
            tools::ToolPolicy::DesignGraphModification},
-          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
           {
               std::vector<std::byte> png;
               if (ctx.captureViewport)
               {
-                  png = ctx.captureViewport(
-                    256, 256, "isometric", compute::ProjectionMode::Orthographic).png;
+                  png = co_await(ctx.captureViewport(256, 256, "isometric",
+                                                    compute::ProjectionMode::Orthographic))
+                          .png;
               }
               std::string id;
               if (ctx.document && ctx.document->getAssembly())
@@ -115,7 +116,7 @@ namespace gladius::design::detail
                   id = ctx.checkpoints.createCheckpoint(
                     args.value("label", ""), args.value("level", 0), emptyAssembly, std::move(png));
               }
-              return {{"success", true}, {"checkpointId", id}};
+              co_return {{"success", true}, {"checkpointId", id}};
           });
 
         registry.registerSyncTool(
@@ -536,7 +537,7 @@ namespace gladius::design::detail
               }
           });
 
-        registry.registerSyncTool(
+        design::registerCoroutineTool(registry,
           {"set_program_snippets",
            "Apply multiple implicit geometry program snippets together in a single rebuild pass, "
            "optionally wiring the output chain and capturing a viewport preview in the same call.",
@@ -558,16 +559,16 @@ namespace gladius::design::detail
               {"width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1024}}},
               {"height", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1024}}}}}},
            tools::ToolPolicy::ModelModification},
-          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
           {
               if (!ctx.document || !ctx.document->getAssembly())
               {
-                  return {{"success", false}, {"error", "No active document"}};
+                  co_return {{"success", false}, {"error", "No active document"}};
               }
               if (!args.contains("snippets") || !args["snippets"].is_array()
                   || args["snippets"].empty())
               {
-                  return {{"success", false},
+                  co_return {{"success", false},
                           {"error", "snippets must be a non-empty array of snippet strings"}};
               }
 
@@ -595,7 +596,7 @@ namespace gladius::design::detail
               }
               if (combined.empty())
               {
-                  return {{"success", false}, {"error", "No non-empty snippets provided"}};
+                  co_return {{"success", false}, {"error", "No non-empty snippets provided"}};
               }
 
               try
@@ -615,7 +616,7 @@ namespace gladius::design::detail
                           {
                               errs.push_back({{"name", f.displayName}, {"message", f.message}});
                           }
-                          return {{"success", false},
+                          co_return {{"success", false},
                                   {"error", report.failed.front().message},
                                   {"failed", std::move(errs)},
                                   {"hint",
@@ -656,7 +657,7 @@ namespace gladius::design::detail
                       if (!readDomainPoint(args, "minPoint", minPoint)
                           || !readDomainPoint(args, "maxPoint", maxPoint))
                       {
-                          return {{"success", false},
+                          co_return {{"success", false},
                                   {"error", "minPoint and maxPoint must be [x,y,z] number arrays"}};
                       }
                       // Everything in this scope inspects or mutates the node graph, so it runs
@@ -728,7 +729,7 @@ namespace gladius::design::detail
                   }
                   if (!errors.empty())
                   {
-                      return {{"success", false},
+                      co_return {{"success", false},
                               {"error", errors.front()},
                               {"errors", errors},
                               {"appliedFunctions", appliedCount},
@@ -755,8 +756,7 @@ namespace gladius::design::detail
                       int const w = std::clamp(args.value("width", 512), 64, 1024);
                       int const h = std::clamp(args.value("height", 512), 64, 1024);
                       std::string const cam = args.value("camera", "isometric");
-                      auto const capture =
-                        ctx.captureViewport(w, h, cam, compute::ProjectionMode::Orthographic);
+                      auto const capture = co_await ctx.captureViewport(w, h, cam, compute::ProjectionMode::Orthographic);
                       if (!capture.png.empty())
                       {
                           ++ctx.viewportReviewsUsed;
@@ -775,11 +775,11 @@ namespace gladius::design::detail
                              capture});
                       }
                   }
-                  return res;
+                  co_return res;
               }
               catch (std::exception const & ex)
               {
-                  return {{"success", false}, {"error", ex.what()}};
+                  co_return {{"success", false}, {"error", ex.what()}};
               }
           });
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AsyncTask.h"
 #include "RenderContracts.h"
 
 #include <cstdint>
@@ -32,6 +33,9 @@ namespace gladius::compute
 
     /// @brief Resolve model bounds and retain whether an evaluation-domain fallback was needed.
     [[nodiscard]] ViewportBounds resolveViewportBounds(Document & document);
+
+    /// @brief Non-blocking variant usable from the single-threaded browser build.
+    [[nodiscard]] compute::AsyncTask<ViewportBounds> resolveViewportBoundsAsync(Document & document);
 
     /// @brief Fit an orthographic view plane around the projected bounds with a proportional margin.
     [[nodiscard]] OrthographicFrame fitOrthographicFrame(RenderCamera camera,

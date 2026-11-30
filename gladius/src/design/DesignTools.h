@@ -38,8 +38,9 @@ namespace gladius::design
         std::string error;
     };
 
-    /// @brief Callback for capturing the current 3D viewport with a typed projection mode
-    using ViewportCaptureCallback = std::function<ViewportCaptureResult(
+    /// @brief Callback for capturing the current 3D viewport with a typed projection mode.
+    /// Coroutines keep the capture awaitable in the single-threaded browser build.
+    using ViewportCaptureCallback = std::function<coro::task<ViewportCaptureResult>(
       int width,
       int height,
       std::string const & cameraPreset,
