@@ -60,6 +60,9 @@ namespace gladius::webgpu
         ProgramValidationResult validateShaderSource(std::string const & shaderSource);
 
       private:
+        /// @brief Compile on the calling thread. Runs on a large stack via validateShaderSource.
+        ProgramValidationResult validateShaderSourceOnCurrentThread(std::string const & shaderSource);
+
         std::shared_ptr<WebGPUComputeContext> m_context;
     };
 }

@@ -4,6 +4,7 @@
 #include "compute/RenderContracts.h"
 #include "nodes/Model.h"
 #include "webgpu/WebGPUComputeContext.h"
+#include "webgpu/WebGPULargeStackTask.h"
 #include "webgpu/WebGPUSdfShaderComposer.h"
 
 #ifdef Always
@@ -118,6 +119,21 @@ namespace gladius::webgpu
         return {.ok = false,
                 .message = "Blocking WebGPU program validation is not available in the browser build."};
 #else
+        // Dawn's resolver recurses once per expression nesting level, so the compile runs on a
+        // thread whose stack can hold the deepest shader a model can produce.
+        ProgramValidationResult result{.ok = false, .message = "WebGPU program validation did not run."};
+        WebGpuLargeStackTask{}.run(
+          [this, &shaderSource, &result]
+          {
+              result = validateShaderSourceOnCurrentThread(shaderSource);
+          });
+        return result;
+#endif
+    }
+
+    ProgramValidationResult
+    WebGPUProgramValidator::validateShaderSourceOnCurrentThread(std::string const & shaderSource)
+    {
         WebGPUComputeContext::DeviceLock const lock(*m_context);
         if (!m_context->isValid())
         {
@@ -193,6 +209,5 @@ namespace gladius::webgpu
                                                       : std::move(state->message)};
         }
         return {.ok = true};
-#endif
     }
 }

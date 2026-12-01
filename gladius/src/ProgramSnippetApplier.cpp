@@ -91,7 +91,11 @@ namespace gladius
             auto const parenOpen = line.find('(');
             auto parenClose = line.find(')');
 
-            if (signature.front() == '(')
+            if (signature.empty())
+            {
+                block.outputs.push_back(FunctionOutput::defaultOutput());
+            }
+            else if (signature.front() == '(')
             {
                 // Multi-output form: "(float shape, vec3 color) name(vec3 pos) {"
                 auto const closeReturnParen = signature.find(')');

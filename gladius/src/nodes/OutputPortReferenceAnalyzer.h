@@ -50,11 +50,32 @@ namespace gladius::nodes
         /// @return The number of references
         [[nodiscard]] size_t getReferenceCount(NodeId nodeId, PortName const & portName) const;
 
-        /// @brief Check if an output should be inlined (referenced exactly once)
+        /// @brief Check if an output should be inlined
+        ///
+        /// Inlining is only allowed for outputs that are referenced exactly once and whose
+        /// fully folded expression stays within the generator budgets below. Deeply nested
+        /// single expressions make shader compilers recurse until they exhaust the thread
+        /// stack, so over-budget outputs are emitted as variables instead.
         /// @param nodeId The node ID
         /// @param portName The output port name
         /// @return true if the output should be inlined
         [[nodiscard]] bool shouldInline(NodeId nodeId, PortName const & portName) const;
+
+        /// @brief Nesting depth of the fully folded expression of an inlinable output
+        /// @return The depth, 0 when the output is not inlined
+        [[nodiscard]] std::size_t getFoldDepth(NodeId nodeId, PortName const & portName) const;
+
+        /// @brief Length of the fully folded expression of an inlinable output
+        /// @return The number of characters, 0 when the output is not inlined
+        [[nodiscard]] std::size_t getFoldChars(NodeId nodeId, PortName const & portName) const;
+
+        /// @brief Maximum nesting depth of one inlined expression.
+        /// Shader compilers recurse once per level (measured ~0.9-2.3 KB per level in Dawn's
+        /// tint resolver), so this keeps a folded expression far below a worker thread stack.
+        inline static constexpr std::size_t MAX_INLINE_EXPRESSION_DEPTH = 16;
+
+        /// @brief Maximum length of one inlined expression in characters.
+        inline static constexpr std::size_t MAX_INLINE_EXPRESSION_CHARS = 640;
 
         /// @brief Check if a node is reachable from the End node
         /// @param nodeId The node ID
@@ -85,9 +106,22 @@ namespace gladius::nodes
         /// This efficiently identifies which nodes can influence the End node
         void markReachableNodes();
 
+        /// @brief Compute the folded depth/length of every single-use output port
+        ///
+        /// Runs in topological order, so a producer's metrics are known when its consumers are
+        /// visited. Ports whose fold would exceed the budgets are left unrecorded, which both
+        /// marks them as not inlinable and stops the fold from growing any further.
+        void computeFoldMetrics();
+
+        /// @brief Conservative text a single node adds to a folded expression
+        /// Covers the operator, parentheses and the explicit casts OpenCL emits per operation.
+        static constexpr std::size_t INLINE_NODE_TEXT_OVERHEAD = 24;
+
         Model * m_model = nullptr;
         std::map<PortReference, size_t> m_referenceCounts;
         std::map<PortReference, std::vector<PortReference>> m_consumers;
+        std::map<PortReference, std::size_t> m_foldDepths;
+        std::map<PortReference, std::size_t> m_foldChars;
         std::set<NodeId> m_reachableNodes;
         bool m_analyzed = false;
     };
