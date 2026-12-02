@@ -8,6 +8,7 @@
 #include "PermissionPolicy.h"
 #include "SteeringQueue.h"
 #include "providers/IAiProvider.h"
+#include "providers/RetryPolicy.h"
 #include "trace/AgentTrace.h"
 #include "../io/CancellationToken.h"
 #include "../tools/ToolExecutor.h"
@@ -39,6 +40,19 @@ namespace gladius::agent
         std::chrono::milliseconds maxWallTime{0};
         /// @brief False when the active model is known not to support vision/image inputs
         bool supportsVision = true;
+        /**
+         * @brief Turns a model may answer with nothing before the run fails; 0 fails at once.
+         * @details An empty answer is a provider fault rather than an agent decision, so it gets a
+         *          bounded number of extra turns instead of a failed run or a fake success.
+         */
+        std::size_t emptyAnswerRetries = 2;
+        /**
+         * @brief Delay to sit out before an empty-answer retry turn.
+         * @details Only `delay` is used here: the host shares one retry delay between the provider
+         *          retries and these retries, and it supplies it. Zero keeps the loop's own retries
+         *          immediate, which is what a headless host or test wants.
+         */
+        RetryPolicy retry{1, std::chrono::milliseconds(0)};
     };
 
     /// @brief Outcome of an AgentLoop execution

@@ -35,8 +35,6 @@ namespace gladius::agent
           "snippets you already sent.";
 
         constexpr std::size_t MAX_AUTONOMOUS_NUDGES = 3;
-        /// @brief An empty completion is a provider fault, so it gets a couple of retries
-        constexpr std::size_t MAX_EMPTY_COMPLETION_RETRIES = 2;
         constexpr std::size_t MAX_CONTEXT_OVERFLOW_RETRIES = 3;
 
         /// @brief Drops fenced code blocks, which carry code rather than prose to the user
@@ -466,7 +464,8 @@ namespace gladius::agent
             co_return TurnOutcome::End;
         }
 
-        coro::task<TurnOutcome> RunSession::handleEmptyCompletion(CompletionResponse const & response)
+        coro::task<TurnOutcome> RunSession::handleEmptyCompletion(CompletionResponse const & response,
+                                                                  std::string const & providerName)
         {
             if (!isEmptyCompletion(response))
             {
@@ -475,7 +474,7 @@ namespace gladius::agent
             // Nothing to act on: retry a bounded number of times, then report a failure. Ending
             // the run as "completed" here would leave the user with an empty document.
             ++m_result.emptyTurns;
-            bool const canRetry = m_emptyCompletionRetries < MAX_EMPTY_COMPLETION_RETRIES
+            bool const canRetry = m_emptyCompletionRetries < m_limits.emptyAnswerRetries
                                   && !becameDesignComplete() && turnBudgetAvailable();
             if (canRetry)
             {
@@ -484,6 +483,14 @@ namespace gladius::agent
                            {{"turnIndex", m_result.modelTurns},
                             {"retry", m_emptyCompletionRetries},
                             {"stopReason", response.stopReason}});
+                // Same endpoint, same request: asking again immediately usually lands in the
+                // same fault, so the shared retry delay is awaited first.
+                m_eventQueue.push(ProviderRetryEvent{
+                  providerName,
+                  m_emptyCompletionRetries + 1,
+                  m_limits.emptyAnswerRetries + 1,
+                  describeEmptyCompletion(response.stopReason, response.providerName)});
+                co_await waitForRetry(m_limits.retry.delay, m_cancellation);
                 m_conversation.appendUserText(
                   "Your last reply was empty and contained no tool call. Continue now: issue the "
                   "next tool calls as a single tool_use response, or call finish_design once the "
@@ -626,7 +633,7 @@ namespace gladius::agent
                 }
                 m_contextOverflowRetries = 0;
 
-                switch (co_await handleEmptyCompletion(response))
+                switch (co_await handleEmptyCompletion(response, providerName))
                 {
                     case TurnOutcome::Retry: continue;
                     case TurnOutcome::End: co_return finishRun();

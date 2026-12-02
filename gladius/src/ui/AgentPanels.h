@@ -142,6 +142,12 @@ namespace gladius::ui
         static constexpr int kDefaultThinkingTokens = 1024;
         /// @brief Local endpoints need minutes per turn, not the cloud-oriented 120 seconds
         static constexpr int kDefaultRequestTimeoutSeconds = 600;
+        /// @brief Attempts per provider before the fallback chain moves on; 1 means no retrying
+        static constexpr int kDefaultRetryAttempts = 3;
+        /// @brief Fixed wait between provider attempts, long enough for a rate limit to relax
+        static constexpr int kDefaultRetryDelaySeconds = 2;
+        /// @brief Turns a model may answer with nothing before the run fails
+        static constexpr int kDefaultEmptyAnswerRetries = 2;
         /// @brief Effort for the primary/leaf role: `Auto` inherits whatever the server defaults to
         static constexpr agent::ReasoningEffort kDefaultPrimaryReasoningEffort = agent::ReasoningEffort::Auto;
         /// @brief Effort for the orchestrator/problem-solver role, which is the hard-thinking pass
@@ -192,6 +198,23 @@ namespace gladius::ui
 
         void drainEvents();
         void startRun(std::string const & userPrompt);
+        /**
+         * @brief Starts the run machinery: candidates, providers, limits and the worker/coroutine.
+         * @param promptForKnowledge Prompt shown in the workflow and used for knowledge lookup
+         * @param appendUserMessage False when the failed prompt is already in the conversation, so
+         *                          retrying resumes without sending the same message twice.
+         */
+        void launchRun(std::string promptForKnowledge, bool appendUserMessage);
+        /// @brief Retry policy from settings: attempts per provider and the fixed wait between them
+        [[nodiscard]] agent::RetryPolicy retryPolicy() const noexcept;
+        /// @brief Turns the panel turns into loop limits, including the empty-answer retry budget
+        [[nodiscard]] agent::AgentLimits runLimits() const;
+        /// @brief Reports an automatic provider retry in the status line and drops stale stream text
+        void reportProviderRetry(agent::RetryNotice const & notice);
+        /// @brief True when a failed run can be resumed from the error line's Retry button
+        [[nodiscard]] bool isRetryAvailable() const;
+        /// @brief Resumes the run that failed on a provider problem, without a duplicate prompt
+        void retryFailedRun();
         /// @brief Submits the composer draft: starts a run, or steers the one already running
         void submitComposer();
         /// @brief Queues the composer draft as a steering message for the running session
@@ -520,6 +543,11 @@ namespace gladius::ui
         int m_maxOutputTokens = kDefaultMaxOutputTokens;
         int m_thinkingTokens = kDefaultThinkingTokens;
         int m_requestTimeoutSeconds = kDefaultRequestTimeoutSeconds;
+        /// @brief Provider attempts and the fixed wait between them when an endpoint does not answer
+        int m_retryAttempts = kDefaultRetryAttempts;
+        int m_retryDelaySeconds = kDefaultRetryDelaySeconds;
+        /// @brief Turns a model may answer with nothing before the run fails
+        int m_emptyAnswerRetries = kDefaultEmptyAnswerRetries;
         std::string m_cacheBreakpointMode = "auto";
         /// @brief Reasoning effort per role; the two roles can share a model and differ only here
         agent::ReasoningEffort m_primaryReasoningEffort = kDefaultPrimaryReasoningEffort;
@@ -576,6 +604,12 @@ namespace gladius::ui
         bool m_runWasStopped = false;
         mutable std::mutex m_leftoverSteersMutex;
         std::string m_lastError;
+        /// @brief Prompt of the last started run, kept so a failed run can be resumed
+        std::string m_lastRunPrompt;
+        /// @brief True when that prompt was already appended to the conversation
+        bool m_lastRunAppended = false;
+        /// @brief Automatic retry currently in flight, shown on the status line
+        std::string m_retryNotice;
         std::string m_lastToolError;
         std::string m_lastToolErrorHint;
         /// @brief Classified m_lastError, shown in the footer with a settings shortcut

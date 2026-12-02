@@ -38,6 +38,16 @@
   retries such a turn twice and then reports a classified error in the status line, pointing at the
   setting that fixes it. Turns cut off at the model output limit get the split-your-snippets hint
   even when no tool call followed them.
+- **Design Agent provider retries**: when a provider call fails for a transient reason (network or
+  timeout failure, HTTP 5xx, HTTP 429 rate limit), the Design Agent now retries that provider a
+  configurable number of times at a fixed delay before moving on to the next provider in the chain.
+  Settings ▸ Design Agent exposes **Provider retries**, **Retry delay** and **Empty answer retries**
+  (how often a model turn that answered nothing is nudged before the run is reported as failed).
+  Each attempt is shown in the status line ("Retry 2/3: OpenAI Main (HTTP 503 …)") and the final
+  error names how many attempts were made. If the whole run still fails, a **Retry** button appears
+  above the prompt card and resumes the failed request with the same prompt and attachments — the
+  draft stays in the card, so a fix (new key, different model) can be applied and applied before
+  retrying.
 - **Design Agent per-request tunables**: the settings section now exposes **Max output tokens**,
   **Thinking tokens** (hidden-reasoning budget), **Request timeout** and **Prompt cache** breakpoints
   (Auto / None / Tools / All), persisted with the other agent settings and applied to every provider

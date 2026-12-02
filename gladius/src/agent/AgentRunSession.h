@@ -93,7 +93,8 @@ namespace gladius::agent::detail
         // --- turn phases -----------------------------------------------------
         [[nodiscard]] coro::task<TurnOutcome>
         handleProviderFailure(CompletionResponse const & response, ContextBuildStats const & stats);
-        [[nodiscard]] coro::task<TurnOutcome> handleEmptyCompletion(CompletionResponse const & response);
+        [[nodiscard]] coro::task<TurnOutcome> handleEmptyCompletion(CompletionResponse const & response,
+                                                                  std::string const & providerName);
         [[nodiscard]] coro::task<TurnOutcome> finishTextOnlyTurn(bool truncated);
         [[nodiscard]] coro::task<TurnOutcome> executeToolCalls(std::vector<ToolCall> const & calls,
                                                               TurnContext const & turn,

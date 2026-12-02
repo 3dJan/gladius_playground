@@ -338,6 +338,53 @@ namespace gladius::ui
                     m_configManager->save();
                 }
             }
+            int retryAttempts = m_retryAttempts;
+            if (ImGui::SliderInt("Provider retries", &retryAttempts, 1, 10))
+            {
+                m_retryAttempts = retryAttempts;
+                if (m_configManager != nullptr)
+                {
+                    m_configManager->setValue<int>("Agent", "retryAttempts", m_retryAttempts);
+                    m_configManager->save();
+                }
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Attempts per provider when it does not answer (network drop, timeout, "
+                                  "HTTP 5xx or 429). 1 never retries; after the last attempt the next "
+                                  "fallback model is tried.");
+            }
+            int retryDelay = m_retryDelaySeconds;
+            if (ImGui::SliderInt("Retry delay", &retryDelay, 0, 120, "%d s"))
+            {
+                m_retryDelaySeconds = retryDelay;
+                if (m_configManager != nullptr)
+                {
+                    m_configManager->setValue<int>("Agent", "retryDelaySeconds", m_retryDelaySeconds);
+                    m_configManager->save();
+                }
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Fixed wait between provider attempts. Raise it for rate limited "
+                                  "endpoints, where an immediate retry just hits the same limit.");
+            }
+            int emptyAnswerRetries = m_emptyAnswerRetries;
+            if (ImGui::SliderInt("Empty answer retries", &emptyAnswerRetries, 0, 10))
+            {
+                m_emptyAnswerRetries = emptyAnswerRetries;
+                if (m_configManager != nullptr)
+                {
+                    m_configManager->setValue<int>(
+                      "Agent", "emptyAnswerRetries", m_emptyAnswerRetries);
+                    m_configManager->save();
+                }
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Extra model turns after the model answers with neither text nor a "
+                                  "tool call. 0 fails the run on the first empty answer.");
+            }
             int cacheModeIndex = 0;
             char const * cacheModes[] = {"Auto (Anthropic only)", "None", "Tools", "All",
                                          "End of conversation"};

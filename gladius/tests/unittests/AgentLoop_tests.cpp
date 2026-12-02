@@ -656,7 +656,8 @@ namespace gladius::agent::tests
         std::vector<FallbackProvider::Candidate> candidates;
         candidates.push_back(FallbackProvider::Candidate{"primary", std::move(primary)});
         candidates.push_back(FallbackProvider::Candidate{"secondary", std::move(secondary)});
-        FallbackProvider fallback(std::move(candidates));
+        FallbackProvider fallback(std::move(candidates),
+                                  RetryPolicy{1, std::chrono::milliseconds(0)});
 
         CompletionRequest req;
         io::CancellationToken cancel;

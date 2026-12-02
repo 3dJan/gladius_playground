@@ -108,9 +108,115 @@ namespace gladius::ui
 #endif
     } // namespace
 
+    agent::RetryPolicy AgentPanels::retryPolicy() const noexcept
+    {
+        return agent::RetryPolicy{m_retryAttempts,
+                                  std::chrono::milliseconds(m_retryDelaySeconds * 1000)};
+    }
+
+    agent::AgentLimits AgentPanels::runLimits() const
+    {
+        agent::AgentLimits limits = m_limits;
+        limits.emptyAnswerRetries
+          = static_cast<std::size_t>(std::max(0, m_emptyAnswerRetries));
+        limits.retry = retryPolicy();
+        return limits;
+    }
+
+    void AgentPanels::reportProviderRetry(agent::RetryNotice const & notice)
+    {
+        // The retry belongs on the status line: a run that looks frozen is what makes users stop a
+        // run that would have recovered by itself. The text the failed attempt already streamed has
+        // to go, because the retried stream re-emits it.
+        agent::ProviderRetryEvent ev;
+        ev.providerLabel = notice.providerLabel;
+        ev.attempt = notice.attempt;
+        ev.maxAttempts = notice.maxAttempts;
+        ev.error = notice.error;
+        m_eventQueue.push(std::move(ev));
+    }
+
     void AgentPanels::startRun(std::string const & userPrompt)
     {
         if (m_running.load() || (userPrompt.empty() && m_pendingImages.empty()))
+        {
+            return;
+        }
+        // Refuse before anything is consumed when no provider can answer: the panel shows why
+        // nothing started and the conversation keeps the prompt of the previous run.
+        if (!hasUsableModel())
+        {
+            std::string const text = "No provider or model is ready to answer";
+            m_lastError = text;
+            m_lastProviderError = agent::classifyErrorText(text, true);
+            return;
+        }
+
+        bool const appended = !userPrompt.empty() || !m_pendingImages.empty();
+        if (appended)
+        {
+            // A prompt that arrives after the design was finished extends the requirements: re-open
+            // the design so the new request is iterated on instead of being reported as done.
+            m_followUpRequest = m_graph.reopenForFollowUpRequest(userPrompt);
+
+            agent::Message msg;
+            msg.role = agent::MessageRole::User;
+            if (!userPrompt.empty())
+            {
+                msg.parts.emplace_back(agent::TextContent{userPrompt});
+            }
+            for (auto & img : m_pendingImages)
+            {
+                if (!img.comment.empty())
+                {
+                    msg.parts.emplace_back(agent::TextContent{
+                      "[Attached image '" + img.filename + "' comment: " + img.comment + "]"});
+                }
+                if (!img.bytes.empty())
+                {
+                    m_graph.addReferenceImage(
+                      userPrompt,
+                      img.comment.empty() ? img.filename : img.comment,
+                      img.bytes,
+                      img.mimeType.empty() ? "image/png" : img.mimeType);
+                }
+                if (m_imageViewer.isOpen() && m_imageViewer.currentKey() == img.previewKey)
+                {
+                    m_imageViewer.close();
+                }
+                msg.parts.emplace_back(
+                  agent::ImageContent{std::move(img.bytes), std::move(img.mimeType)});
+            }
+            m_pendingImages.clear();
+            m_conversation.append(std::move(msg));
+        }
+
+        // Kept for the Retry action: the prompt is already in the conversation, so a run that died
+        // on a provider problem is resumed rather than sent a second time.
+        m_lastRunPrompt = userPrompt;
+        m_lastRunAppended = appended;
+        launchRun(userPrompt, false);
+    }
+
+    void AgentPanels::retryFailedRun()
+    {
+        if (m_running.load() || !isRetryAvailable())
+        {
+            return;
+        }
+        // Resume rather than resend: the failed prompt is already the last user message of the
+        // conversation, so a second copy would ask the model the same thing twice.
+        launchRun(m_lastRunPrompt, !m_lastRunAppended);
+    }
+
+    bool AgentPanels::isRetryAvailable() const
+    {
+        return !m_running.load() && !m_lastError.empty() && !m_conversation.empty();
+    }
+
+    void AgentPanels::launchRun(std::string promptForKnowledge, bool appendUserMessage)
+    {
+        if (m_running.load())
         {
             return;
         }
@@ -124,8 +230,8 @@ namespace gladius::ui
         m_webRunTask.reset();
 #endif
 
-        // Refuse before anything is consumed when no provider can answer: the prompt stays in the
-        // field and the panel shows why nothing started.
+        // Refuse before anything else happens when no provider can answer: the prompt stays in the
+        // conversation and the panel shows why nothing started.
         if (!hasUsableModel())
         {
             std::string const text = "No provider or model is ready to answer";
@@ -133,11 +239,16 @@ namespace gladius::ui
             m_lastProviderError = agent::classifyErrorText(text, true);
             return;
         }
+        if (appendUserMessage)
+        {
+            m_conversation.appendUserText(promptForKnowledge);
+        }
 
         m_lastError.clear();
         m_lastToolError.clear();
         m_lastToolErrorHint.clear();
         m_lastProviderError = {};
+        m_retryNotice.clear();
         m_lastActivePhaseIndex = kWorkflowPhaseCount;
         m_pendingLimitKind.reset();
         m_pendingLimitError.clear();
@@ -170,39 +281,6 @@ namespace gladius::ui
             m_toolCtx->maxViewportReviews = m_limits.maxViewportReviews;
         }
 
-        // A prompt that arrives after the design was finished extends the requirements: re-open the
-        // design so the new request is iterated on instead of being reported as already done.
-        m_followUpRequest = m_graph.reopenForFollowUpRequest(userPrompt);
-
-        agent::Message msg;
-        msg.role = agent::MessageRole::User;
-        if (!userPrompt.empty())
-        {
-            msg.parts.emplace_back(agent::TextContent{userPrompt});
-        }
-        for (auto & img : m_pendingImages)
-        {
-            if (!img.comment.empty())
-            {
-                msg.parts.emplace_back(agent::TextContent{
-                  "[Attached image '" + img.filename + "' comment: " + img.comment + "]"});
-            }
-            if (!img.bytes.empty())
-            {
-                m_graph.addReferenceImage(
-                  userPrompt,
-                  img.comment.empty() ? img.filename : img.comment,
-                  img.bytes,
-                  img.mimeType.empty() ? "image/png" : img.mimeType);
-            }
-            if (m_imageViewer.isOpen() && m_imageViewer.currentKey() == img.previewKey)
-            {
-                m_imageViewer.close();
-            }
-            msg.parts.emplace_back(agent::ImageContent{std::move(img.bytes), std::move(img.mimeType)});
-        }
-        m_pendingImages.clear();
-        m_conversation.append(std::move(msg));
         m_uiGraph = m_graph;
         m_uiTodos = m_todos;
         {
@@ -249,7 +327,7 @@ namespace gladius::ui
                            m_primaryReasoningEffort,
                            m_requestTimeoutSeconds,
                            m_cacheBreakpointMode);
-        std::string const promptForKnowledge = userPrompt;
+        agent::RetryPolicy const runRetryPolicy = this->retryPolicy();
 
 #ifdef __EMSCRIPTEN__
         m_webRunTask = runAgentWeb(std::move(selections),
@@ -272,6 +350,7 @@ namespace gladius::ui
            orchestratorCandidates = std::move(orchestratorCandidates),
            legacyCfg = std::move(legacyCfg),
            legacyProviderIdx,
+           runRetryPolicy,
            promptForKnowledge = std::move(promptForKnowledge)]() {
               std::vector<agent::FallbackProvider::Candidate> candidates;
               for (auto & rc : resolvedCandidates)
@@ -287,7 +366,11 @@ namespace gladius::ui
                     legacyCfg.model, makeProvider(apiType, std::move(legacyCfg))});
               }
 
-              agent::FallbackProvider provider(std::move(candidates));
+              agent::FallbackProvider provider(std::move(candidates),
+                                               runRetryPolicy,
+                                               [this](agent::RetryNotice const & notice) {
+                                                   reportProviderRetry(notice);
+                                               });
               std::unique_ptr<agent::FallbackProvider> orchestratorProvider;
               if (!orchestratorCandidates.empty())
               {
@@ -297,10 +380,14 @@ namespace gladius::ui
                       orchCands.push_back(agent::FallbackProvider::Candidate{
                         rc.label, makeProvider(rc.apiType, std::move(rc.config))});
                   }
-                  orchestratorProvider =
-                    std::make_unique<agent::FallbackProvider>(std::move(orchCands));
+                  orchestratorProvider = std::make_unique<agent::FallbackProvider>(
+                    std::move(orchCands),
+                    runRetryPolicy,
+                    [this](agent::RetryNotice const & notice) {
+                        reportProviderRetry(notice);
+                    });
               }
-              agent::AgentLimits runLimits = m_limits;
+              agent::AgentLimits runLimits = this->runLimits();
               if (!selections.empty())
               {
                   auto const & primarySel = selections.front();
@@ -487,8 +574,12 @@ namespace gladius::ui
             }
         };
 
-        agent::FallbackProvider provider(std::move(providerCandidates));
-        agent::AgentLimits runLimits = m_limits;
+        agent::FallbackProvider provider(std::move(providerCandidates),
+                                         retryPolicy(),
+                                         [this](agent::RetryNotice const & notice) {
+                                             reportProviderRetry(notice);
+                                         });
+        agent::AgentLimits runLimits = this->runLimits();
         if (!selections.empty())
         {
             auto const & primarySel = selections.front();
@@ -554,7 +645,10 @@ namespace gladius::ui
                 orchCands.push_back(agent::FallbackProvider::Candidate{
                   rc.label, makeProvider(rc.apiType, std::move(rc.config))});
             }
-            orchestratorProvider = std::make_unique<agent::FallbackProvider>(std::move(orchCands));
+            orchestratorProvider = std::make_unique<agent::FallbackProvider>(
+              std::move(orchCands),
+              retryPolicy(),
+              [this](agent::RetryNotice const & notice) { reportProviderRetry(notice); });
         }
         auto * trace = m_liveTraceRecorder.get();
         agent::AgentRunResult const runResult = co_await loop.run(

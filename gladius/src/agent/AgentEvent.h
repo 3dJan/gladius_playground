@@ -87,6 +87,22 @@ namespace gladius::agent
         std::size_t used = 0;
     };
 
+    /**
+     * @brief A provider that did not answer is about to be asked again.
+     * @details Retrying is invisible work unless it is reported: without it a transient endpoint
+     *          failure looks like one extremely slow model turn, which is when users stop a run
+     *          that would have recovered on its own.
+     */
+    struct ProviderRetryEvent
+    {
+        std::string providerLabel;
+        /// @brief Attempt that is about to run, the first retry being 2
+        std::size_t attempt = 0;
+        std::size_t maxAttempts = 0;
+        /// @brief Classified reason the previous attempt failed
+        ProviderError error;
+    };
+
     using AgentEvent = std::variant<TextDeltaEvent,
                                     ToolCallStartedEvent,
                                     ToolCallCompletedEvent,
@@ -96,7 +112,8 @@ namespace gladius::agent
                                     UserDecisionRequiredEvent,
                                     AgentCompletedEvent,
                                     AgentFailedEvent,
-                                    AgentLimitReachedEvent>;
+                                    AgentLimitReachedEvent,
+                                    ProviderRetryEvent>;
 
     /// @brief Thread-safe queue passing agent worker events to the UI/render thread
     class AgentEventQueue

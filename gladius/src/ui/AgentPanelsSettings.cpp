@@ -120,6 +120,18 @@ namespace gladius::ui
         m_requestTimeoutSeconds = std::max(1,
           m_configManager->getValue<int>(
             "Agent", "requestTimeoutSeconds", kDefaultRequestTimeoutSeconds));
+        m_retryAttempts = std::clamp(
+          m_configManager->getValue<int>("Agent", "retryAttempts", kDefaultRetryAttempts), 1, 10);
+        m_retryDelaySeconds = std::clamp(
+          m_configManager->getValue<int>(
+            "Agent", "retryDelaySeconds", kDefaultRetryDelaySeconds),
+          0,
+          120);
+        m_emptyAnswerRetries = std::clamp(
+          m_configManager->getValue<int>(
+            "Agent", "emptyAnswerRetries", kDefaultEmptyAnswerRetries),
+          0,
+          10);
         m_cacheBreakpointMode = m_configManager->getValue<std::string>("Agent", "cacheBreakpoints", "auto");
         m_primaryReasoningEffort = agent::reasoningEffortFromString(m_configManager->getValue<std::string>(
           "Agent", "primaryReasoningEffort", agent::toString(kDefaultPrimaryReasoningEffort)));

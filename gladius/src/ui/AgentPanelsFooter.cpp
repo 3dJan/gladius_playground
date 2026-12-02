@@ -172,6 +172,10 @@ namespace gladius::ui
             {
                 buttonsWidth += buttonGap + buttonWidth("Configure providers");
             }
+            if (!m_lastError.empty() && isRetryAvailable())
+            {
+                buttonsWidth += buttonGap + buttonWidth(ICON_FA_SYNC " Retry");
+            }
             float const textWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - buttonGap - buttonsWidth);
             float const lines = static_cast<float>(
               std::max<std::size_t>(1u, agentWidgets::measureWrappedLines(activeError.c_str(), textWidth).size()));
@@ -239,8 +243,14 @@ namespace gladius::ui
         }
         else if (running)
         {
+            // A retry is the most useful thing the status line can report: without it a stalled
+            // endpoint looks like one endless model turn.
+            if (!m_retryNotice.empty())
+            {
+                ImGui::TextColored(colorWarn(), "%s %s", ICON_FA_SYNC, m_retryNotice.c_str());
+            }
             // The notch glyph is the activity mark; it is static, the text names the operation.
-            if (!m_activeToolName.empty())
+            else if (!m_activeToolName.empty())
             {
                 ImGui::TextColored(colorInfo(),
                                    "%s %s",
@@ -471,12 +481,28 @@ namespace gladius::ui
             }
         }
         ImGui::SameLine();
+        if (isFatal && isRetryAvailable())
+        {
+            // Resume the failed run rather than resend the prompt: the prompt is already the last
+            // user message, so the user only has to say "try again" to the provider.
+            if (ImGui::SmallButton(ICON_FA_SYNC " Retry##run"))
+            {
+                retryFailedRun();
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Runs the last prompt again on the same conversation.\n%s",
+                                  errorSummary().c_str());
+            }
+        }
+        ImGui::SameLine();
         if (ImGui::SmallButton("Dismiss##err"))
         {
             m_lastError.clear();
             m_lastToolError.clear();
             m_lastToolErrorHint.clear();
             m_lastProviderError = {};
+            m_retryNotice.clear();
         }
     }
 
@@ -488,6 +514,10 @@ namespace gladius::ui
         m_lastToolError.clear();
         m_lastToolErrorHint.clear();
         m_lastProviderError = {};
+        m_retryNotice.clear();
+        // Nothing is left to resume once the conversation is gone.
+        m_lastRunPrompt.clear();
+        m_lastRunAppended = false;
         m_pendingLimitKind.reset();
         m_pendingLimitError.clear();
         m_pendingLimitUsed = 0;

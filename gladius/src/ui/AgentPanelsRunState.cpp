@@ -207,6 +207,10 @@ namespace gladius::ui
             {
                 m_activeToolName.clear();
                 m_streamingBuffer.clear();
+                m_retryNotice.clear();
+                // The run answered on its own, so there is nothing left to retry.
+                m_lastRunPrompt.clear();
+                m_lastRunAppended = false;
                 m_lastAgentMessage = ac->summary;
                 m_awaitingUserReply = ac->awaitingUserReply;
                 saveSessionState();
@@ -221,12 +225,24 @@ namespace gladius::ui
                 m_pendingLimitError = lim->error;
                 m_pendingLimitUsed = lim->used;
             }
+            else if (auto const * pr = std::get_if<agent::ProviderRetryEvent>(&ev))
+            {
+                // The retry is what the run is doing right now, so it belongs on the status line.
+                // The failed attempt's streamed text has to go: the retried stream re-emits it.
+                m_streamingBuffer.clear();
+                m_activeToolName.clear();
+                m_retryNotice = "Retry " + std::to_string(pr->attempt) + "/"
+                              + std::to_string(pr->maxAttempts) + ": "
+                              + (pr->providerLabel.empty() ? "provider" : pr->providerLabel)
+                              + (pr->error.message.empty() ? "" : (" (" + pr->error.message + ")"));
+            }
             else if (auto const * af = std::get_if<agent::AgentFailedEvent>(&ev))
             {
                 m_activeToolName.clear();
                 m_lastError = af->error;
                 m_lastProviderError = af->errorInfo;
                 m_streamingBuffer.clear();
+                m_retryNotice.clear();
                 saveSessionState();
             }
         }
