@@ -7,6 +7,8 @@
 #include "agent/providers/ProviderProfile.h"
 
 #include <gtest/gtest.h>
+#include <chrono>
+#include <queue>
 #include <utility>
 #include <vector>
 
@@ -55,6 +57,36 @@ namespace gladius::agent::tests
                     onEvent(ev, data);
                 }
                 return nextResponse;
+            }
+        };
+
+        /// @brief Provider stub that answers from a script and counts its calls
+        class ScriptedProvider final : public IAiProvider
+        {
+          public:
+            std::queue<CompletionResponse> responses;
+            std::size_t calls = 0;
+
+            std::string name() const override
+            {
+                return "scripted";
+            }
+
+            coro::task<CompletionResponse>
+            complete(CompletionRequest const &,
+                     TextDeltaCallback,
+                     io::CancellationToken const &) override
+            {
+                ++calls;
+                if (responses.empty())
+                {
+                    co_return CompletionResponse{
+                      {}, {}, "", false, "HTTP 503: no answer",
+                      classifyHttpError(503, "no answer", false)};
+                }
+                auto resp = std::move(responses.front());
+                responses.pop();
+                co_return resp;
             }
         };
     } // namespace
@@ -714,6 +746,165 @@ namespace gladius::agent::tests
         // Assert
         EXPECT_FALSE(res.success);
         EXPECT_EQ(res.errorInfo.kind, ProviderErrorKind::NotConfigured);
+    }
+
+    TEST(FallbackProvider, Complete_NetworkErrorThenSuccess_RetriesSameProvider)
+    {
+        // Arrange
+        auto first = std::make_unique<ScriptedProvider>();
+        ScriptedProvider * firstSeen = first.get();
+        firstSeen->responses.push(
+          CompletionResponse{{}, {}, "", false, "HTTP 503: upstream unavailable"});
+        firstSeen->responses.push(CompletionResponse{"Answer", {}, "stop", true, ""});
+        auto second = std::make_unique<ScriptedProvider>();
+        ScriptedProvider * secondSeen = second.get();
+
+        std::vector<FallbackProvider::Candidate> cands;
+        cands.push_back({"primary", std::move(first)});
+        cands.push_back({"backup", std::move(second)});
+        FallbackProvider provider(std::move(cands),
+                                  RetryPolicy{3, std::chrono::milliseconds(0)});
+        CompletionRequest req;
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = coro::sync_wait(provider.complete(req, nullptr, cancel));
+
+        // Assert
+        EXPECT_TRUE(res.success);
+        EXPECT_EQ(res.text, "Answer");
+        EXPECT_EQ(firstSeen->calls, 2);
+        EXPECT_EQ(secondSeen->calls, 0);
+    }
+
+    TEST(FallbackProvider, Complete_NonRetryableError_MovesToNextCandidate)
+    {
+        // Arrange
+        auto first = std::make_unique<ScriptedProvider>();
+        ScriptedProvider * firstSeen = first.get();
+        firstSeen->responses.push(
+          CompletionResponse{{}, {}, "", false, "HTTP 401: Incorrect API key provided"});
+        auto second = std::make_unique<ScriptedProvider>();
+        ScriptedProvider * secondSeen = second.get();
+        secondSeen->responses.push(CompletionResponse{"Saved", {}, "stop", true, ""});
+
+        std::vector<FallbackProvider::Candidate> cands;
+        cands.push_back({"primary", std::move(first)});
+        cands.push_back({"backup", std::move(second)});
+        FallbackProvider provider(std::move(cands),
+                                  RetryPolicy{3, std::chrono::milliseconds(0)});
+        CompletionRequest req;
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = coro::sync_wait(provider.complete(req, nullptr, cancel));
+
+        // Assert
+        EXPECT_TRUE(res.success);
+        EXPECT_EQ(res.text, "Saved");
+        EXPECT_EQ(firstSeen->calls, 1);
+        EXPECT_EQ(secondSeen->calls, 1);
+    }
+
+    TEST(FallbackProvider, Complete_RetriesExhausted_ReportsEveryCandidateWithAttempts)
+    {
+        // Arrange
+        auto first = std::make_unique<ScriptedProvider>();
+        ScriptedProvider * firstSeen = first.get();
+        auto second = std::make_unique<ScriptedProvider>();
+        ScriptedProvider * secondSeen = second.get();
+
+        std::vector<FallbackProvider::Candidate> cands;
+        cands.push_back({"primary", std::move(first)});
+        cands.push_back({"backup", std::move(second)});
+        FallbackProvider provider(std::move(cands),
+                                  RetryPolicy{2, std::chrono::milliseconds(0)});
+        CompletionRequest req;
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = coro::sync_wait(provider.complete(req, nullptr, cancel));
+
+        // Assert
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(firstSeen->calls, 2);
+        EXPECT_EQ(secondSeen->calls, 2);
+        EXPECT_NE(res.error.find("primary: HTTP 503: no answer (after 2 attempts)"),
+                  std::string::npos);
+        EXPECT_NE(res.error.find("backup: HTTP 503: no answer (after 2 attempts)"),
+                  std::string::npos);
+        EXPECT_EQ(res.errorInfo.kind, ProviderErrorKind::Network);
+    }
+
+    TEST(FallbackProvider, Complete_RetryDisabled_MakesOneAttemptPerCandidate)
+    {
+        // Arrange
+        auto first = std::make_unique<ScriptedProvider>();
+        ScriptedProvider * firstSeen = first.get();
+        auto second = std::make_unique<ScriptedProvider>();
+        ScriptedProvider * secondSeen = second.get();
+
+        std::vector<FallbackProvider::Candidate> cands;
+        cands.push_back({"primary", std::move(first)});
+        cands.push_back({"backup", std::move(second)});
+        FallbackProvider provider(std::move(cands),
+                                  RetryPolicy{1, std::chrono::milliseconds(0)});
+        CompletionRequest req;
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = coro::sync_wait(provider.complete(req, nullptr, cancel));
+
+        // Assert
+        EXPECT_FALSE(res.success);
+        EXPECT_EQ(firstSeen->calls, 1);
+        EXPECT_EQ(secondSeen->calls, 1);
+        EXPECT_EQ(res.error.find("attempts"), std::string::npos);
+    }
+
+    TEST(FallbackProvider, Complete_RetryNotice_ReportsAttemptAndProvider)
+    {
+        // Arrange
+        auto first = std::make_unique<ScriptedProvider>();
+        std::vector<RetryNotice> notices;
+        std::vector<FallbackProvider::Candidate> cands;
+        cands.push_back({"primary", std::move(first)});
+        FallbackProvider provider(std::move(cands),
+                                  RetryPolicy{3, std::chrono::milliseconds(0)},
+                                  [&notices](RetryNotice const & notice) {
+                                      notices.push_back(notice);
+                                  });
+        CompletionRequest req;
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = coro::sync_wait(provider.complete(req, nullptr, cancel));
+
+        // Assert
+        EXPECT_FALSE(res.success);
+        ASSERT_EQ(notices.size(), 2u);
+        EXPECT_EQ(notices[0].providerLabel, "primary");
+        EXPECT_EQ(notices[0].attempt, 2u);
+        EXPECT_EQ(notices[0].maxAttempts, 3u);
+        EXPECT_EQ(notices[0].error.kind, ProviderErrorKind::Network);
+        EXPECT_EQ(notices[1].attempt, 3u);
+    }
+
+    TEST(RetryPolicy, IsRetryableError_TransientKindsOnly)
+    {
+        // Assert
+        EXPECT_TRUE(isRetryableError(ProviderErrorKind::Network));
+        EXPECT_TRUE(isRetryableError(ProviderErrorKind::Timeout));
+        EXPECT_TRUE(isRetryableError(ProviderErrorKind::RateLimited));
+        EXPECT_FALSE(isRetryableError(ProviderErrorKind::InvalidApiKey));
+        EXPECT_FALSE(isRetryableError(ProviderErrorKind::ModelNotFound));
+        EXPECT_FALSE(isRetryableError(ProviderErrorKind::ContextLengthExceeded));
+        EXPECT_FALSE(isRetryableError(ProviderErrorKind::None));
+        EXPECT_FALSE(isRetryableError(ProviderError{}));
+        // A gateway failure has to be retryable through the classifier the providers use.
+        EXPECT_TRUE(isRetryableError(classifyHttpError(503, "upstream down", false)));
+        EXPECT_TRUE(isRetryableError(classifyHttpError(429, "slow down", false)));
+        EXPECT_FALSE(isRetryableError(classifyHttpError(401, "bad key", false)));
     }
 
     TEST(ProviderProfile, IsModelAvailable_LocalAndApiKeyAndFreeOpenRouter_FiltersCorrectly)

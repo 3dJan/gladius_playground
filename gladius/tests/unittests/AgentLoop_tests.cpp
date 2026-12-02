@@ -650,14 +650,15 @@ namespace gladius::agent::tests
         // Arrange
         auto primary = std::make_unique<ScriptedProvider>();
         primary->responses.push(CompletionResponse{{}, {}, "", false, "HTTP 429 rate limit"});
+        primary->responses.push(CompletionResponse{{}, {}, "", false, "HTTP 429 rate limit"});
         auto secondary = std::make_unique<ScriptedProvider>();
         secondary->responses.push(CompletionResponse{"Recovered via fallback", {}, "stop", true, ""});
 
         std::vector<FallbackProvider::Candidate> candidates;
         candidates.push_back(FallbackProvider::Candidate{"primary", std::move(primary)});
         candidates.push_back(FallbackProvider::Candidate{"secondary", std::move(secondary)});
-        FallbackProvider fallback(std::move(candidates),
-                                  RetryPolicy{1, std::chrono::milliseconds(0)});
+        // Two attempts on the primary, no wait: the point here is that the chain still moves on.
+        FallbackProvider fallback(std::move(candidates), RetryPolicy{2, std::chrono::milliseconds(0)});
 
         CompletionRequest req;
         io::CancellationToken cancel;
@@ -1062,6 +1063,78 @@ namespace gladius::agent::tests
         EXPECT_EQ(failedEvent->errorInfo.kind, ProviderErrorKind::MalformedResponse);
         EXPECT_NE(failedEvent->errorInfo.message.find("output limit"), std::string::npos);
         EXPECT_NE(failedEvent->errorInfo.hint.find("max output tokens"), std::string::npos);
+    }
+
+    TEST(AgentLoop, Run_EmptyAnswerRetriesConfiguredToZero_FailsOnFirstEmptyAnswer)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{"", {}, "", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a housing");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.emptyAnswerRetries = 0;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert
+        EXPECT_FALSE(res.completed);
+        EXPECT_EQ(res.error, "Model returned an empty answer");
+        EXPECT_EQ(res.emptyTurns, 1u);
+        EXPECT_EQ(provider.capturedRequests.size(), 1u);
+    }
+
+    TEST(AgentLoop, Run_EmptyAnswerRetriesRaised_RecoversWithinConfiguredBudget)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        for (int i = 0; i < 3; ++i)
+        {
+            provider.responses.push(CompletionResponse{"", {}, "", true, ""});
+        }
+        provider.responses.push(CompletionResponse{"Done", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a housing");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.emptyAnswerRetries = 3;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: the default budget of 2 would have failed the run after the third empty answer.
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(res.emptyTurns, 3u);
+        auto events = queue.drain();
+        std::size_t retryEvents = 0;
+        for (auto const & ev : events)
+        {
+            if (std::get_if<ProviderRetryEvent>(&ev) != nullptr)
+            {
+                ++retryEvents;
+            }
+        }
+        EXPECT_EQ(retryEvents, 3u);
     }
 
     TEST(AgentLoop, Run_EmptyCompletionWithoutTruncation_FailsWithUnknownStopReason)
