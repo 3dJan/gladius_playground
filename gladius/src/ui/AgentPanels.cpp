@@ -250,21 +250,16 @@ namespace gladius::ui
                                         {"height", clampedH},
                                         {"mmPerPixel", frame.mmPerPixel},
                                         {"orthographicWidthMm", frame.widthMm},
-                                        {"orthographicHeightMm", frame.heightMm},
-                                        {"boundsSource", viewportBounds.source}};
+                                        {"orthographicHeightMm", frame.heightMm}};
                   }
                   else
                   {
                       result.framing = {{"projection", "perspective"},
                                         {"width", clampedW},
                                         {"height", clampedH},
-                                        {"scale", "depth-dependent"},
-                                        {"boundsSource", viewportBounds.source}};
+                                        {"scale", "depth-dependent"}};
                   }
-                  if (!viewportBounds.warning.empty())
-                  {
-                      result.framing["warning"] = viewportBounds.warning;
-                  }
+                  result.framing.update(viewportBounds.toJson());
                   renderSettings.flags = compute::RENDER_FLAG_DISABLE_AO |
                                          compute::RENDER_FLAG_DISABLE_SHADOWS |
                                          compute::RENDER_FLAG_ENABLE_TRANSLUCENCY;
@@ -277,6 +272,14 @@ namespace gladius::ui
                   auto const png = m_document->createThumbnailPng(
                     clampedW, clampedH, renderCam, renderSettings);
 #endif
+                  // The renderer may have framed the capture with a clipped or fallback box; the
+                  // reason belongs next to the image so the model can fix the extent.
+                  if (auto const captureFailure = m_document->getCaptureBoundsFailure();
+                      captureFailure.has_value())
+                  {
+                      result.framing.update(captureFailure->toJson());
+                      result.framing["boundsAuthoritative"] = false;
+                  }
                   if (png.data.empty())
                   {
                       result.error = "Viewport renderer returned an empty PNG image";

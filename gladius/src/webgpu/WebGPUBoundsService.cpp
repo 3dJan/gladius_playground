@@ -159,6 +159,23 @@ namespace gladius::webgpu
             return result;
         }
 
+        /// @brief True when re-running the probe for the same model would give the same answer.
+        /// @details The classification outcomes come out of the sampled grid, so caching them keeps
+        ///          an unbounded model from paying a full probe on every capture. Submission and
+        ///          device failures stay uncached so the next request can succeed.
+        [[nodiscard]] bool isCacheableOutcome(compute::BoundsResult const & result) noexcept
+        {
+            switch (result.errorCode)
+            {
+            case compute::BoundsErrorCode::DomainClipped:
+            case compute::BoundsErrorCode::NoSurface:
+            case compute::BoundsErrorCode::NoFiniteDomain:
+                return true;
+            default:
+                return result.status == compute::BoundsResultStatus::Ready;
+            }
+        }
+
         void cancelResult(compute::BoundsResult & result)
         {
             result.status = compute::BoundsResultStatus::Cancelled;
@@ -622,7 +639,7 @@ namespace gladius::webgpu
                         {
                             m_errorMessage = m_result->diagnostics.message;
                         }
-                        if (m_publish && m_result->status == compute::BoundsResultStatus::Ready)
+                        if (m_publish && isCacheableOutcome(*m_result))
                         {
                             m_publish(*m_result);
                         }
@@ -711,8 +728,11 @@ namespace gladius::webgpu
       compute::RenderFreshnessStamp const & freshness) const noexcept
     {
         std::scoped_lock lock{m_state->mutex};
+        // Terminal-but-unusable outcomes are cached too, so a caller can ask why the extent is not
+        // trustworthy. Every consumer still has to check isUsable() before using the bounds.
         if (!m_state->cachedResult.has_value() ||
-            !m_state->cachedResult->isCurrentFor(freshness))
+            !m_state->cachedResult->isTerminal() ||
+            !m_state->cachedResult->freshness.hasSameModelGeneration(freshness))
         {
             return std::nullopt;
         }

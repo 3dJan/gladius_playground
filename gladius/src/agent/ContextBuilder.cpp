@@ -337,6 +337,12 @@ namespace gladius::agent
         {
             live << "- THE MODEL DOES NOT RENDER YET: " << snapshot.renderabilitySummary << "\n";
         }
+        // The scene renders, but the extent is not trusted: the geometry is cut off at the edge of
+        // the evaluation domain, so every screenshot looks clean while features are missing.
+        if (!snapshot.renderWarningSummary.empty())
+        {
+            live << "- MODEL WARNING: " << snapshot.renderWarningSummary << "\n";
+        }
         if (!snapshot.requirementChangesSummary.empty())
         {
             live << "- USER REQUIREMENT CHANGES (update your plan accordingly):\n"

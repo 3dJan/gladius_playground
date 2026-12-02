@@ -2,9 +2,12 @@
 
 #include "types.h"
 
+#include "../compute/BoundsFailure.h"
+
 #include <lib3mf_implicit.hpp>
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,7 +50,12 @@ namespace gladius::design
         std::array<double, 6> boundsMinMax{};
         /// @brief True when `modelBounds` was measured numerically, so gates can use it without re-probing
         bool boundsNumeric{};
+        /// @brief Structured explanation of a bounds probe that cannot be trusted, filled only
+        /// when the probe reported a failing or clipped outcome.
+        std::optional<compute::BoundsFailureDiagnostic> boundsFailure;
         std::vector<RenderabilityBlocker> blockers;
+        /// @brief Conditions the model should change that do not stop the scene from rendering.
+        std::vector<RenderabilityBlocker> warnings;
 
         [[nodiscard]] bool isRenderable() const
         {
@@ -56,6 +64,9 @@ namespace gladius::design
 
         /// @brief Blockers as "code: message -> fix" lines, for tool output and the context line.
         [[nodiscard]] std::string blockersAsText() const;
+        /// @brief Warnings in the same layout as the blockers.
+        [[nodiscard]] std::string warningsAsText() const;
+
     };
 
     /**
@@ -74,6 +85,14 @@ namespace gladius::design
      *          reaches it.
      */
     [[nodiscard]] bool isRootShapeConsumed(Document * document);
+
+    /**
+     * @brief Adds the "out_of_bounds" warning that explains an untrusted model extent.
+     * @details Kept separate from the probe so the wording is testable and so callers that already
+     *          have a diagnostic (a capture fallback, for instance) report it the same way.
+     */
+    void applyBoundsWarning(RenderabilityFacts & facts,
+                            compute::BoundsFailureDiagnostic const & failure);
 
     /**
      * @brief Collects the renderability facts of the document's current 3MF model.

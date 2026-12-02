@@ -10,39 +10,109 @@
 
 namespace gladius::compute
 {
-    ViewportBounds resolveViewportBounds(Document & document)
+    namespace
     {
-        ViewportBounds result;
-        result.bounds = RenderBounds{.min = {-40.0f, -40.0f, -40.0f},
-                                     .max = {40.0f, 40.0f, 40.0f}};
-
-        try
+        nlohmann::json toJsonArray(RenderBounds const & bounds)
         {
-            if (auto const probed = document.computeModelBoundsBlocking();
-                probed && probed->isUsable() && probed->modelBounds.has_value()
+            return {static_cast<double>(bounds.min[0]), static_cast<double>(bounds.min[1]),
+                    static_cast<double>(bounds.min[2]), static_cast<double>(bounds.max[0]),
+                    static_cast<double>(bounds.max[1]), static_cast<double>(bounds.max[2])};
+        }
+    }
+
+    nlohmann::json ViewportBounds::toJson() const
+    {
+        nlohmann::json json = {{"boundsSource", source},
+                               {"boundsMm", toJsonArray(bounds)},
+                               {"boundsAuthoritative", authoritative}};
+        if (failure.has_value())
+        {
+            json.update(failure->toJson());
+        }
+        if (!warning.empty())
+        {
+            json["warning"] = warning;
+        }
+        return json;
+    }
+
+    namespace
+    {
+        /**
+         * @brief Fills `result` from a probe outcome, keeping the reason when it is not usable.
+         * @details A clipped probe (an implicit surface that runs past the sampled region) still
+         *          measured where the surface starts, and framing the capture with that box shows
+         *          geometry escaping the edge of the image. Falling back to the build volume instead
+         *          hides the problem, so the clipped box wins and the warning says what to change.
+         */
+        void applyProbeResult(ViewportBounds & result,
+                              std::optional<BoundsResult> const & probed,
+                              Document & document)
+        {
+            if (!probed.has_value())
+            {
+                auto const bbox = document.computeBoundingBox();
+                RenderBounds const computedBounds{
+                  .min = {bbox.min.x, bbox.min.y, bbox.min.z},
+                  .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
+                if (computedBounds.isValid() && !isPlaceholderBuildVolume(computedBounds))
+                {
+                    result.bounds = computedBounds;
+                    result.source = "computed_bounding_box";
+                    result.authoritative = true;
+                    return;
+                }
+                result.source = "design_domain_fallback";
+                result.warning =
+                  "No model bounds could be measured, so the capture is framed with the +/-"
+                  + std::to_string(static_cast<int>(kDesignDomainHalfExtentMm))
+                  + " mm design domain. Verify that the root shape output is connected.";
+                return;
+            }
+
+            if (probed->isUsable() && probed->modelBounds.has_value()
                 && probed->modelBounds->isValid())
             {
                 result.bounds = *probed->modelBounds;
                 result.source = "model_bounds";
-                return result;
+                result.authoritative = true;
+                return;
             }
 
-            auto const bbox = document.computeBoundingBox();
-            RenderBounds const computedBounds{
-              .min = {bbox.min.x, bbox.min.y, bbox.min.z},
-              .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
-            if (computedBounds.isValid())
+            result.failure = describeBoundsFailure(*probed);
+            result.warning = result.failure->fix.empty() ? result.failure->message
+                                                         : result.failure->fix;
+            if (result.warning.empty())
             {
-                result.bounds = computedBounds;
-                result.source = "computed_bounding_box";
-                return result;
+                result.warning =
+                  std::string{"Model bounds are not authoritative ("} + result.failure->errorCode
+                  + "); the capture is framed with the design domain.";
             }
-            result.warning = "Model bounds were unavailable; the evaluation-domain fallback sets the capture scale.";
+
+            auto const clipped = resolveCaptureBounds(*probed, result.bounds);
+            if (clipped.hasPositiveExtent()
+                && (clipped.min != result.bounds.min || clipped.max != result.bounds.max))
+            {
+                result.bounds = clipped;
+                result.source = "model_bounds_clipped";
+            }
+        }
+    }
+
+    ViewportBounds resolveViewportBounds(Document & document)
+    {
+        ViewportBounds result;
+        result.bounds = kDesignDomainCaptureBounds;
+
+        try
+        {
+            applyProbeResult(result, document.computeModelBoundsBlocking(), document);
         }
         catch (std::exception const & ex)
         {
+            result.source = "evaluation_domain_fallback";
             result.warning = std::string("Model bounds lookup failed: ") + ex.what()
-                             + "; the evaluation-domain fallback sets the capture scale.";
+                             + "; the design-domain fallback sets the capture scale.";
         }
         return result;
     }
@@ -50,8 +120,7 @@ namespace gladius::compute
     compute::AsyncTask<ViewportBounds> resolveViewportBoundsAsync(Document & document)
     {
         ViewportBounds result;
-        result.bounds = RenderBounds{.min = {-40.0f, -40.0f, -40.0f},
-                                     .max = {40.0f, 40.0f, 40.0f}};
+        result.bounds = kDesignDomainCaptureBounds;
 
         try
         {
@@ -60,30 +129,13 @@ namespace gladius::compute
 #else
             std::optional<compute::BoundsResult> probed;
 #endif
-            if (probed && probed->isUsable() && probed->modelBounds.has_value()
-                && probed->modelBounds->isValid())
-            {
-                result.bounds = *probed->modelBounds;
-                result.source = "model_bounds";
-                co_return result;
-            }
-
-            auto const bbox = document.computeBoundingBox();
-            RenderBounds const computedBounds{
-              .min = {bbox.min.x, bbox.min.y, bbox.min.z},
-              .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
-            if (computedBounds.isValid())
-            {
-                result.bounds = computedBounds;
-                result.source = "computed_bounding_box";
-                co_return result;
-            }
-            result.warning = "Model bounds were unavailable; the evaluation-domain fallback sets the capture scale.";
+            applyProbeResult(result, probed, document);
         }
         catch (std::exception const & ex)
         {
+            result.source = "evaluation_domain_fallback";
             result.warning = std::string("Model bounds lookup failed: ") + ex.what()
-                             + "; the evaluation-domain fallback sets the capture scale.";
+                             + "; the design-domain fallback sets the capture scale.";
         }
         co_return result;
     }

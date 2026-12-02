@@ -138,6 +138,49 @@ namespace gladius::compute
         }
     };
 
+    /// @brief Stable machine-readable name of a bounds outcome, for tool output and agent feedback.
+    [[nodiscard]] inline char const * toString(BoundsResultStatus const status) noexcept
+    {
+        switch (status)
+        {
+        case BoundsResultStatus::Pending: return "pending";
+        case BoundsResultStatus::Ready: return "ready";
+        case BoundsResultStatus::Stale: return "stale";
+        case BoundsResultStatus::Empty: return "empty";
+        case BoundsResultStatus::Invalid: return "invalid";
+        case BoundsResultStatus::Unavailable: return "unavailable";
+        case BoundsResultStatus::Failed: return "failed";
+        case BoundsResultStatus::Cancelled: return "cancelled";
+        }
+        return "unknown";
+    }
+
+    /// @brief Stable machine-readable name of a bounds failure, for tool output and agent feedback.
+    [[nodiscard]] inline char const * toString(BoundsErrorCode const code) noexcept
+    {
+        switch (code)
+        {
+        case BoundsErrorCode::None: return "none";
+        case BoundsErrorCode::InvalidRequest: return "invalid_request";
+        case BoundsErrorCode::NoScene: return "no_scene";
+        case BoundsErrorCode::NoSurface: return "no_surface";
+        case BoundsErrorCode::UnsupportedGraph: return "unsupported_graph";
+        case BoundsErrorCode::UnsupportedResource: return "unsupported_resource";
+        case BoundsErrorCode::InvalidResource: return "invalid_resource";
+        case BoundsErrorCode::NoFiniteDomain: return "no_finite_domain";
+        case BoundsErrorCode::DomainClipped: return "domain_clipped";
+        case BoundsErrorCode::DispatchFailed: return "dispatch_failed";
+        case BoundsErrorCode::ReadbackFailed: return "readback_failed";
+        case BoundsErrorCode::DeviceLost: return "device_lost";
+        case BoundsErrorCode::Timeout: return "timeout";
+        case BoundsErrorCode::Cancelled: return "cancelled";
+        case BoundsErrorCode::Stale: return "stale";
+        case BoundsErrorCode::Unavailable: return "unavailable";
+        case BoundsErrorCode::Internal: return "internal";
+        }
+        return "unknown";
+    }
+
     /**
      * @brief Compact diagnostics collected while determining bounds.
      */

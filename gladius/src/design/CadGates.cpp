@@ -368,20 +368,13 @@ namespace gladius::design
             {
                 try
                 {
-                    if (auto const probed = document.computeModelBoundsBlocking();
-                        probed && probed->isUsable() && probed->modelBounds.has_value())
-                    {
-                        renderBounds = *probed->modelBounds;
-                        haveBounds = renderBounds.isValid();
-                    }
-                    else
-                    {
-                        auto const bbox = document.computeBoundingBox();
-                        renderBounds = compute::RenderBounds{
-                          .min = {bbox.min.x, bbox.min.y, bbox.min.z},
-                          .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
-                        haveBounds = renderBounds.isValid();
-                    }
+                    auto const probed = document.computeModelBoundsBlocking();
+                    auto const bbox = document.computeBoundingBox();
+                    renderBounds = compute::resolveCaptureBounds(
+                      probed.value_or(compute::BoundsResult{}),
+                      compute::RenderBounds{.min = {bbox.min.x, bbox.min.y, bbox.min.z},
+                                            .max = {bbox.max.x, bbox.max.y, bbox.max.z}});
+                    haveBounds = renderBounds.isValid();
                 }
                 catch (std::exception const & ex)
                 {
@@ -574,20 +567,13 @@ namespace gladius::design
         {
             try
             {
-                if (auto const probed = co_await document.computeModelBoundsAsync();
-                    probed && probed->isUsable() && probed->modelBounds.has_value())
-                {
-                    renderBounds = *probed->modelBounds;
-                    haveBounds = renderBounds.isValid();
-                }
-                else
-                {
-                    auto const bbox = document.computeBoundingBox();
-                    renderBounds = compute::RenderBounds{
-                      .min = {bbox.min.x, bbox.min.y, bbox.min.z},
-                      .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
-                    haveBounds = renderBounds.isValid();
-                }
+                auto const probed = co_await document.computeModelBoundsAsync();
+                auto const bbox = document.computeBoundingBox();
+                renderBounds = compute::resolveCaptureBounds(
+                  probed.value_or(compute::BoundsResult{}),
+                  compute::RenderBounds{.min = {bbox.min.x, bbox.min.y, bbox.min.z},
+                                        .max = {bbox.max.x, bbox.max.y, bbox.max.z}});
+                haveBounds = renderBounds.isValid();
             }
             catch (std::exception const & ex)
             {

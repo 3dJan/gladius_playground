@@ -12,6 +12,7 @@
 #include "../agent/Conversation.h"
 #include "../agent/UserDecision.h"
 #include "../compute/PlaneIntersection.h"
+#include "../compute/ViewportFraming.h"
 #include "../nodes/Assembly.h"
 
 #include <algorithm>
@@ -431,6 +432,10 @@ namespace gladius::design::detail
               {
                   res["framingWarning"] = capture.framing["warning"];
               }
+              if (capture.framing.contains("fix"))
+              {
+                  res["boundsFix"] = capture.framing["fix"];
+              }
               if (!targetNodeId.empty())
               {
                   res["nodeId"] = targetNodeId;
@@ -459,6 +464,12 @@ namespace gladius::design::detail
                   {
                       res["emptySceneNote"] =
                         "The image shows no geometry: " + facts.blockersAsText();
+                  }
+                  // The capture succeeded even though the extent is not trusted, so say what the
+                  // image actually shows: geometry cut off where it leaves the design domain.
+                  if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
+                  {
+                      res["boundsWarning"] = failure->toText();
                   }
               }
               co_return res;
@@ -540,8 +551,6 @@ namespace gladius::design::detail
                   spec.spanMm = std::max(0.0f, args.value("spanMm", 0.0f));
                   spec.gridSpacingMm = std::max(0.0f, args.value("gridSpacingMm", 10.0f));
 
-                  compute::RenderBounds renderBounds{.min = {-40.0f, -40.0f, -40.0f},
-                                                     .max = {40.0f, 40.0f, 40.0f}};
 #if defined(GLADIUS_ENABLE_WEBGPU)
                   auto const pumpWebGpu = [&ctx]
                   {
@@ -553,26 +562,14 @@ namespace gladius::design::detail
                           }
                       }
                   };
-                  auto const probed =
-                    co_await compute::driveAsyncTask(ctx.document->computeModelBoundsAsync(), pumpWebGpu);
+                  // Same policy as the viewport capture: frame with what the probe measured, even
+                  // when the extent turns out to be clipped, and report why it is not authoritative.
+                  auto const framing = co_await compute::driveAsyncTask(
+                    compute::resolveViewportBoundsAsync(*ctx.document), pumpWebGpu);
 #else
-                  auto const probed = ctx.document->computeModelBoundsBlocking();
+                  auto const framing = compute::resolveViewportBounds(*ctx.document);
 #endif
-                  if (probed && probed->isUsable() && probed->modelBounds.has_value())
-                  {
-                      renderBounds = *probed->modelBounds;
-                  }
-                  else
-                  {
-                      auto const bbox = ctx.document->computeBoundingBox();
-                      if (bbox.min.x < bbox.max.x && bbox.min.y < bbox.max.y &&
-                          bbox.min.z < bbox.max.z)
-                      {
-                          renderBounds = compute::RenderBounds{
-                            .min = {bbox.min.x, bbox.min.y, bbox.min.z},
-                            .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
-                      }
-                  }
+                  auto const renderBounds = framing.bounds;
 
                   auto const resolved = compute::resolvePlaneIntersection(spec, renderBounds);
 #if defined(GLADIUS_ENABLE_WEBGPU)
@@ -605,11 +602,17 @@ namespace gladius::design::detail
                                  image.data.end(),
                                  bytes.begin(),
                                  [](unsigned char b) { return static_cast<std::byte>(b); });
-                  co_return nlohmann::json{{"success", true},
-                                           {"mimeType", "image/png"},
-                                           {"base64", agent::encodeBase64(bytes)},
-                                           {"plane", resolved.toMetadataJson()},
-                                           {"metrics", metrics.toJson()}};
+                  nlohmann::json res = {{"success", true},
+                                        {"mimeType", "image/png"},
+                                        {"base64", agent::encodeBase64(bytes)},
+                                        {"plane", resolved.toMetadataJson()},
+                                        {"metrics", metrics.toJson()}};
+                  res.update(framing.toJson());
+                  if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
+                  {
+                      res["boundsWarning"] = failure->toText();
+                  }
+                  co_return res;
               }
               catch (std::exception const & ex)
               {
@@ -981,11 +984,23 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "Bounding box is empty or invalid"}};
               }
-              return {{"success", true},
-                      {"min", {bbox.min.x, bbox.min.y, bbox.min.z}},
-                      {"max", {bbox.max.x, bbox.max.y, bbox.max.z}},
-                      {"dimensionsMm",
-                       {bbox.max.x - bbox.min.x, bbox.max.y - bbox.min.y, bbox.max.z - bbox.min.z}}};
+              nlohmann::json res = {{"success", true},
+                                    {"min", {bbox.min.x, bbox.min.y, bbox.min.z}},
+                                    {"max", {bbox.max.x, bbox.max.y, bbox.max.z}},
+                                    {"dimensionsMm",
+                                     {bbox.max.x - bbox.min.x, bbox.max.y - bbox.min.y,
+                                      bbox.max.z - bbox.min.z}}};
+              // A placeholder box is not a measurement: unlabelled, it reads as if the model really
+              // is 400 mm across, which hides the out-of-bounds case entirely.
+              compute::RenderBounds const asRenderBounds{
+                .min = {bbox.min.x, bbox.min.y, bbox.min.z},
+                .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
+              res["measured"] = !compute::isPlaceholderBuildVolume(asRenderBounds);
+              if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
+              {
+                  res.update(failure->toJson());
+              }
+              return res;
           });
 
         registry.registerSyncTool(

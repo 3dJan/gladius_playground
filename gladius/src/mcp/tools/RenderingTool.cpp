@@ -8,6 +8,7 @@
 #include "../../Application.h"
 #include "../../Document.h"
 #include "compute/PlaneIntersection.h"
+#include "compute/ViewportFraming.h"
 #include "compute/RenderContracts.h"
 #include "compute/RayMarchConfig.h"
 #include "compute/TranslucencyConfig.h"
@@ -654,24 +655,8 @@ namespace gladius
                           std::max(0.0f, options.value("grid_spacing_mm", 10.0f));
                         spec.drawScaleBar = options.value("draw_scale_bar", true);
 
-                        compute::RenderBounds renderBounds{.min = {-40.0f, -40.0f, -40.0f},
-                                                           .max = {40.0f, 40.0f, 40.0f}};
-                        if (auto const probed = document->computeModelBoundsBlocking();
-                            probed && probed->isUsable() && probed->modelBounds.has_value())
-                        {
-                            renderBounds = *probed->modelBounds;
-                        }
-                        else
-                        {
-                            auto const bbox = document->computeBoundingBox();
-                            if (bbox.min.x < bbox.max.x && bbox.min.y < bbox.max.y &&
-                                bbox.min.z < bbox.max.z)
-                            {
-                                renderBounds = compute::RenderBounds{
-                                  .min = {bbox.min.x, bbox.min.y, bbox.min.z},
-                                  .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
-                            }
-                        }
+                        auto const framing = compute::resolveViewportBounds(*document);
+                        auto const renderBounds = framing.bounds;
 
                         auto const resolved =
                           compute::resolvePlaneIntersection(spec, renderBounds);
@@ -708,14 +693,20 @@ namespace gladius
                               "Unable to write plane intersection output file");
                         }
 
-                        return {{"success", true},
-                                {"message", "Plane intersection rendered successfully"},
-                                {"outputPath", outputPath},
-                                {"actualWidth", image.width},
-                                {"actualHeight", image.height},
-                                {"format", "png"},
-                                {"plane", resolved.toMetadataJson()},
-                                {"metrics", metrics.toJson()}};
+                        nlohmann::json result = {{"success", true},
+                                                 {"message", "Plane intersection rendered successfully"},
+                                                 {"outputPath", outputPath},
+                                                 {"actualWidth", image.width},
+                                                 {"actualHeight", image.height},
+                                                 {"format", "png"},
+                                                 {"plane", resolved.toMetadataJson()},
+                                                 {"metrics", metrics.toJson()}};
+                        result.update(framing.toJson());
+                        if (auto const failure = document->getBoundsFailure(); failure.has_value())
+                        {
+                            result["boundsWarning"] = failure->toText();
+                        }
+                        return result;
                     }
                     catch (const std::exception & e)
                     {
@@ -1399,24 +1390,8 @@ namespace gladius
                 spec.gridSpacingMm = std::max(0.0f, options.value("grid_spacing_mm", 10.0f));
                 spec.drawScaleBar = options.value("draw_scale_bar", true);
 
-                compute::RenderBounds renderBounds{.min = {-40.0f, -40.0f, -40.0f},
-                                                   .max = {40.0f, 40.0f, 40.0f}};
-                if (auto const probed = document->computeModelBoundsBlocking();
-                    probed && probed->isUsable() && probed->modelBounds.has_value())
-                {
-                    renderBounds = *probed->modelBounds;
-                }
-                else
-                {
-                    auto const bbox = document->computeBoundingBox();
-                    if (bbox.min.x < bbox.max.x && bbox.min.y < bbox.max.y &&
-                        bbox.min.z < bbox.max.z)
-                    {
-                        renderBounds = compute::RenderBounds{
-                          .min = {bbox.min.x, bbox.min.y, bbox.min.z},
-                          .max = {bbox.max.x, bbox.max.y, bbox.max.z}};
-                    }
-                }
+                auto const framing = compute::resolveViewportBounds(*document);
+                auto const renderBounds = framing.bounds;
 
                 auto const resolved = compute::resolvePlaneIntersection(spec, renderBounds);
                 auto image = document->createThumbnailPng(
@@ -1445,14 +1420,20 @@ namespace gladius
                     throw std::runtime_error("Unable to write plane intersection output file");
                 }
 
-                return {{"success", true},
-                        {"message", "Plane intersection rendered successfully"},
-                        {"outputPath", outputPath},
-                        {"actualWidth", image.width},
-                        {"actualHeight", image.height},
-                        {"format", "png"},
-                        {"plane", resolved.toMetadataJson()},
-                        {"metrics", metrics.toJson()}};
+                nlohmann::json result = {{"success", true},
+                                         {"message", "Plane intersection rendered successfully"},
+                                         {"outputPath", outputPath},
+                                         {"actualWidth", image.width},
+                                         {"actualHeight", image.height},
+                                         {"format", "png"},
+                                         {"plane", resolved.toMetadataJson()},
+                                         {"metrics", metrics.toJson()}};
+                result.update(framing.toJson());
+                if (auto const failure = document->getBoundsFailure(); failure.has_value())
+                {
+                    result["boundsWarning"] = failure->toText();
+                }
+                return result;
             }
             catch (const std::exception & e)
             {

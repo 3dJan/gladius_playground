@@ -23,6 +23,33 @@ namespace gladius::design
             facts.blockers.push_back({std::move(code), std::move(message), std::move(fix)});
         }
 
+        /// @brief Renders a blocker/warning list as "code: message -> fix" entries.
+        std::string listAsText(std::vector<RenderabilityBlocker> const & list)
+        {
+            std::ostringstream out;
+            for (size_t i = 0; i < list.size(); ++i)
+            {
+                if (i != 0)
+                {
+                    out << "; ";
+                }
+                out << list[i].code << ": " << list[i].message;
+                if (!list[i].fix.empty())
+                {
+                    out << " -> " << list[i].fix;
+                }
+            }
+            return out.str();
+        }
+
+        void addWarning(RenderabilityFacts & facts,
+                        std::string code,
+                        std::string message,
+                        std::string fix)
+        {
+            facts.warnings.push_back({std::move(code), std::move(message), std::move(fix)});
+        }
+
         /// @brief True when the implicit function exposes the given scalar output port.
         bool hasOutputPort(Lib3MF::PFunction const & function, std::string const & channel)
         {
@@ -41,22 +68,34 @@ namespace gladius::design
         }
     } // namespace
 
+    void applyBoundsWarning(RenderabilityFacts & facts,
+                            compute::BoundsFailureDiagnostic const & failure)
+    {
+        // A warning, never a blocker: unbounded geometry still renders, just clipped, and the
+        // scene is not empty. Stating it separately keeps "does the scene sample at all" apart
+        // from "is the extent trustworthy", while still reaching the model before it polishes
+        // geometry that was never right.
+        if (failure.status.empty() && failure.errorCode.empty())
+        {
+            return;
+        }
+        addWarning(facts,
+                   "out_of_bounds",
+                   failure.message.empty()
+                     ? std::string{"Model bounds are not authoritative ("} + failure.errorCode
+                           + "), so the model extent is unknown"
+                     : failure.message,
+                   failure.fix);
+    }
+
     std::string RenderabilityFacts::blockersAsText() const
     {
-        std::ostringstream out;
-        for (size_t i = 0; i < blockers.size(); ++i)
-        {
-            if (i != 0)
-            {
-                out << "; ";
-            }
-            out << blockers[i].code << ": " << blockers[i].message;
-            if (!blockers[i].fix.empty())
-            {
-                out << " -> " << blockers[i].fix;
-            }
-        }
-        return out.str();
+        return listAsText(blockers);
+    }
+
+    std::string RenderabilityFacts::warningsAsText() const
+    {
+        return listAsText(warnings);
     }
 
     ResourceId findRootFunctionId(Lib3MF::PModel const & model)
@@ -212,24 +251,35 @@ namespace gladius::design
 
         if (includeBounds)
         {
-            if (auto const bounds = document->computeModelBoundsBlocking();
-                bounds.has_value() && bounds->modelBounds.has_value())
+            // A clipped probe still knows the extent it measured, and that is exactly the case the
+            // domain gate must catch: an unbounded implicit surface would otherwise be reported as
+            // "could not be measured" instead of "runs off the domain".
+            if (auto const bounds = document->computeModelBoundsBlocking(); bounds.has_value())
             {
-                auto const & b = *bounds->modelBounds;
                 facts.boundsUsable = bounds->isUsable();
-                facts.boundsNumeric = true;
-                for (std::size_t axis = 0; axis < 3; ++axis)
+                if (bounds->modelBounds.has_value())
                 {
-                    facts.boundsMinMax[axis] = b.min[axis];
-                    facts.boundsMinMax[axis + 3] = b.max[axis];
+                    auto const & b = *bounds->modelBounds;
+                    facts.boundsNumeric = b.isFiniteOrdered();
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                    {
+                        facts.boundsMinMax[axis] = b.min[axis];
+                        facts.boundsMinMax[axis + 3] = b.max[axis];
+                    }
+                    facts.modelBounds =
+                      fmt::format("[{:.1f},{:.1f},{:.1f}]..[{:.1f},{:.1f},{:.1f}]{}",
+                                  b.min[0],
+                                  b.min[1],
+                                  b.min[2],
+                                  b.max[0],
+                                  b.max[1],
+                                  b.max[2],
+                                  facts.boundsUsable ? "" : " (clipped)");
                 }
-                facts.modelBounds = fmt::format("[{:.1f},{:.1f},{:.1f}]..[{:.1f},{:.1f},{:.1f}]",
-                                                b.min[0],
-                                                b.min[1],
-                                                b.min[2],
-                                                b.max[0],
-                                                b.max[1],
-                                                b.max[2]);
+                if (!facts.boundsUsable)
+                {
+                    facts.boundsFailure = compute::describeBoundsFailure(*bounds);
+                }
             }
         }
 
@@ -270,6 +320,8 @@ namespace gladius::design
                        "The root function's output node has no source, so the scene is empty",
                        "Wire the level set's shape into the root function's shape output");
         }
+
+        applyBoundsWarning(facts, facts.boundsFailure.value_or(compute::BoundsFailureDiagnostic{}));
 
         return facts;
     }

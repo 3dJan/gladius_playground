@@ -303,6 +303,16 @@ namespace gladius::ui
             {
                 snap.renderabilitySummary = facts.blockersAsText();
             }
+            // Probing costs a full grid sample, so the per-turn path reports the reason the last
+            // probe left behind rather than re-probing every turn.
+            snap.renderWarningSummary = facts.warningsAsText();
+            if (snap.renderWarningSummary.empty())
+            {
+                if (auto const failure = m_document->getBoundsFailure(); failure.has_value())
+                {
+                    snap.renderWarningSummary = failure->toText();
+                }
+            }
         }
         snap.designGraphSummary = m_graph.summarize();
         auto const ruleSet = design::ManufacturingValidator::resolveRuleSet(m_graph, &m_manufacturingRules);

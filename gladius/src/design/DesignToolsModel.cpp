@@ -197,6 +197,14 @@ namespace gladius::design::detail
                   res["bounds"] = facts.modelBounds;
                   res["boundsUsable"] = facts.boundsUsable;
               }
+              if (facts.boundsFailure.has_value())
+              {
+                  res.update(facts.boundsFailure->toJson());
+              }
+              if (!facts.warnings.empty())
+              {
+                  res["modelWarnings"] = facts.warningsAsText();
+              }
               if (!facts.isRenderable())
               {
                   res["notRenderedBecause"] = facts.blockersAsText();

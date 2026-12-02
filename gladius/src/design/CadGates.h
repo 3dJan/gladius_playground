@@ -23,7 +23,7 @@ namespace gladius::design
     /// @details The default domain is a cube of this half extent around the origin. Geometry that
     ///          reaches or exceeds it is clipped silently: the render looks like a clean model while
     ///          whole features have been cut off, so the gate has to refuse it.
-    inline constexpr double kDomainHalfExtentMm = 50.0;
+    inline constexpr double kDomainHalfExtentMm = compute::kDesignDomainHalfExtentMm;
 
     /// @brief Nodes a flattened implicit program may contain before sampling becomes too slow
     /// @details Flattening inlines every function call into one program, and the renderer samples

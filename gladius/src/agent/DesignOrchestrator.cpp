@@ -341,6 +341,7 @@ namespace gladius::agent
                       {
                           snap.renderabilitySummary = facts.blockersAsText();
                       }
+                      snap.renderWarningSummary = facts.warningsAsText();
                   }
                   return snap;
               },

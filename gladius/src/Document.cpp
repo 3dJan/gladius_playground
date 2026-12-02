@@ -26,6 +26,7 @@
 #include "io/ShellExporter.h"
 #endif
 #include "compute/ApplicationComputeRuntime.h"
+#include "compute/BoundsFailure.h"
 #include "compute/RayMarchConfig.h"
 #include "compute/TranslucencyConfig.h"
 #if defined(GLADIUS_ENABLE_WEBGPU)
@@ -2899,13 +2900,13 @@ namespace gladius
                     co_await compute::AsyncYield{};
                 }
             }
+            // An implicit surface that runs past the probe domain has no authoritative extent, but
+            // the box the probe did measure still frames the camera, so the capture shows geometry
+            // escaping the edge of the frame rather than failing outright.
             auto const result = submission->takeResult();
-            if (!result.has_value() || !result->isUsable() || !result->modelBounds.has_value()
-                || !result->modelBounds->isValid())
-            {
-                throw std::runtime_error("WebGPU thumbnail requires authoritative model bounds");
-            }
-            modelBounds = *result->modelBounds;
+            modelBounds = compute::resolveCaptureBounds(
+              result.value_or(compute::BoundsResult{}), compute::kDesignDomainCaptureBounds);
+            rememberCaptureBoundsFailure(generation, result);
         }
 
         co_return co_await webgpu::WebGPUThumbnailRenderer::renderPngAsync(
@@ -3369,6 +3370,56 @@ namespace gladius
 #endif
 
 #if defined(GLADIUS_ENABLE_WEBGPU)
+    std::optional<compute::BoundsFailureDiagnostic> Document::getBoundsFailure() const
+    {
+        std::scoped_lock lock{m_boundsFailureMutex};
+        if (!m_boundsFailure.has_value() || m_boundsFailure->epoch != structuralEditEpoch())
+        {
+            return std::nullopt;
+        }
+        return m_boundsFailure->failure;
+    }
+
+    std::optional<compute::BoundsFailureDiagnostic> Document::getCaptureBoundsFailure() const
+    {
+        std::scoped_lock lock{m_boundsFailureMutex};
+        if (!m_captureBoundsFailure.has_value()
+            || m_captureBoundsFailure->epoch != std::max<uint64_t>(structuralEditEpoch(), 1u))
+        {
+            return std::nullopt;
+        }
+        return m_captureBoundsFailure->failure;
+    }
+
+    void Document::rememberCaptureBoundsFailure(std::uint64_t const generation,
+                                                std::optional<compute::BoundsResult> const & result) const
+    {
+        std::scoped_lock lock{m_boundsFailureMutex};
+        if (result.has_value() && !result->isUsable())
+        {
+            m_captureBoundsFailure =
+              CachedBoundsFailure{generation, compute::describeBoundsFailure(*result)};
+        }
+        else
+        {
+            m_captureBoundsFailure = std::nullopt;
+        }
+    }
+
+    void Document::rememberBoundsFailure(std::optional<compute::BoundsResult> const & result) const
+    {
+        std::scoped_lock lock{m_boundsFailureMutex};
+        if (result.has_value() && !result->isUsable())
+        {
+            m_boundsFailure =
+              CachedBoundsFailure{structuralEditEpoch(), compute::describeBoundsFailure(*result)};
+        }
+        else
+        {
+            m_boundsFailure = result.has_value() ? std::nullopt : m_boundsFailure;
+        }
+    }
+
     compute::AsyncTask<std::optional<compute::BoundsResult>> Document::computeModelBoundsAsync()
     {
         if (m_backendRuntime == nullptr ||
@@ -3399,9 +3450,11 @@ namespace gladius
                                                       .parameterGeneration = generation,
                                                       .resourceGeneration = generation,
                                                       .evaluationGeneration = generation};
-        if (auto const cached = boundsService->getCachedResult(freshness);
-            cached.has_value() && cached->isUsable())
+        // A cached failure is returned as-is: an unbounded model would otherwise re-sample the
+        // whole grid on every capture, and callers need the reason anyway.
+        if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
         {
+            rememberBoundsFailure(cached);
             co_return cached;
         }
 
@@ -3446,12 +3499,12 @@ namespace gladius
                 co_await compute::AsyncYield{};
             }
         }
-        auto result = submission->takeResult();
-        if (result.has_value() && result->isUsable())
-        {
-            co_return result;
-        }
-        co_return std::nullopt;
+        // The terminal result is returned even when it is not usable: a clipped probe still knows
+        // what it measured, and callers need the error code to tell "out of bounds" from "no
+        // surface". Consumers that require authoritative bounds check isUsable() themselves.
+        auto const result = submission->takeResult();
+        rememberBoundsFailure(result);
+        co_return result;
     }
 #endif
 
@@ -3490,9 +3543,9 @@ namespace gladius
                                                       .parameterGeneration = generation,
                                                       .resourceGeneration = generation,
                                                       .evaluationGeneration = generation};
-        if (auto const cached = boundsService->getCachedResult(freshness);
-            cached.has_value() && cached->isUsable())
+        if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
         {
+            rememberBoundsFailure(cached);
             return cached;
         }
 
@@ -3541,28 +3594,35 @@ namespace gladius
             context->processEvents();
         }
         submission->wait();
-        auto result = submission->takeResult();
-        if (result.has_value() && result->isUsable())
+        // See computeModelBoundsAsync: the clipped outcome is returned so callers can report why
+        // the extent is not trustworthy instead of losing the measurement.
+        auto const result = submission->takeResult();
+        rememberBoundsFailure(result);
+        return result;
+#endif
+#endif
+    }
+
+    namespace
+    {
+        [[nodiscard]] BoundingBox toBoundingBox(compute::RenderBounds const & bounds)
         {
-            return result;
+            return BoundingBox{{bounds.min[0], bounds.min[1], bounds.min[2], 0.0f},
+                               {bounds.max[0], bounds.max[1], bounds.max[2], 0.0f}};
         }
-        return std::nullopt;
-#endif
-#endif
     }
 
     BoundingBox Document::computeBoundingBox()
     {
         if (auto const bounds = computeModelBoundsBlocking();
-            bounds.has_value() && bounds->isUsable())
+            bounds.has_value() && bounds->isUsable() && bounds->modelBounds.has_value()
+            && bounds->modelBounds->isFiniteOrdered())
         {
-            auto const & modelBounds = *bounds->modelBounds;
-            return BoundingBox{{modelBounds.min[0], modelBounds.min[1], modelBounds.min[2], 0.0f},
-                               {modelBounds.max[0], modelBounds.max[1], modelBounds.max[2], 0.0f}};
+            return toBoundingBox(*bounds->modelBounds);
         }
 
     #if !defined(GLADIUS_ENABLE_OPENCL)
-        return BoundingBox{{0.0f, 0.0f, 0.0f, 0.0f}, {400.0f, 400.0f, 400.0f, 0.0f}};
+        return toBoundingBox(compute::kPlaceholderBuildVolume);
     #else
         if (!m_core)
         {
@@ -3570,7 +3630,7 @@ namespace gladius
             // a tight box. Keep the same build-volume contract used by ComputeCore's fallback so
             // camera framing and ray clipping remain deterministic until evaluator-level bounds
             // metadata is available.
-            return BoundingBox{{0.0f, 0.0f, 0.0f, 0.0f}, {400.0f, 400.0f, 400.0f, 0.0f}};
+            return toBoundingBox(compute::kPlaceholderBuildVolume);
         }
 
         if (!m_core->updateBBox())

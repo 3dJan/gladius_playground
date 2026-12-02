@@ -1,9 +1,11 @@
 #pragma once
 
 #include "AsyncTask.h"
+#include "BoundsFailure.h"
 #include "RenderContracts.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace gladius
@@ -19,6 +21,13 @@ namespace gladius::compute
         RenderBounds bounds;
         std::string source = "evaluation_domain_fallback";
         std::string warning;
+        /// @brief True when `bounds` is an authoritative measurement of the model.
+        bool authoritative{};
+        /// @brief Why a bounds probe could not be trusted, when a probe ran and failed.
+        std::optional<BoundsFailureDiagnostic> failure;
+
+        /// @brief Provenance for tool output: source, box, and any bounds diagnostics.
+        [[nodiscard]] nlohmann::json toJson() const;
     };
 
     /// @brief Exact orthographic view-plane dimensions and scale for a capture.

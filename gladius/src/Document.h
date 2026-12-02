@@ -6,6 +6,7 @@
 #include "MeshSdfMethod.h"
 #include "compute/AsyncTask.h"
 #include "compute/BoundingBoxContracts.h"
+#include "compute/BoundsFailure.h"
 #include "compute/ComputeBackend.h"
 #include "compute/RenderContracts.h"
 #include "compute/types.h"
@@ -254,6 +255,17 @@ namespace gladius
         /// @brief Non-blocking WebGPU bounds probe; awaitable from the browser event loop.
         [[nodiscard]] compute::AsyncTask<std::optional<compute::BoundsResult>> computeModelBoundsAsync();
 #endif
+
+        /**
+         * @brief Why the most recent bounds probe could not be trusted, if it could not.
+         * @details Probing costs a full grid sample, so the reason is remembered by whichever call
+         *          ran the probe instead of re-probing per agent turn. Empty when the last probe for
+         *          the current model was authoritative or no probe has run.
+         */
+        [[nodiscard]] std::optional<compute::BoundsFailureDiagnostic> getBoundsFailure() const;
+
+        /// @brief Bounds diagnostics of the most recent thumbnail capture, if it needed a fallback.
+        [[nodiscard]] std::optional<compute::BoundsFailureDiagnostic> getCaptureBoundsFailure() const;
 
         /**
          * @brief Captures independent document data for background native 3MF serialization.
@@ -758,6 +770,21 @@ namespace gladius
 
         /// Debouncer controlling when the background structural update is dispatched.
         StructuralEditDebouncer m_structuralDebouncer;
+
+        /// @brief Bounds failure of the last probe, with the epoch it belongs to.
+        struct CachedBoundsFailure
+        {
+            uint64_t epoch{};
+            compute::BoundsFailureDiagnostic failure;
+        };
+
+        mutable std::mutex m_boundsFailureMutex;
+        mutable std::optional<CachedBoundsFailure> m_boundsFailure;
+        mutable std::optional<CachedBoundsFailure> m_captureBoundsFailure;
+
+        void rememberBoundsFailure(std::optional<compute::BoundsResult> const & result) const;
+        void rememberCaptureBoundsFailure(std::uint64_t generation,
+                                          std::optional<compute::BoundsResult> const & result) const;
     };
 
     using SharedDocument = std::shared_ptr<Document>;
