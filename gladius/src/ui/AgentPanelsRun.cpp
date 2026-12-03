@@ -367,32 +367,37 @@ namespace gladius::ui
                 m_eventQueue,
                 runLimits,
                 m_cancellation,
-                [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
-                [this](tools::ToolDefinition const &,
-                       nlohmann::json const &) -> coro::task<bool> {
-                    std::unique_lock<std::mutex> lock(m_confirmMutex);
-                    m_confirmCv.wait(lock, [this]() {
-                        return m_confirmationResolved || m_cancellation.isCancelled();
-                    });
-                    bool const ok = m_confirmationApproved && !m_cancellation.isCancelled();
-                    m_awaitingConfirmation = false;
-                    m_confirmationResolved = false;
-                    co_return ok;
-                },
-                [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
-                trace,
-                &m_runControl,
-                [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
-                    if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
-                        && m_toolCtx->viewportReviewsUsed >= m_toolCtx->maxViewportReviews)
-                    {
-                        return std::make_pair(agent::AgentLimitKind::ViewportReviews,
-                                              m_toolCtx->viewportReviewsUsed);
-                    }
-                    return std::nullopt;
-                },
-                &m_steering,
-                orchestratorProvider.get()));
+                agent::AgentRunOptions{
+                  .isDesignComplete =
+                    [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+                  .confirmCallback =
+                    [this](tools::ToolDefinition const &,
+                           nlohmann::json const &) -> coro::task<bool> {
+                      std::unique_lock<std::mutex> lock(m_confirmMutex);
+                      m_confirmCv.wait(lock, [this]() {
+                          return m_confirmationResolved || m_cancellation.isCancelled();
+                      });
+                      bool const ok = m_confirmationApproved && !m_cancellation.isCancelled();
+                      m_awaitingConfirmation = false;
+                      m_confirmationResolved = false;
+                      co_return ok;
+                  },
+                  .snapshotProvider =
+                    [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
+                  .traceRecorder = trace,
+                  .runControl = &m_runControl,
+                  .secondaryLimitProbe =
+                    [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
+                      if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
+                          && m_toolCtx->viewportReviewsUsed >= m_toolCtx->maxViewportReviews)
+                      {
+                          return std::make_pair(agent::AgentLimitKind::ViewportReviews,
+                                                m_toolCtx->viewportReviewsUsed);
+                      }
+                      return std::nullopt;
+                  },
+                  .steering = &m_steering,
+                  .problemSolverProvider = orchestratorProvider.get()}));
               if (m_toolCtx != nullptr)
               {
                   m_toolCtx->visualJudge = {};
@@ -562,24 +567,29 @@ namespace gladius::ui
           m_eventQueue,
           runLimits,
           m_cancellation,
-          [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
-          [this](tools::ToolDefinition const &, nlohmann::json const &) -> coro::task<bool> {
-              co_return co_await WebConfirmAwaitable{this};
-          },
-          [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
-          trace,
-          &m_runControl,
-          [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
-              if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
-                  && m_toolCtx->viewportReviewsUsed >= m_toolCtx->maxViewportReviews)
-              {
-                  return std::make_pair(agent::AgentLimitKind::ViewportReviews,
-                                        m_toolCtx->viewportReviewsUsed);
-              }
-              return std::nullopt;
-          },
-          &m_steering,
-          orchestratorProvider.get());
+          agent::AgentRunOptions{
+            .isDesignComplete =
+              [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+            .confirmCallback =
+              [this](tools::ToolDefinition const &, nlohmann::json const &) -> coro::task<bool> {
+                co_return co_await WebConfirmAwaitable{this};
+            },
+            .snapshotProvider =
+              [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
+            .traceRecorder = trace,
+            .runControl = &m_runControl,
+            .secondaryLimitProbe =
+              [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
+                if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
+                    && m_toolCtx->viewportReviewsUsed >= m_toolCtx->maxViewportReviews)
+                {
+                    return std::make_pair(agent::AgentLimitKind::ViewportReviews,
+                                          m_toolCtx->viewportReviewsUsed);
+                }
+                return std::nullopt;
+            },
+            .steering = &m_steering,
+            .problemSolverProvider = orchestratorProvider.get()});
         if (trace != nullptr)
         {
             agent::trace::SessionRunRecord runRec;

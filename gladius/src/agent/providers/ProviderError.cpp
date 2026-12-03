@@ -387,7 +387,7 @@ namespace gladius::agent
     ProviderError describeEmptyCompletion(std::string const & stopReason,
                                           std::string const & providerLabel)
     {
-        bool const truncated = stopReason == "max_tokens" || stopReason == "length";
+        bool const truncated = isTruncatedStopReason(stopReason);
         return make(ProviderErrorKind::MalformedResponse,
                     labelOr(providerLabel, "The model")
                       + (truncated ? " stopped at its output limit without an answer."

@@ -91,10 +91,10 @@ namespace gladius::agent::trace::tests
                                             queue,
                                             limits,
                                             cancellation,
-                                            [designComplete]() { return designComplete; },
-                                            nullptr,
-                                            nullptr,
-                                            &recorder));
+                                            AgentRunOptions{
+                                              .isDesignComplete =
+                                                [designComplete]() { return designComplete; },
+                                              .traceRecorder = &recorder}));
             return recorder;
         }
     } // namespace
@@ -300,10 +300,9 @@ namespace gladius::agent::trace::tests
                                         queue,
                                         limits,
                                         cancellation,
-                                        []() { return true; },
-                                        nullptr,
-                                        nullptr,
-                                        &recorder));
+                                        AgentRunOptions{
+                                          .isDesignComplete = []() { return true; },
+                                          .traceRecorder = &recorder}));
 
         // Assert
         auto const turns = recordsOfType(recorder.records(), "turn");

@@ -132,7 +132,8 @@ namespace gladius::design::tests
         // Act
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          [&]() { return graph.phase() == DesignPhase::Complete; }));
+          agent::AgentRunOptions{
+            .isDesignComplete = [&]() { return graph.phase() == DesignPhase::Complete; }}));
 
         // Assert
         EXPECT_TRUE(res.completed);

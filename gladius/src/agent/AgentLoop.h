@@ -71,10 +71,13 @@ namespace gladius::agent
         std::string error;
     };
 
-    /// @brief Bounded, policy-enforced iterative agent loop
-    class AgentLoop
+    /**
+     * @brief Optional collaborators and callbacks of one AgentLoop run
+     * @details Grouped into a struct so the required inputs stay readable at the call site and a
+     *          new optional hook does not change every caller.
+     */
+    struct AgentRunOptions
     {
-      public:
         using CompletionPredicate = std::function<bool()>;
         using ConfirmationCallback =
           std::function<coro::task<bool>(tools::ToolDefinition const &, nlohmann::json const &)>;
@@ -82,6 +85,32 @@ namespace gladius::agent
         /// @brief Reports a host-side limit the loop does not count itself, with the amount used
         using SecondaryLimitProbe =
           std::function<std::optional<std::pair<AgentLimitKind, std::size_t>>()>;
+
+        /// @brief True once the design is finished; scoped to this run by the loop
+        CompletionPredicate isDesignComplete;
+        /// @brief Asks the user before a tool that needs confirmation runs; null declines
+        ConfirmationCallback confirmCallback;
+        /// @brief Supplies the design context for every turn; null uses a default snapshot
+        SnapshotProvider snapshotProvider;
+        /// @brief Optional trace sink; null disables tracing
+        trace::AgentTraceRecorder * traceRecorder = nullptr;
+        /// @brief Optional pause/continue control; null makes limits fail instead of parking
+        AgentRunControl * runControl = nullptr;
+        SecondaryLimitProbe secondaryLimitProbe;
+        /// @brief Messages the user typed mid-run; null means no steering
+        SteeringQueue * steering = nullptr;
+        /// @brief Stronger model used after repeated failures; null disables escalation
+        IAiProvider * problemSolverProvider = nullptr;
+    };
+
+    /// @brief Bounded, policy-enforced iterative agent loop
+    class AgentLoop
+    {
+      public:
+        using CompletionPredicate = AgentRunOptions::CompletionPredicate;
+        using ConfirmationCallback = AgentRunOptions::ConfirmationCallback;
+        using SnapshotProvider = AgentRunOptions::SnapshotProvider;
+        using SecondaryLimitProbe = AgentRunOptions::SecondaryLimitProbe;
 
         [[nodiscard]] coro::task<AgentRunResult> run(
           Conversation & conversation,
@@ -93,13 +122,6 @@ namespace gladius::agent
           AgentEventQueue & eventQueue,
           AgentLimits const & limits,
           io::CancellationToken const & cancellation,
-          CompletionPredicate isDesignComplete = nullptr,
-          ConfirmationCallback confirmCallback = nullptr,
-          SnapshotProvider snapshotProvider = nullptr,
-          trace::AgentTraceRecorder * traceRecorder = nullptr,
-          AgentRunControl * runControl = nullptr,
-          SecondaryLimitProbe secondaryLimitProbe = nullptr,
-          SteeringQueue * steering = nullptr,
-          IAiProvider * problemSolverProvider = nullptr);
+          AgentRunOptions options = {});
     };
 } // namespace gladius::agent

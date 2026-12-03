@@ -67,6 +67,12 @@ namespace gladius::agent
     /// @brief Name of the kind, for trace records and tests
     [[nodiscard]] char const * toString(ProviderErrorKind kind) noexcept;
 
+    /// @brief True when a stop reason means the model ran out of output tokens
+    [[nodiscard]] inline bool isTruncatedStopReason(std::string const & stopReason)
+    {
+        return stopReason == "max_tokens" || stopReason == "length";
+    }
+
     /// @brief Keeps a vendor error body short enough to show in a log line
     [[nodiscard]] std::string trimProviderBody(std::string const & body);
 

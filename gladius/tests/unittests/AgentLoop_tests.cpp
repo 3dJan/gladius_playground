@@ -95,7 +95,7 @@ namespace gladius::agent::tests
         // Act
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          [&]() { return finished; }));
+ AgentRunOptions{.isDesignComplete = [&]() { return finished; }}));
 
         // Assert
         EXPECT_TRUE(res.completed);
@@ -136,7 +136,7 @@ namespace gladius::agent::tests
         // Act: the graph is already Complete when the follow-up prompt arrives
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          []() { return true; }));
+ AgentRunOptions{.isDesignComplete = []() { return true; }}));
 
         // Assert: the stale complete state must not cut the run short after the first tool call
         EXPECT_TRUE(res.completed);
@@ -241,7 +241,7 @@ namespace gladius::agent::tests
         // Act (tool calls keep the loop running until maxModelTurns)
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          []() { return false; }));
+ AgentRunOptions{.isDesignComplete = []() { return false; }}));
 
         // Assert
         EXPECT_FALSE(res.completed);
@@ -310,7 +310,7 @@ namespace gladius::agent::tests
         // Act (tool calls keep the loop running past the wall-time budget)
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          []() { return false; }));
+ AgentRunOptions{.isDesignComplete = []() { return false; }}));
 
         // Assert
         EXPECT_FALSE(res.completed);
@@ -347,7 +347,7 @@ namespace gladius::agent::tests
         // Act
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          [&]() { return finished; }));
+ AgentRunOptions{.isDesignComplete = [&]() { return finished; }}));
 
         // Assert
         EXPECT_TRUE(res.completed);
@@ -385,7 +385,7 @@ namespace gladius::agent::tests
         // Act (more turns than the default 64 turn limit)
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          [&]() { return finished; }));
+ AgentRunOptions{.isDesignComplete = [&]() { return finished; }}));
 
         // Assert
         EXPECT_TRUE(res.completed);
@@ -474,7 +474,9 @@ namespace gladius::agent::tests
         std::thread resumper([&runControl]() { resumeWhenParked(runControl, false); });
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          [&]() { return finished; }, nullptr, nullptr, nullptr, &runControl));
+ AgentRunOptions{
+   .isDesignComplete = [&]() { return finished; },
+   .runControl = &runControl}));
         resumper.join();
 
         // Assert
@@ -511,7 +513,9 @@ namespace gladius::agent::tests
         std::thread resumper([&runControl]() { resumeWhenParked(runControl, true); });
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          [&]() { return finished; }, nullptr, nullptr, nullptr, &runControl));
+ AgentRunOptions{
+   .isDesignComplete = [&]() { return finished; },
+   .runControl = &runControl}));
         resumper.join();
 
         // Assert
@@ -557,7 +561,9 @@ namespace gladius::agent::tests
         });
         auto const res = coro::sync_wait(loop.run(
           conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
-          [&]() { return finished; }, nullptr, nullptr, nullptr, &runControl));
+ AgentRunOptions{
+   .isDesignComplete = [&]() { return finished; },
+   .runControl = &runControl}));
         canceller.join();
 
         // Assert
@@ -627,6 +633,16 @@ namespace gladius::agent::tests
         }
         EXPECT_TRUE(sawImage);
         EXPECT_FALSE(sawBase64Text);
+        // The event queue must not keep a second base64 copy of the image either
+        bool eventHasBase64 = false;
+        for (auto const & ev : queue.drain())
+        {
+            if (auto const * tc = std::get_if<ToolCallCompletedEvent>(&ev))
+            {
+                eventHasBase64 = eventHasBase64 || tc->result.contains("base64");
+            }
+        }
+        EXPECT_FALSE(eventHasBase64);
     }
 
     TEST(FallbackProvider, Complete_WhenPrimaryFails_FallsBackToSecondary)
@@ -733,13 +749,13 @@ namespace gladius::agent::tests
           queue,
           limits,
           cancel,
-          [&]() { return finished; },
-          nullptr,
-          []() {
-              DesignContextSnapshot snap;
-              snap.autonomy = AutonomyLevel::WorkAutonomously;
-              return snap;
-          }));
+          AgentRunOptions{
+            .isDesignComplete = [&]() { return finished; },
+            .snapshotProvider = []() {
+                DesignContextSnapshot snap;
+                snap.autonomy = AutonomyLevel::WorkAutonomously;
+                return snap;
+            }}));
 
         // Assert
         EXPECT_TRUE(res.completed);
@@ -844,11 +860,9 @@ namespace gladius::agent::tests
                 queue,
                 limits,
                 cancel,
-                [&]() { return finished; },
-                nullptr,
-                nullptr,
-                nullptr,
-                &runControl));
+                AgentRunOptions{
+                  .isDesignComplete = [&]() { return finished; },
+                  .runControl = &runControl}));
           });
 
         std::this_thread::sleep_for(std::chrono::milliseconds(80));
@@ -1156,13 +1170,7 @@ namespace gladius::agent::tests
                                                  queue,
                                                  limits,
                                                  cancel,
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
-                                                 &steering));
+                                                 AgentRunOptions{.steering = &steering}));
 
         // Assert
         EXPECT_EQ(res.steersApplied, 1u);
@@ -1227,13 +1235,9 @@ namespace gladius::agent::tests
                                                  queue,
                                                  limits,
                                                  cancel,
-                                                 [&]() { return finished; },
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
-                                                 &steering));
+                                                 AgentRunOptions{
+                                                   .isDesignComplete = [&]() { return finished; },
+                                                   .steering = &steering}));
 
         // Assert: never silently dropped - the host starts the follow-up run from it
         EXPECT_TRUE(res.completed);
@@ -1284,19 +1288,15 @@ namespace gladius::agent::tests
                                                  queue,
                                                  limits,
                                                  cancel,
-                                                 nullptr,
-                                                 nullptr,
-                                                 [snapshotCalls]() {
-                                                     DesignContextSnapshot snap;
-                                                     // The host derives this from conversation size,
-                                                     // so from the second turn on it reports on.
-                                                     snap.isIncremental = ++(*snapshotCalls) > 1;
-                                                     return snap;
-                                                 },
-                                                 nullptr,
-                                                 nullptr,
-                                                 nullptr,
-                                                 &steering));
+                                                 AgentRunOptions{
+                                                   .snapshotProvider = [snapshotCalls]() {
+                                                       DesignContextSnapshot snap;
+                                                       // The host derives this from conversation size,
+                                                       // so from the second turn on it reports on.
+                                                       snap.isIncremental = ++(*snapshotCalls) > 1;
+                                                       return snap;
+                                                   },
+                                                   .steering = &steering}));
 
         // Assert
         EXPECT_EQ(res.steersApplied, 1u);
@@ -1357,14 +1357,9 @@ namespace gladius::agent::tests
                                                   queue,
                                                   limits,
                                                   cancel,
-                                                  nullptr,
-                                                  nullptr,
-                                                  nullptr,
-                                                  &recorder,
-                                                  nullptr,
-                                                  nullptr,
-                                                  nullptr,
-                                                  &problemSolver));
+                                                  AgentRunOptions{
+                                                    .traceRecorder = &recorder,
+                                                    .problemSolverProvider = &problemSolver}));
 
         // Assert
         EXPECT_TRUE(res.completed);
@@ -1373,5 +1368,496 @@ namespace gladius::agent::tests
         auto const profile = trace::analyzeTrace(recorder.records());
         EXPECT_EQ(profile.escalatedTurns, 1u);
         EXPECT_EQ(profile.modelSwitches, 1u);
+    }
+
+    namespace
+    {
+        /// @brief Tool results in conversation order
+        std::vector<ToolResult> toolResultsOf(Conversation const & conversation)
+        {
+            std::vector<ToolResult> results;
+            for (auto const & msg : conversation.messages())
+            {
+                for (auto const & part : msg.parts)
+                {
+                    if (auto const * result = std::get_if<ToolResult>(&part))
+                    {
+                        results.push_back(*result);
+                    }
+                }
+            }
+            return results;
+        }
+
+        /// @brief First tool_call trace record for a tool, or a null JSON when none exists
+        nlohmann::json findToolRecord(trace::AgentTraceRecorder const & recorder,
+                                      std::string const & name)
+        {
+            for (auto const & record : recorder.records())
+            {
+                if (record.value("type", std::string{}) == "tool_call"
+                    && record.value("name", std::string{}) == name)
+                {
+                    return record;
+                }
+            }
+            return {};
+        }
+
+        /// @brief True when any message of a provider request contains the text
+        bool requestContains(CompletionRequest const & request, std::string const & needle)
+        {
+            return std::any_of(request.messages.begin(),
+                               request.messages.end(),
+                               [&](Message const & message) {
+                                   return messageText(message).find(needle)
+                                          != std::string::npos;
+                               });
+        }
+    } // namespace
+
+    TEST(AgentLoop, Run_DesignCompletesMidTurn_AnswersEveryToolCall)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        bool finished = false;
+        int secondCallRuns = 0;
+        registry.registerSyncTool(
+          {"finish_design", "Finish", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [&](nlohmann::json const &) {
+              finished = true;
+              return nlohmann::json{{"success", true}};
+          });
+        registry.registerSyncTool(
+          {"add_node", "Add", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [&](nlohmann::json const &) {
+              ++secondCallRuns;
+              return nlohmann::json{{"success", true}};
+          });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{
+          "Finishing",
+          {ToolCall{"c1", "finish_design", nlohmann::json::object()},
+           ToolCall{"c2", "add_node", nlohmann::json::object()}},
+          "tool_calls",
+          true,
+          ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a lamp");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
+          AgentRunOptions{.isDesignComplete = [&]() { return finished; }}));
+
+        // Assert: the run ends after the first call, but the second one is still answered
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(res.toolCalls, 1u);
+        EXPECT_EQ(secondCallRuns, 0);
+        auto const results = toolResultsOf(conv);
+        ASSERT_EQ(results.size(), 2u);
+        EXPECT_TRUE(results[0].value.value("success", false));
+        EXPECT_FALSE(results[1].value.value("success", true));
+    }
+
+    TEST(AgentLoop, Run_CancelledDuringToolCalls_AnswersRemainingCalls)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        io::CancellationToken cancel;
+        int secondCallRuns = 0;
+        registry.registerSyncTool(
+          {"cancel_now", "Cancel", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [&](nlohmann::json const &) {
+              cancel.requestCancellation();
+              return nlohmann::json{{"success", true}};
+          });
+        registry.registerSyncTool(
+          {"add_node", "Add", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [&](nlohmann::json const &) {
+              ++secondCallRuns;
+              return nlohmann::json{{"success", true}};
+          });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{
+          "",
+          {ToolCall{"c1", "cancel_now", nlohmann::json::object()},
+           ToolCall{"c2", "add_node", nlohmann::json::object()}},
+          "tool_calls",
+          true,
+          ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a lamp");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        AgentLoop loop;
+
+        // Act
+        auto const res =
+          coro::sync_wait(loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue,
+                                   limits, cancel));
+
+        // Assert
+        EXPECT_TRUE(res.cancelled);
+        EXPECT_EQ(secondCallRuns, 0);
+        auto const results = toolResultsOf(conv);
+        ASSERT_EQ(results.size(), 2u);
+        EXPECT_FALSE(results[1].value.value("success", true));
+    }
+
+    TEST(AgentLoop, Run_ToolImagesFollowTheWholeToolExchange)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"capture_viewport", "Capture", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &) {
+              return nlohmann::json{
+                {"success", true}, {"mimeType", "image/png"}, {"base64", "iVBORw0KGgo="}};
+          });
+        registry.registerSyncTool(
+          {"add_node", "Add", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{
+          "",
+          {ToolCall{"c1", "capture_viewport", nlohmann::json::object()},
+           ToolCall{"c2", "add_node", nlohmann::json::object()}},
+          "tool_calls",
+          true,
+          ""});
+        provider.responses.push(CompletionResponse{"Done", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Check the viewport");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: both tool results stay contiguous, the image only follows them
+        EXPECT_TRUE(res.completed);
+        auto const & messages = conv.messages();
+        ASSERT_GE(messages.size(), 5u);
+        EXPECT_TRUE(std::holds_alternative<ToolResult>(messages[2].parts.front()));
+        EXPECT_TRUE(std::holds_alternative<ToolResult>(messages[3].parts.front()));
+        EXPECT_TRUE(std::holds_alternative<ImageContent>(messages[4].parts.back()));
+    }
+
+    TEST(AgentLoop, Run_TruncatedTurn_SkipsLastToolCallAndAsksForReissue)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        int firstRuns = 0;
+        int secondRuns = 0;
+        registry.registerSyncTool(
+          {"add_node", "Add", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [&](nlohmann::json const &) {
+              ++firstRuns;
+              return nlohmann::json{{"success", true}};
+          });
+        registry.registerSyncTool(
+          {"set_parameter", "Set", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [&](nlohmann::json const &) {
+              ++secondRuns;
+              return nlohmann::json{{"success", true}};
+          });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{
+          "",
+          {ToolCall{"c1", "add_node", nlohmann::json::object()},
+           ToolCall{"c2", "set_parameter", nlohmann::json::object()}},
+          "max_tokens",
+          true,
+          ""});
+        provider.responses.push(CompletionResponse{"Done", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a bracket");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: the possibly cut-off call never mutates the document and is re-asked
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(res.truncatedTurns, 1u);
+        EXPECT_EQ(firstRuns, 1);
+        EXPECT_EQ(secondRuns, 0);
+        auto const results = toolResultsOf(conv);
+        ASSERT_EQ(results.size(), 2u);
+        EXPECT_TRUE(results[1].value.contains("error"));
+        ASSERT_GE(provider.capturedRequests.size(), 2u);
+        EXPECT_TRUE(requestContains(provider.capturedRequests[1], "output limit"));
+    }
+
+    TEST(AgentLoop, Run_UserDeclinesConfirmation_TraceMarksDenied)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        bool ran = false;
+        registry.registerSyncTool(
+          {"send_report", "Send", {{"type", "object"}}, tools::ToolPolicy::ExternalSideEffect},
+          [&](nlohmann::json const &) {
+              ran = true;
+              return nlohmann::json{{"success", true}};
+          });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{
+          "", {ToolCall{"c1", "send_report", nlohmann::json::object()}}, "tool_calls", true, ""});
+        provider.responses.push(CompletionResponse{"Done", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Send the report");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        trace::AgentTraceRecorder recorder;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
+          AgentRunOptions{
+            .confirmCallback =
+              [](tools::ToolDefinition const &, nlohmann::json const &) -> coro::task<bool> {
+                co_return false;
+            },
+            .traceRecorder = &recorder}));
+
+        // Assert
+        EXPECT_TRUE(res.completed);
+        EXPECT_FALSE(ran);
+        auto const record = findToolRecord(recorder, "send_report");
+        ASSERT_FALSE(record.is_null());
+        EXPECT_TRUE(record.value("denied", false));
+        EXPECT_FALSE(record.value("success", true));
+    }
+
+    TEST(AgentLoop, Run_ToolReportsTextualFailure_CountsAsFailure)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"add_node", "Add", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [](nlohmann::json const &) {
+              return nlohmann::json{{"success", "false"}, {"error", "bad arguments"}};
+          });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{
+          "", {ToolCall{"c1", "add_node", nlohmann::json::object()}}, "tool_calls", true, ""});
+        provider.responses.push(CompletionResponse{"Done", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a bracket");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        trace::AgentTraceRecorder recorder;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
+          AgentRunOptions{.traceRecorder = &recorder}));
+
+        // Assert: a textual "false" is a failure, not a truthy string
+        EXPECT_TRUE(res.completed);
+        auto const record = findToolRecord(recorder, "add_node");
+        ASSERT_FALSE(record.is_null());
+        EXPECT_FALSE(record.value("success", true));
+    }
+
+    TEST(AgentLoop, Run_DesignCompletesAfterToolCall_ReportsLastAssistantText)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        bool finished = false;
+        registry.registerSyncTool(
+          {"add_node", "Add", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        registry.registerSyncTool(
+          {"finish_design", "Finish", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [&](nlohmann::json const &) {
+              finished = true;
+              return nlohmann::json{{"success", true}};
+          });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{
+          "Starting the bracket.",
+          {ToolCall{"c1", "add_node", nlohmann::json::object()}},
+          "tool_calls",
+          true,
+          ""});
+        provider.responses.push(CompletionResponse{
+          "", {ToolCall{"c2", "finish_design", nlohmann::json::object()}}, "tool_calls", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a bracket");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
+          AgentRunOptions{.isDesignComplete = [&]() { return finished; }}));
+
+        // Assert: the completion carries the last meaningful text, not the empty final turn
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(res.finalMessage, "Starting the bracket.");
+        auto const events = queue.drain();
+        auto const * completed = std::get_if<AgentCompletedEvent>(&events.back());
+        ASSERT_NE(completed, nullptr);
+        EXPECT_EQ(completed->summary, "Starting the bracket.");
+    }
+
+    TEST(AgentLoop, Run_StatementWithShouldInclude_DoesNotWaitForUser)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+        ScriptedProvider provider;
+        provider.responses.push(
+          CompletionResponse{"I should include a fillet at the base.", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a bracket");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: "should include" is a statement, not the question "should I"
+        EXPECT_TRUE(res.completed);
+        auto const events = queue.drain();
+        auto const * completed = std::get_if<AgentCompletedEvent>(&events.back());
+        ASSERT_NE(completed, nullptr);
+        EXPECT_FALSE(completed->awaitingUserReply);
+    }
+
+    TEST(AgentLoop, Run_QuestionInsideCodeFence_DoesNotWaitForUser)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{
+          "```\nbool f(bool x) { return x ? true : false; }\n```", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Show me the helper");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: a ternary in a code fence is not a question to the user
+        EXPECT_TRUE(res.completed);
+        auto const events = queue.drain();
+        auto const * completed = std::get_if<AgentCompletedEvent>(&events.back());
+        ASSERT_NE(completed, nullptr);
+        EXPECT_FALSE(completed->awaitingUserReply);
+    }
+
+    TEST(AgentLoop, Run_PausedTime_DoesNotCountAgainstWallTime)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{"Done", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a lamp");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.maxWallTime = std::chrono::milliseconds(150);
+        io::CancellationToken cancel;
+        AgentRunControl runControl;
+        AgentLoop loop;
+        runControl.requestPause();
+
+        AgentRunResult res;
+        std::thread runner(
+          [&]()
+          {
+              res = coro::sync_wait(loop.run(conv, provider, registry, executor, ctxBuilder,
+                                             policy, queue, limits, cancel,
+                                             AgentRunOptions{.runControl = &runControl}));
+          });
+
+        // Act: stay paused well past the wall budget, then continue
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        runControl.resume();
+        // Unblock the loop if the paused time was wrongly counted and it parked on the limit.
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        runControl.resume(true);
+        runner.join();
+
+        // Assert
+        EXPECT_TRUE(res.completed);
+        EXPECT_FALSE(res.cancelled);
+        for (auto const & ev : queue.drain())
+        {
+            EXPECT_EQ(std::get_if<AgentLimitReachedEvent>(&ev), nullptr);
+        }
     }
 } // namespace gladius::agent::tests

@@ -323,31 +323,29 @@ namespace gladius::agent
           events,
           config.componentLimits,
           cancellation,
-          [&ctx, &task]() { return ctx.componentReports.contains(task.nodeId); },
-          nullptr,
-          [this, &task, &scratch, &policy]()
-          {
-              DesignContextSnapshot snap;
-              snap.autonomy = policy.autonomy();
-              snap.designPhase = design::toString(m_graph.phase());
-              snap.scopeNodeId = task.nodeId;
-              snap.subtreeSummary = m_graph.describeSubtree(task.nodeId);
-              snap.inheritedContract = m_graph.describeInheritedContract(task.nodeId);
-              if (scratch.document() != nullptr)
+          AgentRunOptions{
+            .isDesignComplete = [&ctx, &task]() { return ctx.componentReports.contains(task.nodeId); },
+            .snapshotProvider =
+              [this, &task, &scratch, &policy]()
               {
-                  auto const facts = design::collectRenderabilityFacts(scratch.document());
-                  if (!facts.isRenderable())
+                  DesignContextSnapshot snap;
+                  snap.autonomy = policy.autonomy();
+                  snap.designPhase = design::toString(m_graph.phase());
+                  snap.scopeNodeId = task.nodeId;
+                  snap.subtreeSummary = m_graph.describeSubtree(task.nodeId);
+                  snap.inheritedContract = m_graph.describeInheritedContract(task.nodeId);
+                  if (scratch.document() != nullptr)
                   {
-                      snap.renderabilitySummary = facts.blockersAsText();
+                      auto const facts = design::collectRenderabilityFacts(scratch.document());
+                      if (!facts.isRenderable())
+                      {
+                          snap.renderabilitySummary = facts.blockersAsText();
+                      }
                   }
-              }
-              return snap;
-          },
-          trace,
-          nullptr,
-          nullptr,
-          nullptr,
-          attempt == 0 ? orchestratorProvider.get() : nullptr));
+                  return snap;
+              },
+            .traceRecorder = trace,
+            .problemSolverProvider = attempt == 0 ? orchestratorProvider.get() : nullptr}));
 
         outcome.loopCompleted = runResult.completed;
         outcome.error = runResult.error;

@@ -1,0 +1,175 @@
+#pragma once
+
+#include "AgentLoop.h"
+
+#include <chrono>
+#include <coro/coro.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace gladius::agent::detail
+{
+    /// @brief What the turn loop should do after a handled phase
+    enum class TurnOutcome
+    {
+        Proceed, ///< The turn continues with its next phase
+        Retry,   ///< The turn is abandoned and a new model turn starts
+        End      ///< The run is over; the caller returns the result
+    };
+
+    /// @brief Values of one model turn shared by its phases and trace records
+    struct TurnContext
+    {
+        std::size_t turnIndex = 0;
+        std::string roleName;
+        std::string taskId;
+        std::string phase;
+        bool truncated = false;
+    };
+
+    /// @brief One executed tool call, before its result is written back into the conversation
+    struct ToolCallOutcome
+    {
+        nlohmann::json result;
+        std::optional<ImageContent> image;
+        std::string imageLabel;
+        char const * policyName = "unknown";
+        bool success = true;
+        bool denied = false;
+    };
+
+    /**
+     * @brief Mutable state of one AgentLoop run
+     * @details Owns the run result, the segment budgets and the retry/escalation bookkeeping, and
+     *          splits the turn loop into phases that can be read one at a time. The session lives
+     *          in the frame of AgentLoop::run, so its member coroutines are only ever awaited
+     *          inline and never stored or detached.
+     */
+    class RunSession
+    {
+      public:
+        RunSession(Conversation & conversation,
+                   IAiProvider & provider,
+                   tools::ToolRegistry const & registry,
+                   tools::ToolExecutor const & executor,
+                   ContextBuilder const & contextBuilder,
+                   PermissionPolicy const & policy,
+                   AgentEventQueue & eventQueue,
+                   AgentLimits const & limits,
+                   io::CancellationToken const & cancellation,
+                   AgentRunOptions options);
+
+        /// @brief Drives the run to completion, cancellation or failure
+        [[nodiscard]] coro::task<AgentRunResult> execute();
+
+      private:
+        // --- run bookkeeping -------------------------------------------------
+        void pushFailure(std::string const & error, bool cancelled = false);
+        void drainLeftoverSteers();
+        [[nodiscard]] AgentRunResult finishRun();
+        void recordNote(std::string const & kind, nlohmann::json fields = {}) const;
+        void rememberAssistantText(std::string const & text);
+
+        // --- segment limits --------------------------------------------------
+        [[nodiscard]] bool turnBudgetAvailable() const noexcept;
+        [[nodiscard]] std::chrono::steady_clock::duration segmentElapsed() const noexcept;
+        void applyContinue() noexcept;
+        [[nodiscard]] coro::task<bool> hitLimit(AgentLimitKind kind,
+                                               std::string error,
+                                               std::size_t used);
+        [[nodiscard]] coro::task<bool> enterTurn();
+        [[nodiscard]] coro::task<void> pauseIfRequested();
+
+        // --- conversation ----------------------------------------------------
+        void injectSteering();
+        [[nodiscard]] DesignContextSnapshot latchedSnapshot(DesignContextSnapshot snapshot);
+        [[nodiscard]] bool becameDesignComplete() const;
+        [[nodiscard]] bool planEscalation();
+
+        // --- turn phases -----------------------------------------------------
+        [[nodiscard]] coro::task<TurnOutcome>
+        handleProviderFailure(CompletionResponse const & response, ContextBuildStats const & stats);
+        [[nodiscard]] coro::task<TurnOutcome> handleEmptyCompletion(CompletionResponse const & response);
+        [[nodiscard]] coro::task<TurnOutcome> finishTextOnlyTurn(bool truncated);
+        [[nodiscard]] coro::task<TurnOutcome> executeToolCalls(std::vector<ToolCall> const & calls,
+                                                              TurnContext const & turn,
+                                                              bool & turnHadFailure);
+
+        // --- tool helpers ----------------------------------------------------
+        [[nodiscard]] coro::task<ToolCallOutcome> executeSingleToolCall(ToolCall const & call);
+        void extractImage(ToolCall const & call, ToolCallOutcome & outcome);
+        void traceToolCall(ToolCall const & call,
+                           TurnContext const & turn,
+                           ToolCallOutcome const & outcome,
+                           std::int64_t startedMark);
+        void appendUnansweredToolResults(std::vector<ToolCall> const & calls,
+                                         std::size_t firstUnanswered,
+                                         std::string const & reason);
+
+        // --- collaborators ---------------------------------------------------
+        Conversation & m_conversation;
+        IAiProvider & m_provider;
+        tools::ToolRegistry const & m_registry;
+        tools::ToolExecutor const & m_executor;
+        PermissionPolicy const & m_policy;
+        AgentEventQueue & m_eventQueue;
+        AgentLimits const & m_limits;
+        io::CancellationToken const & m_cancellation;
+        AgentRunOptions m_options;
+        trace::AgentTraceRecorder * const m_trace;
+        AgentRunControl * const m_runControl;
+        SteeringQueue * const m_steering;
+        IAiProvider * const m_problemSolver;
+
+        // --- run state -------------------------------------------------------
+        AgentRunResult m_result;
+        ContextBuilder m_contextBuilder;
+        std::string m_lastAssistantText;
+
+        // Segment budgets: a limit parks the run instead of failing it, and Continue starts a
+        // fresh segment while the cumulative statistics stay in m_result.
+        int m_turnCap = 0;
+        std::size_t m_toolCap = 0;
+        std::size_t m_turnSegmentBase = 0;
+        std::size_t m_toolSegmentBase = 0;
+        std::chrono::steady_clock::time_point m_segmentStart;
+        std::chrono::milliseconds m_wallCap{0};
+        std::chrono::milliseconds m_pausedInSegment{0};
+
+        // Retry and escalation bookkeeping
+        std::size_t m_autonomousNudges = 0;
+        std::size_t m_emptyCompletionRetries = 0;
+        std::size_t m_contextOverflowRetries = 0;
+        bool m_previousTurnHadFailure = false;
+        std::size_t m_consecutiveFailedTurns = 0;
+        bool m_previousTurnTruncated = false;
+        std::size_t m_escalatedTurnsRemaining = 0;
+        bool m_wasEscalated = false;
+
+        // Prompt-cache latch: `isIncremental` and `autonomy` are the only snapshot fields that
+        // reach the system prompt, so the first turn's values hold for the rest of the run.
+        bool m_havePromptLatch = false;
+        bool m_latchIncremental = false;
+        AutonomyLevel m_latchAutonomy = AutonomyLevel::AskAtMajorDecisions;
+
+        bool const m_initiallyComplete;
+    };
+
+    /// @brief Assembles the `turn` trace record for one model completion
+    [[nodiscard]] nlohmann::json buildTurnRecord(trace::AgentTraceRecorder & recorder,
+                                                 std::size_t turnIndex,
+                                                 std::int64_t turnStartMs,
+                                                 std::int64_t buildMs,
+                                                 CompletionRequest const & request,
+                                                 CompletionResponse const & response,
+                                                 ContextBuildStats const & contextStats,
+                                                 std::string const & modelName,
+                                                 std::string const & roleName,
+                                                 std::string const & phaseName,
+                                                 std::string const & taskId,
+                                                 bool escalated);
+} // namespace gladius::agent::detail

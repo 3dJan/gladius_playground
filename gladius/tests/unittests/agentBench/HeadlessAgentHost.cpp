@@ -572,9 +572,10 @@ namespace gladius::agent::bench
           m_events,
           limits,
           m_cancellation,
-          std::move(completionPredicate),
-          nullptr,
-          [this, userPrompt, scopeNodeId, allowSteering]() {
+          agent::AgentRunOptions{
+            .isDesignComplete = std::move(completionPredicate),
+            .snapshotProvider =
+              [this, userPrompt, scopeNodeId, allowSteering]() {
               // Scripted steering: queued while this turn's context is built, so the loop drains it
               // at the start of the next turn, exactly where a live user submit would arrive.
               ++m_snapshotTurns;
@@ -616,11 +617,9 @@ namespace gladius::agent::bench
                                               + req.description + "\"\n";
               }
               return snap;
-          },
-          m_trace.get(),
-          nullptr,
-          nullptr,
-          allowSteering ? &m_steering : nullptr));
+            },
+            .traceRecorder = m_trace.get(),
+            .steering = allowSteering ? &m_steering : nullptr}));
     }
 
     AgentRunResult HeadlessAgentHost::runHierarchicalTask(
