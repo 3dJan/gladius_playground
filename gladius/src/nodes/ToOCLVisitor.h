@@ -1,7 +1,10 @@
 #pragma once
 #include <sstream>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "EvaluatorChannel.h"
+#include "InlineExpressionKey.h"
 #include "Model.h"
 #include "NodeBase.h"
 #include "OutputPortReferenceAnalyzer.h"
@@ -172,6 +175,16 @@ namespace gladius::nodes
         /// @return The OpenCL expression string (either inlined or from toString())
         std::string resolveParameter(IParameter const & param) const;
 
+        /// @brief Build the inline-expression key for one output port of a node.
+        [[nodiscard]] InlineExpressionKey inlineKey(NodeBase const & node,
+                                                    std::string const & portName) const;
+
+        /// @brief Emit a temporary for an expression that is consumed more than once.
+        /// Returns the input unchanged when it already is a simple identifier.
+        [[nodiscard]] std::string materializeExpression(std::string const & typeName,
+                                                        std::string expression,
+                                                        std::string const & hint);
+
         /// @brief Helper for unary operations (sin, cos, sqrt, etc.)
         void emitUnaryOperation(NodeBase & node,
                                 std::string const & operation,
@@ -198,7 +211,7 @@ namespace gladius::nodes
         bool m_endReached = false;
         bool m_standaloneMode = false;
         Assembly * m_assembly{};
-        std::set<nodes::NodeId> m_visitedNodes;
+        std::unordered_set<nodes::NodeId> m_visitedNodes;
         Model * m_currentModel = nullptr;
         mutable ChannelDependencySelector m_channelSelector;
 
@@ -206,8 +219,12 @@ namespace gladius::nodes
         mutable OutputPortReferenceAnalyzer m_referenceAnalyzer;
         mutable bool m_referenceAnalysisPerformed = false;
 
-        // Map from (NodeId, PortName) to inline expression
+        // Map from (NodeId, PortId) to inline expression
         // Used for single-use outputs that should be inlined
-        std::map<std::pair<NodeId, std::string>, std::string> m_inlineExpressions;
+        std::unordered_map<InlineExpressionKey, std::string, InlineExpressionKeyHash>
+          m_inlineExpressions;
+
+        // Cached Parameter::toString results, keyed by parameter id.
+        mutable std::unordered_map<ParameterId, std::string> m_parameterStrings;
     };
 } // namespace gladius::nodes

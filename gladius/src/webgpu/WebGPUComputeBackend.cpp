@@ -3,6 +3,7 @@
 #include "webgpu/WebGPUBufferSet.h"
 #include "webgpu/WebGPUFrameBufferSet.h"
 #include "webgpu/WebGPUFrameShaderComposer.h"
+#include "webgpu/WebGPUShaderHash.h"
 #include "webgpu/WebGPUSliceShaderComposer.h"
 
 #include <cmrc/cmrc.hpp>
@@ -29,17 +30,6 @@ namespace gladius::webgpu
     namespace
     {
         std::string toString(wgpu::StringView value);
-
-        [[nodiscard]] std::uint64_t hashWgslSource(std::string_view const source) noexcept
-        {
-            std::uint64_t hash = 14695981039346656037ull;
-            for (unsigned char const byte : source)
-            {
-                hash ^= static_cast<std::uint64_t>(byte);
-                hash *= 1099511628211ull;
-            }
-            return hash == 0u ? 1u : hash;
-        }
 
         [[nodiscard]] std::string applyHardwareFilteredPrecomputedSdf(std::string const & source)
         {

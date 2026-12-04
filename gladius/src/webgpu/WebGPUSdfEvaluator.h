@@ -6,8 +6,10 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,10 @@ namespace gladius::webgpu
 
         WebGPUSdfEvaluator();
         explicit WebGPUSdfEvaluator(std::shared_ptr<WebGPUComputeContext> context);
+        ~WebGPUSdfEvaluator();
+
+        WebGPUSdfEvaluator(WebGPUSdfEvaluator const &) = delete;
+        WebGPUSdfEvaluator & operator=(WebGPUSdfEvaluator const &) = delete;
 
         [[nodiscard]] bool isAvailable() const noexcept;
         [[nodiscard]] std::string getErrorMessage() const;
@@ -105,6 +111,29 @@ namespace gladius::webgpu
           RawValueBatchSink valueSink,
           CancellationPredicate shouldCancel) const;
 
+        /// One cached compute pipeline for a generated evaluator shader. The bind group layout
+        /// carries size-dependent minBindingSize values, so they are part of the key.
+        struct PipelineCacheEntry
+        {
+            std::uint64_t shaderHash{};
+            std::size_t shaderSize{};
+            bool hasMeshPayloads{};
+            bool hasBeamPayloads{};
+            bool hasImagePayloads{};
+            bool recordMode{};
+            std::size_t batchCapacity{};
+            std::size_t parameterCount{};
+            std::size_t outputComponents{};
+            std::size_t argumentComponents{};
+            wgpu::ComputePipeline pipeline;
+            wgpu::BindGroupLayout bindGroupLayout;
+        };
+
         std::shared_ptr<WebGPUComputeContext> m_context;
+
+        // Bounded cache of generated evaluator pipelines, guarded because evaluation may run
+        // from several sampling coroutines.
+        mutable std::mutex m_pipelineCacheMutex;
+        mutable std::vector<PipelineCacheEntry> m_pipelineCache;
     };
 }

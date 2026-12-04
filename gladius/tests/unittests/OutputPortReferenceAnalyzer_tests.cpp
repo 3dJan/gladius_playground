@@ -456,4 +456,38 @@ namespace gladius_tests
         EXPECT_EQ(analyzer->getReferenceCount(beginNode->getId(), nodes::FieldNames::Pos), 1);
     }
 
+    TEST_F(OutputPortReferenceAnalyzerTest, Analyze_DeepChain_AllNodesReachable)
+    {
+        // A long single-use chain exercises the iterative reachability walk without recursion.
+        constexpr int CHAIN_LENGTH = 256;
+        model->createBeginEndWithDefaultInAndOuts();
+
+        auto * beginNode = model->getBeginNode();
+        auto * endNode = model->getEndNode();
+        ASSERT_NE(beginNode, nullptr);
+        ASSERT_NE(endNode, nullptr);
+
+        nodes::PortId previousPort = beginNode->getOutputs().at(nodes::FieldNames::Pos).getId();
+        nodes::NodeId previousNode = beginNode->getId();
+        for (int index = 0; index < CHAIN_LENGTH; ++index)
+        {
+            auto * addition = model->create<nodes::Addition>();
+            ASSERT_NE(addition, nullptr);
+            ASSERT_TRUE(
+              model->addLink(previousPort, addition->parameter().at(nodes::FieldNames::A).getId()));
+            previousPort = addition->getResultOutputPort().getId();
+            previousNode = addition->getId();
+        }
+        ASSERT_TRUE(
+          model->addLink(previousPort, endNode->parameter().at(nodes::FieldNames::Color).getId()));
+        model->updateGraphAndOrderIfNeeded();
+
+        analyzer->setModel(model.get());
+        analyzer->analyze();
+
+        EXPECT_EQ(analyzer->getReferenceCount(beginNode->getId(), nodes::FieldNames::Pos), 1);
+        EXPECT_TRUE(analyzer->isNodeReachable(previousNode));
+        EXPECT_TRUE(analyzer->isNodeReachable(endNode->getId()));
+    }
+
 } // namespace gladius_tests

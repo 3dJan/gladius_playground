@@ -1,6 +1,7 @@
 #include "webgpu/WebGPUSdfEvaluator.h"
 #include "webgpu/WebGPUBrowserGuard.h"
 #include "webgpu/WebGPUSdfDispatch.h"
+#include "webgpu/WebGPUShaderHash.h"
 
 #include <webgpu/webgpu_cpp.h>
 
@@ -498,6 +499,16 @@ namespace gladius::webgpu
     {
     }
 
+    WebGPUSdfEvaluator::~WebGPUSdfEvaluator()
+    {
+        if (!m_context || !m_context->isValid())
+        {
+            return;
+        }
+        WebGPUComputeContext::DeviceLock const lock(*m_context);
+        m_pipelineCache.clear();
+    }
+
     bool WebGPUSdfEvaluator::isAvailable() const noexcept
     {
         return m_context && m_context->isValid();
@@ -869,11 +880,44 @@ namespace gladius::webgpu
             auto const device = m_context->getDevice();
             device.PushErrorScope(wgpu::ErrorFilter::Validation);
 
-            wgpu::ShaderSourceWGSL wgsl;
-            wgsl.code = {request.shaderSource.data(), request.shaderSource.size()};
-            wgpu::ShaderModuleDescriptor shaderDescriptor;
-            shaderDescriptor.nextInChain = &wgsl;
-            shader = device.CreateShaderModule(&shaderDescriptor);
+            bool const hasMeshPayloads = buffers.hasMeshPayloads();
+            bool const hasBeamPayloads = buffers.hasBeamPayloads();
+            bool const hasImagePayloads = buffers.hasImagePayloads();
+
+            auto const shaderHash = hashWgslSource(request.shaderSource);
+            wgpu::BindGroupLayout bindGroupLayout{};
+            bool pipelineCached = false;
+            {
+                std::scoped_lock lock{m_pipelineCacheMutex};
+                for (auto const & entry : m_pipelineCache)
+                {
+                    if (entry.shaderHash == shaderHash &&
+                        entry.shaderSize == request.shaderSource.size() &&
+                        entry.hasMeshPayloads == hasMeshPayloads &&
+                        entry.hasBeamPayloads == hasBeamPayloads &&
+                        entry.hasImagePayloads == hasImagePayloads &&
+                        entry.recordMode == recordMode &&
+                        entry.batchCapacity == batchCapacity &&
+                        entry.parameterCount == request.parameterValues.size() &&
+                        entry.outputComponents == outputComponents &&
+                        entry.argumentComponents == argumentComponents)
+                    {
+                        resources.pipeline = entry.pipeline;
+                        bindGroupLayout = entry.bindGroupLayout;
+                        pipelineCached = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!pipelineCached)
+            {
+                wgpu::ShaderSourceWGSL wgsl;
+                wgsl.code = {request.shaderSource.data(), request.shaderSource.size()};
+                wgpu::ShaderModuleDescriptor shaderDescriptor;
+                shaderDescriptor.nextInChain = &wgsl;
+                shader = device.CreateShaderModule(&shaderDescriptor);
+            }
 
             wgpu::BindGroupLayoutEntry bindings[4]{};
             bindings[0].binding = 0u;
@@ -894,9 +938,6 @@ namespace gladius::webgpu
             bindings[3].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
             bindings[3].buffer.minBindingSize = sizeof(float);
 
-            bool const hasMeshPayloads = buffers.hasMeshPayloads();
-            bool const hasBeamPayloads = buffers.hasBeamPayloads();
-            bool const hasImagePayloads = buffers.hasImagePayloads();
             wgpu::BindGroupLayoutEntry meshBindings[2]{};
             if (hasMeshPayloads)
             {
@@ -953,21 +994,45 @@ namespace gladius::webgpu
                 allBindings.push_back(imageBindings[1]);
             }
 
-            wgpu::BindGroupLayoutDescriptor layoutDescriptor;
-            layoutDescriptor.entryCount = static_cast<std::uint32_t>(allBindings.size());
-            layoutDescriptor.entries = allBindings.data();
-            auto const bindGroupLayout = m_context->getDevice().CreateBindGroupLayout(&layoutDescriptor);
+            if (!pipelineCached)
+            {
+                wgpu::BindGroupLayoutDescriptor layoutDescriptor;
+                layoutDescriptor.entryCount = static_cast<std::uint32_t>(allBindings.size());
+                layoutDescriptor.entries = allBindings.data();
+                bindGroupLayout = m_context->getDevice().CreateBindGroupLayout(&layoutDescriptor);
 
-            wgpu::PipelineLayoutDescriptor pipelineLayoutDescriptor;
-            pipelineLayoutDescriptor.bindGroupLayoutCount = 1u;
-            pipelineLayoutDescriptor.bindGroupLayouts = &bindGroupLayout;
-            auto const pipelineLayout = m_context->getDevice().CreatePipelineLayout(&pipelineLayoutDescriptor);
+                wgpu::PipelineLayoutDescriptor pipelineLayoutDescriptor;
+                pipelineLayoutDescriptor.bindGroupLayoutCount = 1u;
+                pipelineLayoutDescriptor.bindGroupLayouts = &bindGroupLayout;
+                auto const pipelineLayout =
+                  m_context->getDevice().CreatePipelineLayout(&pipelineLayoutDescriptor);
 
-            wgpu::ComputePipelineDescriptor pipelineDescriptor;
-            pipelineDescriptor.layout = pipelineLayout;
-            pipelineDescriptor.compute.module = shader;
-            pipelineDescriptor.compute.entryPoint = "main";
-            resources.pipeline = device.CreateComputePipeline(&pipelineDescriptor);
+                wgpu::ComputePipelineDescriptor pipelineDescriptor;
+                pipelineDescriptor.layout = pipelineLayout;
+                pipelineDescriptor.compute.module = shader;
+                pipelineDescriptor.compute.entryPoint = "main";
+                resources.pipeline = device.CreateComputePipeline(&pipelineDescriptor);
+
+                constexpr std::size_t maxCachedPipelines = 8u;
+                std::scoped_lock lock{m_pipelineCacheMutex};
+                if (m_pipelineCache.size() == maxCachedPipelines)
+                {
+                    m_pipelineCache.erase(m_pipelineCache.begin());
+                }
+                m_pipelineCache.push_back(
+                  PipelineCacheEntry{.shaderHash = shaderHash,
+                                     .shaderSize = request.shaderSource.size(),
+                                     .hasMeshPayloads = hasMeshPayloads,
+                                     .hasBeamPayloads = hasBeamPayloads,
+                                     .hasImagePayloads = hasImagePayloads,
+                                     .recordMode = recordMode,
+                                     .batchCapacity = batchCapacity,
+                                     .parameterCount = request.parameterValues.size(),
+                                     .outputComponents = outputComponents,
+                                     .argumentComponents = argumentComponents,
+                                     .pipeline = resources.pipeline,
+                                     .bindGroupLayout = bindGroupLayout});
+            }
 
             // Bind group creation completes the submission that closes the error scope.
             wgpu::BindGroupEntry bindGroupEntries[4]{};
@@ -1074,7 +1139,7 @@ namespace gladius::webgpu
             return validationState->done.load(std::memory_order_acquire) || !context->isValid();
         });
 
-        if (validationState->type != wgpu::ErrorType::NoError || !shader || !resources.pipeline)
+        if (validationState->type != wgpu::ErrorType::NoError || !resources.pipeline)
         {
             throw std::runtime_error(
               validationState->message.empty()

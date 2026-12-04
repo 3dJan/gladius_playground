@@ -165,6 +165,33 @@ namespace gladius::nodes
 
             return fmt::format("{:.9g}", value) + "f";
         }
+
+        /// True for expressions that are already a plain WGSL identifier.
+        bool isSimpleIdentifier(std::string const & expression)
+        {
+            if (expression.empty())
+            {
+                return false;
+            }
+            auto const isIdentifierStart = [](char const character)
+            {
+                return (character >= 'a' && character <= 'z') ||
+                       (character >= 'A' && character <= 'Z') || character == '_';
+            };
+            auto const isIdentifierPart = [&](char const character)
+            {
+                return isIdentifierStart(character) || (character >= '0' && character <= '9');
+            };
+            if (!isIdentifierStart(expression.front()))
+            {
+                return false;
+            }
+            return std::all_of(expression.begin() + 1, expression.end(), isIdentifierPart);
+        }
+
+        /// Expressions longer than this are materialized even when they are single-use,
+        /// so inline chains cannot grow without bound.
+        constexpr std::size_t INLINE_EXPRESSION_BUDGET = 2048u;
     }
 
     void ToWgslVisitor::setModel(Model * const model)
@@ -178,6 +205,7 @@ namespace gladius::nodes
         m_emittedHelpers.clear();
         m_referenceAnalysisPerformed = false;
         m_inlineExpressions.clear();
+        m_parameterExpressions.clear();
         m_requiredParameterCount = 0u;
         m_requiredParameterIds.clear();
         m_functionClosed = false;
@@ -213,7 +241,7 @@ namespace gladius::nodes
 
     void ToWgslVisitor::write(std::ostream & out) const
     {
-        out << m_helperDefinitions.str() << m_definition.str();
+        out << m_helperDefinitions.view() << m_definition.view();
     }
 
     std::size_t ToWgslVisitor::getRequiredParameterCount() const noexcept
@@ -324,8 +352,8 @@ namespace gladius::nodes
                 throw std::runtime_error("Function output '" + declaration.graphName + "' has no end parameter");
             }
 
-            m_definition << "    " << declaration.wgslName << " = "
-                         << resolveParameter(parameterIterator->second) << ";\n";
+            auto const value = resolveParameter(parameterIterator->second);
+            m_definition << "    " << declaration.wgslName << " = " << value << ";\n";
         }
 
         std::string resultArguments;
@@ -435,7 +463,7 @@ namespace gladius::nodes
         return m_referenceAnalyzer.shouldInline(node.getId(), portName);
     }
 
-    std::string ToWgslVisitor::resolveStaticValue(IParameter const & parameter) const
+    std::string ToWgslVisitor::resolveStaticValue(IParameter const & parameter)
     {
         auto const * variantParameter = dynamic_cast<VariantParameter const *>(&parameter);
         if (variantParameter == nullptr)
@@ -465,22 +493,35 @@ namespace gladius::nodes
             }
 
             auto const index = static_cast<std::size_t>(lookupIndex);
+
+            // Load each parameter once per generated function; later uses reference the local.
+            auto const cached = m_parameterExpressions.find(parameter.getId());
+            if (cached != m_parameterExpressions.end())
+            {
+                return cached->second;
+            }
+
+            std::string typeName;
+            std::string expression;
             if (std::holds_alternative<float>(value))
             {
                 m_requiredParameterIds.insert(parameter.getId());
                 m_requiredParameterCount = std::max(m_requiredParameterCount, index + 1u);
-                return fmt::format("parameters.values[{}u]", index);
+                typeName = "f32";
+                expression = fmt::format("parameters.values[{}u]", index);
             }
-            if (std::holds_alternative<float3>(value))
+            else if (std::holds_alternative<float3>(value))
             {
                 m_requiredParameterIds.insert(parameter.getId());
                 m_requiredParameterCount = std::max(m_requiredParameterCount, index + 3u);
-                return fmt::format("vec3<f32>(parameters.values[{0}u], parameters.values[{1}u], parameters.values[{2}u])",
-                                   index,
-                                   index + 1u,
-                                   index + 2u);
+                typeName = "vec3<f32>";
+                expression = fmt::format(
+                  "vec3<f32>(parameters.values[{0}u], parameters.values[{1}u], parameters.values[{2}u])",
+                  index,
+                  index + 1u,
+                  index + 2u);
             }
-            if (std::holds_alternative<Matrix4x4>(value))
+            else if (std::holds_alternative<Matrix4x4>(value))
             {
                 m_requiredParameterIds.insert(parameter.getId());
                 m_requiredParameterCount = std::max(m_requiredParameterCount, index + 16u);
@@ -489,10 +530,18 @@ namespace gladius::nodes
                 {
                     values[offset] = fmt::format("parameters.values[{}u]", index + offset);
                 }
-                return composeMatrixExpression(values);
+                typeName = "mat4x4<f32>";
+                expression = composeMatrixExpression(values);
+            }
+            else
+            {
+                throw std::runtime_error("WGSL evaluator supports only scalar, vec3, and Matrix4x4 modifiable parameters");
             }
 
-            throw std::runtime_error("WGSL evaluator supports only scalar, vec3, and Matrix4x4 modifiable parameters");
+            auto const localName = fmt::format("gladius_param_{}", index);
+            m_definition << fmt::format("let {}: {} = {};\n", localName, typeName, expression);
+            m_parameterExpressions.emplace(parameter.getId(), localName);
+            return localName;
         }
 
         if (auto const * scalar = std::get_if<float>(&value))
@@ -522,11 +571,11 @@ namespace gladius::nodes
         throw std::runtime_error("WGSL evaluator supports only static scalar, vec3, and Matrix4x4 parameters");
     }
 
-    std::string ToWgslVisitor::resolveParameter(IParameter const & parameter) const
+    std::string ToWgslVisitor::resolveParameter(IParameter const & parameter)
     {
         if (auto const & source = parameter.getConstSource(); source.has_value())
         {
-            auto const key = std::make_pair(source->nodeId, std::string(source->shortName));
+            auto const key = InlineExpressionKey{source->nodeId, source->portId};
             if (auto const iterator = m_inlineExpressions.find(key); iterator != m_inlineExpressions.end())
             {
                 return iterator->second;
@@ -543,13 +592,27 @@ namespace gladius::nodes
                                   std::string expression)
     {
         auto const & output = node.getOutputs().at(portName);
-        if (shouldInlineOutput(node, portName))
+        if (shouldInlineOutput(node, portName) && expression.size() <= INLINE_EXPRESSION_BUDGET)
         {
-            m_inlineExpressions.emplace(std::make_pair(node.getId(), portName), std::move(expression));
+            m_inlineExpressions.emplace(InlineExpressionKey{node.getId(), output.getId()},
+                                        std::move(expression));
             return;
         }
 
         m_definition << fmt::format("let {}: {} = {};\n", output.getUniqueName(), typeName, expression);
+    }
+
+    std::string ToWgslVisitor::materializeExpression(std::string const & typeName,
+                                                     std::string expression,
+                                                     std::string const & hint)
+    {
+        if (isSimpleIdentifier(expression))
+        {
+            return expression;
+        }
+
+        m_definition << fmt::format("let {}: {} = {};\n", hint, typeName, expression);
+        return hint;
     }
 
     std::string ToWgslVisitor::composeMatrixExpression(std::array<std::string, 16> const & values)
@@ -683,8 +746,9 @@ namespace gladius::nodes
                     {
                         m_definition << ", ";
                     }
-                    m_definition << resolveParameter(
-                      ending.parameter().at(m_helperSignature->outputNames[i]));
+                    auto const value =
+                      resolveParameter(ending.parameter().at(m_helperSignature->outputNames[i]));
+                    m_definition << value;
                 }
                 m_definition << ");\n}\n";
             }
@@ -832,10 +896,15 @@ namespace gladius::nodes
             return;
         }
 
-        auto const row0 = resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row0));
-        auto const row1 = resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row1));
-        auto const row2 = resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row2));
-        auto const row3 = resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row3));
+        auto const rowHint = fmt::format("cmr_{}", composeMatrixFromRows.getId());
+        auto const row0 = materializeExpression(
+          "vec3<f32>", resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row0)), rowHint + "_0");
+        auto const row1 = materializeExpression(
+          "vec3<f32>", resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row1)), rowHint + "_1");
+        auto const row2 = materializeExpression(
+          "vec3<f32>", resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row2)), rowHint + "_2");
+        auto const row3 = materializeExpression(
+          "vec3<f32>", resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row3)), rowHint + "_3");
         emitValue(composeMatrixFromRows,
                   FieldNames::Result,
                   "mat4x4<f32>",
@@ -1043,11 +1112,14 @@ namespace gladius::nodes
         }
 
         auto const & output = fmod.getOutputs().at(FieldNames::Result);
-        auto const a = resolveParameter(fmod.parameter().at(FieldNames::A));
-        auto const b = resolveParameter(fmod.parameter().at(FieldNames::B));
+        auto const typeName = typeIndexToWgsl(output.getTypeIndex());
+        auto const a = materializeExpression(
+          typeName, resolveParameter(fmod.parameter().at(FieldNames::A)), fmt::format("fmod_a_{}", fmod.getId()));
+        auto const b = materializeExpression(
+          typeName, resolveParameter(fmod.parameter().at(FieldNames::B)), fmt::format("fmod_b_{}", fmod.getId()));
         emitValue(fmod,
                   FieldNames::Result,
-                  typeIndexToWgsl(output.getTypeIndex()),
+                  typeName,
                   fmt::format("({0} - {1} * trunc({0} / {1}))", a, b));
     }
 
@@ -1059,11 +1131,14 @@ namespace gladius::nodes
         }
 
         auto const & output = mod.getOutputs().at(FieldNames::Result);
-        auto const a = resolveParameter(mod.parameter().at(FieldNames::A));
-        auto const b = resolveParameter(mod.parameter().at(FieldNames::B));
+        auto const typeName = typeIndexToWgsl(output.getTypeIndex());
+        auto const a = materializeExpression(
+          typeName, resolveParameter(mod.parameter().at(FieldNames::A)), fmt::format("mod_a_{}", mod.getId()));
+        auto const b = materializeExpression(
+          typeName, resolveParameter(mod.parameter().at(FieldNames::B)), fmt::format("mod_b_{}", mod.getId()));
         emitValue(mod,
                   FieldNames::Result,
-                  typeIndexToWgsl(output.getTypeIndex()),
+                  typeName,
                   fmt::format("({0} - {1} * floor({0} / {1}))", a, b));
     }
 
@@ -1074,7 +1149,10 @@ namespace gladius::nodes
             return;
         }
 
-        auto const vector = resolveParameter(decomposeVector.parameter().at(FieldNames::A));
+        auto const vector = materializeExpression(
+          "vec3<f32>",
+          resolveParameter(decomposeVector.parameter().at(FieldNames::A)),
+          fmt::format("dv_{}", decomposeVector.getId()));
         emitValue(decomposeVector, FieldNames::X, "f32", fmt::format("({}).x", vector));
         emitValue(decomposeVector, FieldNames::Y, "f32", fmt::format("({}).y", vector));
         emitValue(decomposeVector, FieldNames::Z, "f32", fmt::format("({}).z", vector));
@@ -1087,7 +1165,10 @@ namespace gladius::nodes
             return;
         }
 
-        auto const matrix = resolveParameter(decomposeMatrix.parameter().at(FieldNames::Matrix));
+        auto const matrix = materializeExpression(
+          "mat4x4<f32>",
+          resolveParameter(decomposeMatrix.parameter().at(FieldNames::Matrix)),
+          fmt::format("dm_{}", decomposeMatrix.getId()));
         for (std::size_t row = 0u; row < 4u; ++row)
         {
             for (std::size_t column = 0u; column < 4u; ++column)
@@ -1204,12 +1285,19 @@ namespace gladius::nodes
             return;
         }
 
-        auto const position = resolveParameter(boxMinMax.parameter().at(FieldNames::Pos));
-        auto const minimum = resolveParameter(boxMinMax.parameter().at(FieldNames::Min));
-        auto const maximum = resolveParameter(boxMinMax.parameter().at(FieldNames::Max));
-        auto const dimensions = fmt::format("({} - {})", maximum, minimum);
-        auto const centeredPosition = fmt::format("({} - ({} * 0.5f + {}))", position, dimensions, minimum);
-        auto const distance = fmt::format("(abs({}) - {} * 0.5f)", centeredPosition, dimensions);
+        auto const hint = fmt::format("bb_{}", boxMinMax.getId());
+        auto const position = materializeExpression(
+          "vec3<f32>", resolveParameter(boxMinMax.parameter().at(FieldNames::Pos)), hint + "_pos");
+        auto const minimum = materializeExpression(
+          "vec3<f32>", resolveParameter(boxMinMax.parameter().at(FieldNames::Min)), hint + "_min");
+        auto const maximum = materializeExpression(
+          "vec3<f32>", resolveParameter(boxMinMax.parameter().at(FieldNames::Max)), hint + "_max");
+        auto const dimensions = materializeExpression(
+          "vec3<f32>", fmt::format("({} - {})", maximum, minimum), hint + "_dim");
+        auto const centeredPosition = materializeExpression(
+          "vec3<f32>", fmt::format("({} - ({} * 0.5f + {}))", position, dimensions, minimum), hint + "_center");
+        auto const distance = materializeExpression(
+          "vec3<f32>", fmt::format("(abs({}) - {} * 0.5f)", centeredPosition, dimensions), hint + "_dist");
         emitValue(boxMinMax,
                   FieldNames::Shape,
                   "f32",

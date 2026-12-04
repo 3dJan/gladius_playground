@@ -1,6 +1,7 @@
 #pragma once
 
 #include "EvaluatorChannel.h"
+#include "InlineExpressionKey.h"
 #include "NodeBase.h"
 #include "OutputPortReferenceAnalyzer.h"
 #include "Visitor.h"
@@ -11,6 +12,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace gladius::nodes
@@ -156,14 +158,21 @@ namespace gladius::nodes
 
         [[nodiscard]] bool beginNode(NodeBase const & node);
         [[nodiscard]] bool shouldInlineOutput(NodeBase const & node, std::string const & portName) const;
-        [[nodiscard]] std::string resolveParameter(IParameter const & parameter) const;
-        [[nodiscard]] std::string resolveStaticValue(IParameter const & parameter) const;
+        [[nodiscard]] std::string resolveParameter(IParameter const & parameter);
+        [[nodiscard]] std::string resolveStaticValue(IParameter const & parameter);
         void emitUnaryOperation(NodeBase & node, std::string const & operation);
         void emitBinaryOperation(NodeBase & node, std::string const & operation);
         void emitValue(NodeBase const & node,
                        std::string const & portName,
                        std::string const & typeName,
                        std::string expression);
+
+        /// @brief Emit a temporary for an expression that is consumed more than once.
+        /// Returns the input unchanged when it already is a simple identifier.
+        [[nodiscard]] std::string materializeExpression(std::string const & typeName,
+                                                        std::string expression,
+                                                        std::string const & hint);
+
         [[nodiscard]] static std::string composeMatrixExpression(std::array<std::string, 16> const & values);
 
         std::stringstream m_helperDefinitions;
@@ -176,7 +185,9 @@ namespace gladius::nodes
         mutable ChannelDependencySelector m_channelSelector;
         mutable OutputPortReferenceAnalyzer m_referenceAnalyzer;
         mutable bool m_referenceAnalysisPerformed{};
-        mutable std::map<std::pair<NodeId, std::string>, std::string> m_inlineExpressions;
+        std::unordered_map<InlineExpressionKey, std::string, InlineExpressionKeyHash>
+          m_inlineExpressions;
+        std::unordered_map<ParameterId, std::string> m_parameterExpressions;
         mutable std::size_t m_requiredParameterCount{};
         mutable std::set<ParameterId> m_requiredParameterIds;
         ParameterLookupIndices const * m_parameterLookupIndices{};

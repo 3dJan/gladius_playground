@@ -1,5 +1,6 @@
 #include "ToOCLVisitor.h"
 #include "nodesfwd.h"
+#include <algorithm>
 #include <array>
 #include <fmt/format.h>
 #include <iostream>
@@ -21,6 +22,7 @@ namespace gladius::nodes
         m_visitedNodes.clear();
         m_referenceAnalysisPerformed = false;
         m_inlineExpressions.clear();
+        m_parameterStrings.clear();
         m_channelSelector.setModel(model);
     }
 
@@ -41,9 +43,9 @@ namespace gladius::nodes
     void ToOclVisitor::write(std::ostream & out) const
     {
         out << "\n";
-        out << m_declaration.str();
+        out << m_declaration.view();
         out << "\n";
-        out << m_definition.str();
+        out << m_definition.view();
     }
 
     bool ToOclVisitor::shouldInlineOutput(NodeBase const & node, std::string const & portName) const
@@ -67,16 +69,68 @@ namespace gladius::nodes
         if (source.has_value())
         {
             // Check if this source has an inline expression
-            auto const key = std::make_pair(source->nodeId, std::string(source->shortName));
-            auto const it = m_inlineExpressions.find(key);
+            auto const it =
+              m_inlineExpressions.find(InlineExpressionKey{source->nodeId, source->portId});
             if (it != m_inlineExpressions.end())
             {
                 return it->second;
             }
         }
 
-        // Fall back to the default toString() behavior
-        return const_cast<IParameter &>(param).toString();
+        // Fall back to the default toString() behavior, memoized per parameter.
+        auto const parameterId = param.getId();
+        auto const cached = m_parameterStrings.find(parameterId);
+        if (cached != m_parameterStrings.end())
+        {
+            return cached->second;
+        }
+        auto value = const_cast<IParameter &>(param).toString();
+        m_parameterStrings.emplace(parameterId, value);
+        return value;
+    }
+
+    InlineExpressionKey ToOclVisitor::inlineKey(NodeBase const & node,
+                                                std::string const & portName) const
+    {
+        return InlineExpressionKey{node.getId(), node.getOutputs().at(portName).getId()};
+    }
+
+    namespace
+    {
+        bool isSimpleIdentifier(std::string const & expression)
+        {
+            if (expression.empty())
+            {
+                return false;
+            }
+            auto const isIdentifierStart = [](char const character)
+            {
+                return (character >= 'a' && character <= 'z') ||
+                       (character >= 'A' && character <= 'Z') || character == '_';
+            };
+            auto const isIdentifierPart = [&](char const character)
+            {
+                return isIdentifierStart(character) || (character >= '0' && character <= '9');
+            };
+            if (!isIdentifierStart(expression.front()))
+            {
+                return false;
+            }
+            return std::all_of(expression.begin() + 1, expression.end(), isIdentifierPart);
+        }
+    }
+
+    std::string ToOclVisitor::materializeExpression(std::string const & typeName,
+                                                    std::string expression,
+                                                    std::string const & hint)
+    {
+        if (isSimpleIdentifier(expression))
+        {
+            return expression;
+        }
+
+        m_definition << fmt::format("{} const {} = {};\n", typeName, hint, expression);
+        return hint;
     }
 
     bool ToOclVisitor::isAssemblyModel() const
@@ -97,9 +151,7 @@ namespace gladius::nodes
             return false;
         }
 
-        auto visitedIter =
-          std::find(std::begin(m_visitedNodes), std::end(m_visitedNodes), node.getId());
-        if (visitedIter != std::end(m_visitedNodes))
+        if (m_visitedNodes.contains(node.getId()))
         {
             // Already visited, skip without noisy console output
             return false;
@@ -150,7 +202,7 @@ namespace gladius::nodes
         if (canInline)
         {
             // Store the expression for inlining
-            auto const key = std::make_pair(node.getId(), outputPortName);
+            auto const key = inlineKey(node, outputPortName);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -187,7 +239,7 @@ namespace gladius::nodes
         if (canInline)
         {
             // Store the expression for inlining
-            auto const key = std::make_pair(node.getId(), outputPortName);
+            auto const key = inlineKey(node, outputPortName);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -226,7 +278,7 @@ namespace gladius::nodes
         if (canInline)
         {
             // Store the expression for inlining
-            auto const key = std::make_pair(node.getId(), outputPortName);
+            auto const key = inlineKey(node, outputPortName);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -478,7 +530,7 @@ namespace gladius::nodes
         bool const canInline = shouldInlineOutput(composeVector, FieldNames::Result);
         if (canInline)
         {
-            auto const key = std::make_pair(composeVector.getId(), std::string(FieldNames::Result));
+            auto const key = inlineKey(composeVector, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -535,7 +587,7 @@ namespace gladius::nodes
         bool const canInline = shouldInlineOutput(composeMatrix, FieldNames::Result);
         if (canInline)
         {
-            auto const key = std::make_pair(composeMatrix.getId(), std::string(FieldNames::Result));
+            auto const key = inlineKey(composeMatrix, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -553,14 +605,15 @@ namespace gladius::nodes
         }
 
         auto const & outputPort = composeMatrixFromColumns.getOutputs().at(FieldNames::Result);
-        auto const col0 =
-          resolveParameter(composeMatrixFromColumns.parameter().at(FieldNames::Col0));
-        auto const col1 =
-          resolveParameter(composeMatrixFromColumns.parameter().at(FieldNames::Col1));
-        auto const col2 =
-          resolveParameter(composeMatrixFromColumns.parameter().at(FieldNames::Col2));
-        auto const col3 =
-          resolveParameter(composeMatrixFromColumns.parameter().at(FieldNames::Col3));
+        auto const hint = fmt::format("cmc_{}", composeMatrixFromColumns.getId());
+        auto const col0 = materializeExpression(
+          "float3", resolveParameter(composeMatrixFromColumns.parameter().at(FieldNames::Col0)), hint + "_0");
+        auto const col1 = materializeExpression(
+          "float3", resolveParameter(composeMatrixFromColumns.parameter().at(FieldNames::Col1)), hint + "_1");
+        auto const col2 = materializeExpression(
+          "float3", resolveParameter(composeMatrixFromColumns.parameter().at(FieldNames::Col2)), hint + "_2");
+        auto const col3 = materializeExpression(
+          "float3", resolveParameter(composeMatrixFromColumns.parameter().at(FieldNames::Col3)), hint + "_3");
 
         std::string const expression =
           fmt::format("(float16)(({0}).x, ({1}).x, ({2}).x, ({3}).x, ({0}).y, ({1}).y, ({2}).y, "
@@ -574,7 +627,7 @@ namespace gladius::nodes
         if (canInline)
         {
             auto const key =
-              std::make_pair(composeMatrixFromColumns.getId(), std::string(FieldNames::Result));
+              inlineKey(composeMatrixFromColumns, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -592,10 +645,15 @@ namespace gladius::nodes
         }
 
         auto const & outputPort = composeMatrixFromRows.getOutputs().at(FieldNames::Result);
-        auto const row0 = resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row0));
-        auto const row1 = resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row1));
-        auto const row2 = resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row2));
-        auto const row3 = resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row3));
+        auto const hint = fmt::format("cmr_{}", composeMatrixFromRows.getId());
+        auto const row0 = materializeExpression(
+          "float3", resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row0)), hint + "_0");
+        auto const row1 = materializeExpression(
+          "float3", resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row1)), hint + "_1");
+        auto const row2 = materializeExpression(
+          "float3", resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row2)), hint + "_2");
+        auto const row3 = materializeExpression(
+          "float3", resolveParameter(composeMatrixFromRows.parameter().at(FieldNames::Row3)), hint + "_3");
 
         std::string const expression =
           fmt::format("(float16)(({0}).x, ({0}).y, ({0}).z, 0.f, ({1}).x, ({1}).y, ({1}).z, 0.f, "
@@ -609,7 +667,7 @@ namespace gladius::nodes
         if (canInline)
         {
             auto const key =
-              std::make_pair(composeMatrixFromRows.getId(), std::string(FieldNames::Result));
+              inlineKey(composeMatrixFromRows, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -773,7 +831,7 @@ namespace gladius::nodes
             bool const canInline =
               shouldInlineOutput(functionGradient, FieldNames::NormalizedGradient);
             auto const key =
-              std::make_pair(functionGradient.getId(), std::string(FieldNames::NormalizedGradient));
+              inlineKey(functionGradient, FieldNames::NormalizedGradient);
 
             // Always annotate generated source with a fallback comment for diagnostics
             m_definition << fmt::format("// FunctionGradient fallback: {}\n", reason);
@@ -869,58 +927,71 @@ namespace gladius::nodes
 
         auto & parameters = functionGradient.parameter();
 
+        struct ArgumentTemplate
+        {
+            std::string name;
+            std::string typeName;
+            std::string expression; // empty for the selected vector input
+        };
+        std::vector<ArgumentTemplate> argumentTemplates;
+        argumentTemplates.reserve(parameters.size());
+        for (auto const & [paramName, parameter] : parameters)
+        {
+            if (!parameter.isArgument())
+            {
+                continue;
+            }
+
+            auto expression =
+              paramName == selectedVectorParamName ? std::string{} : resolveParameter(parameter);
+            if (expression.empty() && paramName != selectedVectorParamName)
+            {
+                continue;
+            }
+            argumentTemplates.push_back(
+              {paramName, typeIndexToOpenCl(parameter.getTypeIndex()), std::move(expression)});
+        }
+
+        struct ConsumedOutput
+        {
+            std::string name;
+            std::string typeName;
+        };
+        std::vector<ConsumedOutput> consumedOutputs;
+        for (auto & [outputName, outputPort] : referencedOutputs)
+        {
+            if (outputPort.isConsumedByFunction())
+            {
+                consumedOutputs.push_back(
+                  {outputName, typeIndexToOpenCl(outputPort.getTypeIndex())});
+            }
+        }
+
         auto emitEvaluation = [&](std::string const & callTag,
                                   std::string const & vectorExpression) -> std::string
         {
             std::stringstream args;
             bool first = true;
 
-            for (auto const & [paramName, parameter] : parameters)
+            for (auto const & argument : argumentTemplates)
             {
-                if (!parameter.isArgument())
-                {
-                    continue;
-                }
-
-                std::string argumentExpr;
-                if (paramName == selectedVectorParamName)
-                {
-                    argumentExpr = vectorExpression;
-                }
-                else
-                {
-                    argumentExpr = resolveParameter(parameter);
-                }
-
-                if (argumentExpr.empty())
-                {
-                    continue;
-                }
-
+                auto const & expression =
+                  argument.expression.empty() ? vectorExpression : argument.expression;
                 if (!first)
                 {
                     args << ", ";
                 }
-
-                args << fmt::format(
-                  "({0})({1})", typeIndexToOpenCl(parameter.getTypeIndex()), argumentExpr);
+                args << fmt::format("({0})({1})", argument.typeName, expression);
                 first = false;
             }
 
-            std::unordered_map<std::string, std::string> localOutputs;
-
-            for (auto & [outputName, outputPort] : referencedOutputs)
+            std::string selectedOutputVar;
+            for (auto const & output : consumedOutputs)
             {
-                if (!outputPort.isConsumedByFunction())
-                {
-                    continue;
-                }
-
                 std::string const localVarName =
-                  fmt::format("{0}_{1}_{2}", callTag, outputName, nodeIdStr);
-                m_definition << fmt::format("{0} {1} = ({0})(0.f);\n",
-                                            typeIndexToOpenCl(outputPort.getTypeIndex()),
-                                            localVarName);
+                  fmt::format("{0}_{1}_{2}", callTag, output.name, nodeIdStr);
+                m_definition << fmt::format(
+                  "{0} {1} = ({0})(0.f);\n", output.typeName, localVarName);
 
                 if (!first)
                 {
@@ -930,11 +1001,13 @@ namespace gladius::nodes
                 args << fmt::format("&{0}", localVarName);
                 first = false;
 
-                localOutputs.emplace(outputName, localVarName);
+                if (output.name == selectedOutputName)
+                {
+                    selectedOutputVar = localVarName;
+                }
             }
 
-            auto selectedOutputVar = localOutputs.find(selectedOutputName);
-            if (selectedOutputVar == localOutputs.end())
+            if (selectedOutputVar.empty())
             {
                 throw std::runtime_error(fmt::format(
                   "FunctionGradient node {0}: referenced output '{1}' is not marked as consumed",
@@ -952,15 +1025,16 @@ namespace gladius::nodes
                   "{0}({1}, PASS_PAYLOAD_ARGS);\n", functionName, args.str());
             }
 
-            return selectedOutputVar->second;
+            return selectedOutputVar;
         };
 
         std::array<char, 3> const axisComponents{'x', 'y', 'z'};
-        std::unordered_map<std::string, std::string> positiveSamples;
-        std::unordered_map<std::string, std::string> negativeSamples;
+        std::array<std::string, 3> positiveSamples;
+        std::array<std::string, 3> negativeSamples;
 
-        for (char component : axisComponents)
+        for (std::size_t axis = 0u; axis < axisComponents.size(); ++axis)
         {
+            char const component = axisComponents[axis];
             std::string const componentStr(1, component);
 
             std::string const posVectorVar =
@@ -969,8 +1043,7 @@ namespace gladius::nodes
             m_definition << fmt::format("{0}.{1} += {2};\n", posVectorVar, component, stepVarName);
 
             std::string const posCallTag = fmt::format("FG_pos_{0}_{1}", nodeIdStr, componentStr);
-            std::string const posSample = emitEvaluation(posCallTag, posVectorVar);
-            positiveSamples.emplace(componentStr, posSample);
+            positiveSamples[axis] = emitEvaluation(posCallTag, posVectorVar);
 
             std::string const negVectorVar =
               fmt::format("{0}_neg_{1}", baseVectorVar, componentStr);
@@ -978,8 +1051,7 @@ namespace gladius::nodes
             m_definition << fmt::format("{0}.{1} -= {2};\n", negVectorVar, component, stepVarName);
 
             std::string const negCallTag = fmt::format("FG_neg_{0}_{1}", nodeIdStr, componentStr);
-            std::string const negSample = emitEvaluation(negCallTag, negVectorVar);
-            negativeSamples.emplace(componentStr, negSample);
+            negativeSamples[axis] = emitEvaluation(negCallTag, negVectorVar);
         }
 
         auto const gradientVarName = fmt::format("FG_gradient_{}", nodeIdStr);
@@ -987,13 +1059,13 @@ namespace gladius::nodes
           "float3 const {0} = (float3)(({1} - {2}) / (2.0f * {3}), ({4} - {5}) / (2.0f * {3}),"
           " ({6} - {7}) / (2.0f * {3}));\n",
           gradientVarName,
-          positiveSamples.at("x"),
-          negativeSamples.at("x"),
+          positiveSamples[0],
+          negativeSamples[0],
           stepVarName,
-          positiveSamples.at("y"),
-          negativeSamples.at("y"),
-          positiveSamples.at("z"),
-          negativeSamples.at("z"));
+          positiveSamples[1],
+          negativeSamples[1],
+          positiveSamples[2],
+          negativeSamples[2]);
 
         auto const gradientLenVarName = fmt::format("FG_gradient_len_{}", nodeIdStr);
         m_definition << fmt::format(
@@ -1012,7 +1084,7 @@ namespace gladius::nodes
         if (canInlineVector)
         {
             auto const key =
-              std::make_pair(functionGradient.getId(), std::string(FieldNames::NormalizedGradient));
+              inlineKey(functionGradient, FieldNames::NormalizedGradient);
             m_inlineExpressions[key] = normalizedVarName;
         }
         else
@@ -1031,7 +1103,7 @@ namespace gladius::nodes
             if (canInlineGradient)
             {
                 auto const key =
-                  std::make_pair(functionGradient.getId(), std::string(FieldNames::Gradient));
+                  inlineKey(functionGradient, FieldNames::Gradient);
                 m_inlineExpressions[key] = gradientVarName;
             }
             else
@@ -1052,7 +1124,7 @@ namespace gladius::nodes
             if (canInlineMagnitude)
             {
                 auto const key =
-                  std::make_pair(functionGradient.getId(), std::string(FieldNames::Magnitude));
+                  inlineKey(functionGradient, FieldNames::Magnitude);
                 m_inlineExpressions[key] = gradientLenVarName;
             }
             else
@@ -1101,7 +1173,7 @@ namespace gladius::nodes
         if (canInline)
         {
             // Store the expression for inlining
-            auto const key = std::make_pair(addition.getId(), std::string(FieldNames::Result));
+            auto const key = inlineKey(addition, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -1149,7 +1221,7 @@ namespace gladius::nodes
         if (canInline)
         {
             // Store the expression for inlining
-            auto const key = std::make_pair(subtraction.getId(), std::string(FieldNames::Result));
+            auto const key = inlineKey(subtraction, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -1199,7 +1271,7 @@ namespace gladius::nodes
         {
             // Store the expression for inlining
             auto const key =
-              std::make_pair(multiplication.getId(), std::string(FieldNames::Result));
+              inlineKey(multiplication, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -1248,7 +1320,7 @@ namespace gladius::nodes
         if (canInline)
         {
             // Store the expression for inlining
-            auto const key = std::make_pair(division.getId(), std::string(FieldNames::Result));
+            auto const key = inlineKey(division, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -1276,7 +1348,7 @@ namespace gladius::nodes
 
         if (canInline)
         {
-            auto const key = std::make_pair(dotProduct.getId(), std::string(FieldNames::Result));
+            auto const key = inlineKey(dotProduct, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -1302,7 +1374,7 @@ namespace gladius::nodes
 
         if (canInline)
         {
-            auto const key = std::make_pair(crossProduct.getId(), std::string(FieldNames::Result));
+            auto const key = inlineKey(crossProduct, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -1430,7 +1502,7 @@ namespace gladius::nodes
 
         if (canInline)
         {
-            auto const key = std::make_pair(lengthNode.getId(), std::string(FieldNames::Result));
+            auto const key = inlineKey(lengthNode, FieldNames::Result);
             m_inlineExpressions[key] = expression;
         }
         else
@@ -1532,8 +1604,10 @@ namespace gladius::nodes
             return;
         }
 
-        auto const matrixParam =
-          resolveParameter(decomposeMatrixNode.parameter()[FieldNames::Matrix]);
+        auto const matrixParam = materializeExpression(
+          "float16",
+          resolveParameter(decomposeMatrixNode.parameter()[FieldNames::Matrix]),
+          fmt::format("dm_{}", decomposeMatrixNode.getId()));
         m_definition << fmt::format(
           "float const {0} = {1}.s0;\n",
           decomposeMatrixNode.getOutputs()[FieldNames::M00].getUniqueName(),

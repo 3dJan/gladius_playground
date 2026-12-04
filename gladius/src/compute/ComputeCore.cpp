@@ -36,6 +36,7 @@
 #include "compute/ManifoldDualContouringProgram.h"
 #include "compute/RayMarchConfig.h"
 #include "gpgpu.h"
+#include "nodes/GraphOptimizer.h"
 #include "nodes/OptimizeOutputs.h"
 #include "nodes/TranslucencyCodeGenerator.h"
 #include "nodes/Validator.h"
@@ -1230,8 +1231,9 @@ namespace gladius
                                       visitor.write(optimizedKernelStream);
                                       auto const translucency =
                                         nodes::createTranslucencyKernelSource(*assembly);
-                                      result.source =
-                                        optimizedKernelStream.str() + translucency.source;
+                                      auto source = optimizedKernelStream.str();
+                                      source += translucency.source;
+                                      result.source = std::move(source);
                                       result.translucencyActive = translucency.active;
                                   }
                                   catch (std::exception const & e)
@@ -1334,7 +1336,20 @@ namespace gladius
         }
 
         auto const optimizedSourceGeneration = beginOptimizedSourceGeneration();
+        // The signature is captured before optimization so it stays comparable with the
+        // editable assembly used by the parameter-update fast path.
         auto const parameterSignature = ParameterSignature::compute(*assembly);
+
+        // Share the WGSL path's cleanup passes: CSE/DCE shrink the generated OpenCL source
+        // and the driver work that follows.
+        for (auto & [resourceId, model] : assembly->getFunctions())
+        {
+            (void) resourceId;
+            if (model)
+            {
+                (void) nodes::GraphOptimizer::optimize(*model);
+            }
+        }
 
         m_boundingBox.reset();
         invalidatePreCompSdf("refreshProgram");

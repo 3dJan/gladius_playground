@@ -78,7 +78,11 @@ float4 matrixVectorMul4f(float16 matrix, float4 vector)
 
 float3 matrixVectorMul3f(float16 matrix, float3 vector)
 {
-    return matrixVectorMul4f(matrix, (float4) (vector, 1.0f)).xyz;
+    // Only the first three rows are needed; the homogeneous w component is added as a scalar.
+    return (float3)(
+      dot((float3) (matrix.s0, matrix.s4, matrix.s8), vector) + matrix.sc,
+      dot((float3) (matrix.s1, matrix.s5, matrix.s9), vector) + matrix.sd,
+      dot((float3) (matrix.s2, matrix.s6, matrix.sa), vector) + matrix.se);
 }
 
 float16 transpose(float16 matrix)

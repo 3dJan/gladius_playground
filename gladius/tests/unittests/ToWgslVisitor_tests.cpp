@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <sstream>
 
 namespace gladius::nodes::tests
@@ -919,5 +920,64 @@ namespace gladius::nodes::tests
         EXPECT_EQ(sig.entryPointName, "graphFunction_42");
         EXPECT_EQ(sig.argumentComponents, 3u);
         EXPECT_GE(sig.outputComponents, 1u);
+    }
+
+    TEST(ToWgslVisitor, VisitDecomposeMatrix_ReusedMatrixExpressionMaterializedOnce)
+    {
+        Model model;
+        model.createBeginEndWithDefaultInAndOuts();
+
+        std::array<ConstantVector *, 4> rows{};
+        for (auto & row : rows)
+        {
+            row = model.create<ConstantVector>();
+            ASSERT_NE(row, nullptr);
+            row->parameter().at(FieldNames::X).setValue(1.0f);
+            row->parameter().at(FieldNames::Y).setValue(2.0f);
+            row->parameter().at(FieldNames::Z).setValue(3.0f);
+            row->parameter().at(FieldNames::X).setModifiable(false);
+            row->parameter().at(FieldNames::Y).setModifiable(false);
+            row->parameter().at(FieldNames::Z).setModifiable(false);
+        }
+
+        auto * compose = model.create<ComposeMatrixFromRows>();
+        auto * decompose = model.create<DecomposeMatrix>();
+        ASSERT_NE(compose, nullptr);
+        ASSERT_NE(decompose, nullptr);
+
+        std::array<char const *, 4> const rowNames{
+          FieldNames::Row0, FieldNames::Row1, FieldNames::Row2, FieldNames::Row3};
+        for (std::size_t index = 0u; index < rows.size(); ++index)
+        {
+            ASSERT_TRUE(model.addLink(rows[index]->getVectorOutputPort().getId(),
+                                      compose->parameter().at(rowNames[index]).getId()));
+        }
+        ASSERT_TRUE(model.addLink(compose->getOutputs().at(FieldNames::Result).getId(),
+                                  decompose->parameter().at(FieldNames::Matrix).getId()));
+        ASSERT_TRUE(model.addLink(decompose->getOutputs().at("m00").getId(),
+                                  model.getEndNode()->parameter().at(FieldNames::Shape).getId()));
+
+        ToWgslVisitor visitor;
+        ASSERT_NO_THROW(model.visitNodes(visitor));
+
+        std::ostringstream source;
+        visitor.write(source);
+        auto const shader = source.str();
+
+        auto const countOccurrences = [&shader](std::string const & needle)
+        {
+            std::size_t count = 0u;
+            for (auto position = shader.find(needle); position != std::string::npos;
+                 position = shader.find(needle, position + needle.size()))
+            {
+                ++count;
+            }
+            return count;
+        };
+
+        EXPECT_EQ(countOccurrences("mat4x4<f32>("), 1u)
+          << "The reused matrix expression must be materialized once; got:\n"
+          << shader;
+        EXPECT_NE(shader.find("let dm_"), std::string::npos);
     }
 }

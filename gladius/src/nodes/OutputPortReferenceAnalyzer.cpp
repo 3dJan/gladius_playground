@@ -70,86 +70,34 @@ namespace gladius::nodes
             return;
         }
 
-        // Mark End node as reachable
+        // Walk from the End node towards its producers. Every node reached through a
+        // parameter source can influence the End node, so this is a single O(V + E) pass.
+        std::vector<NodeId> pending;
+        pending.push_back(endNode->getId());
         m_reachableNodes.insert(endNode->getId());
 
-        // Iterate through nodes in REVERSE topological order
-        // This ensures that consumers are processed before producers
-        auto const & outputOrder = m_model->getOutputOrder();
-
-        for (auto it = outputOrder.rbegin(); it != outputOrder.rend(); ++it)
+        while (!pending.empty())
         {
-            NodeId const nodeId = *it;
+            NodeId const consumerId = pending.back();
+            pending.pop_back();
 
-            // Skip if already marked as reachable
-            if (m_reachableNodes.contains(nodeId))
-            {
-                continue;
-            }
-
-            auto nodeOpt = m_model->getNode(nodeId);
+            auto nodeOpt = m_model->getNode(consumerId);
             if (!nodeOpt.has_value())
             {
                 continue;
             }
 
-            auto const & node = nodeOpt.value();
-
-            // Check if this node feeds into any reachable node
-            bool feedsReachableNode = false;
-
-            // For each output port of this node
-            for (auto const & [portName, port] : node->getOutputs())
+            for (auto const & [paramName, param] : nodeOpt.value()->parameter())
             {
-                // Check all nodes in the model to find consumers of this port
-                for (NodeId const potentialConsumerId : outputOrder)
+                auto const & source = param.getConstSource();
+                if (!source.has_value() || source->nodeId == consumerId)
                 {
-                    // Only interested in nodes that are already marked as reachable
-                    if (!m_reachableNodes.contains(potentialConsumerId))
-                    {
-                        continue;
-                    }
-
-                    auto consumerOpt = m_model->getNode(potentialConsumerId);
-                    if (!consumerOpt.has_value())
-                    {
-                        continue;
-                    }
-
-                    auto const & consumerNode = consumerOpt.value();
-
-                    // Check each parameter of the consumer node
-                    for (auto const & [paramName, param] : consumerNode->parameter())
-                    {
-                        auto const & source = param.getConstSource();
-                        
-                        // If this parameter is connected to our node's output
-                        if (source.has_value() && 
-                            source->nodeId == nodeId &&
-                            source->shortName == portName)
-                        {
-                            // This node feeds a reachable node!
-                            feedsReachableNode = true;
-                            break;
-                        }
-                    }
-
-                    if (feedsReachableNode)
-                    {
-                        break; // No need to check more consumers
-                    }
+                    continue;
                 }
-
-                if (feedsReachableNode)
+                if (m_reachableNodes.insert(source->nodeId).second)
                 {
-                    break; // No need to check more outputs
+                    pending.push_back(source->nodeId);
                 }
-            }
-
-            // If this node feeds any reachable node, mark it as reachable
-            if (feedsReachableNode)
-            {
-                m_reachableNodes.insert(nodeId);
             }
         }
     }
