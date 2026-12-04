@@ -83,6 +83,10 @@ namespace gladius::agent
         double promptPricePerMillion = -1.0;
         double completionPricePerMillion = -1.0;
         bool supportsVision = false;
+        /// @brief True when `supportsVision` was actually reported by the endpoint or set by the user
+        /// @details Silence is not evidence: an endpoint that publishes no modality metadata must
+        ///          keep being treated as vision-capable, exactly as before capability detection.
+        bool visionKnown = false;
         bool isFree = false;
         /// @brief Reasoning efforts the endpoint advertises; empty means "unknown"
         /// @details An empty list keeps every level selectable: silence is not evidence that the
@@ -133,6 +137,7 @@ namespace gladius::agent
               {"promptPricePerMillion", promptPricePerMillion},
               {"completionPricePerMillion", completionPricePerMillion},
               {"supportsVision", supportsVision},
+              {"visionKnown", visionKnown},
               {"isFree", isFree},
               {"supportedReasoningEfforts", effortNames}};
         }
@@ -146,6 +151,7 @@ namespace gladius::agent
             m.promptPricePerMillion = j.value("promptPricePerMillion", -1.0);
             m.completionPricePerMillion = j.value("completionPricePerMillion", -1.0);
             m.supportsVision = j.value("supportsVision", false);
+            m.visionKnown = j.value("visionKnown", false);
             m.isFree = j.value("isFree", false);
             if (auto const it = j.find("supportedReasoningEfforts");
                 it != j.end() && it->is_array())
@@ -259,6 +265,29 @@ namespace gladius::agent
             return p;
         }
     };
+
+    /**
+     * @brief Whether images may be sent to a model
+     * @details Unknown capability means "assume yes": most endpoints publish no modality
+     *          metadata, and dropping images from them would silently lose vision. OpenRouter
+     *          metadata is trusted even when it predates the visionKnown flag, which keeps the
+     *          behaviour of already persisted profiles unchanged.
+     */
+    [[nodiscard]] inline bool modelSupportsVision(ProviderProfile const & profile,
+                                                  std::string const & model)
+    {
+        auto const it = profile.modelMetadata.find(model);
+        if (it == profile.modelMetadata.end())
+        {
+            return true;
+        }
+        ModelMetadata const & meta = it->second;
+        if (meta.visionKnown || isOpenRouterEndpoint(profile.endpoint))
+        {
+            return meta.supportsVision;
+        }
+        return true;
+    }
 
     /// @brief Identifies a specific (provider profile, model) pair for primary or fallback routing
     struct ModelSelection

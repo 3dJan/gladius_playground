@@ -231,6 +231,8 @@ namespace gladius::ui
         [[nodiscard]] bool hasUsableModel() const;
         /// @brief Models the composer's picker can offer, i.e. configured and currently callable
         [[nodiscard]] std::size_t countSelectableModels() const;
+        /// @brief False when the selected primary model is known not to accept images
+        [[nodiscard]] bool primaryModelSupportsVision() const;
         void stopRun();
         [[nodiscard]] agent::DesignContextSnapshot buildContextSnapshot(
           std::string const & knowledgeQuery);

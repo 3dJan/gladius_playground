@@ -326,10 +326,11 @@ namespace gladius::agent
           AgentRunOptions{
             .isDesignComplete = [&ctx, &task]() { return ctx.componentReports.contains(task.nodeId); },
             .snapshotProvider =
-              [this, &task, &scratch, &policy]()
+              [this, &task, &scratch, &policy, &config]()
               {
                   DesignContextSnapshot snap;
                   snap.autonomy = policy.autonomy();
+                  snap.supportsVision = config.componentLimits.supportsVision;
                   snap.designPhase = design::toString(m_graph.phase());
                   snap.scopeNodeId = task.nodeId;
                   snap.subtreeSummary = m_graph.describeSubtree(task.nodeId);

@@ -643,6 +643,31 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(reqPrompt.find("Visual/Geometry requirements"), std::string::npos);
     }
 
+    TEST(ContextBuilder, NoVisionSnapshot_AddsNumericVerificationAndOverridesVisualInstructions)
+    {
+        // Arrange
+        ContextBuilder builder;
+        ToolRegistry registry;
+        Conversation conversation;
+        conversation.appendUserText("Design a bracket.");
+        PrivacySettings privacy;
+        DesignContextSnapshot noVision;
+        noVision.supportsVision = false;
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, noVision);
+        auto const visionRequest = builder.build(conversation, registry, privacy, DesignContextSnapshot{});
+
+        // Assert: the mode overrides visual instructions and names the measurable alternatives
+        EXPECT_NE(request.systemPrompt.find("NO-VISION MODE"), std::string::npos);
+        EXPECT_NE(request.systemPrompt.find("Never create checklist entries of kind \"visual\""),
+                  std::string::npos);
+        EXPECT_NE(request.systemPrompt.find("inspect_plane_intersection"), std::string::npos);
+        EXPECT_NE(request.systemPrompt.find("Reference images cannot be seen"), std::string::npos);
+        EXPECT_NE(request.systemPrompt.find("ask_user"), std::string::npos);
+        EXPECT_EQ(visionRequest.systemPrompt.find("NO-VISION MODE"), std::string::npos);
+    }
+
     TEST(ContextBuilder, RolePrompts_PlaneIntersectionVerificationIsNamed)
     {
         using gladius::agent::AgentRole;

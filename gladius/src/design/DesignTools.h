@@ -181,6 +181,10 @@ namespace gladius::design
         std::function<void()> onDesignStateChanged{};
         /// @brief Optional interactive rubric vision judge evaluated during finish_design
         VisualJudgeCallback visualJudge{};
+        /// @brief False when the active model cannot see images
+        /// @details Viewport captures are still rendered for the user, but no image reaches the
+        ///          model and visual checklist entries cannot be verified by a judge.
+        bool supportsVision = true;
         /// @brief Intermediate result cache invalidated on model mutations
         DesignToolCache cache{};
     };

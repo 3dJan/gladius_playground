@@ -546,6 +546,112 @@ namespace gladius::design::tests
         EXPECT_TRUE(harness.todos.items().empty());
     }
 
+    TEST(AddTodoItem_VisualChecklistWithoutVision, ToolCall_RejectsWithMeasurableAlternatives)
+    {
+        ToolHarness harness;
+        harness.ctx.supportsVision = false;
+
+        // Act: a visual entry could never be checked without a vision judge
+        auto const result = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Visual QA"}, {"checklist", {{{"label", "Connectors visible"}, {"kind", "visual"}}}}},
+          harness.cancellation);
+
+        // Assert
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_NE(result.value("error", "").find("no vision"), std::string::npos) << result.dump();
+        EXPECT_NE(result.value("error", "").find("plane_intersection"), std::string::npos)
+          << result.dump();
+        EXPECT_TRUE(harness.todos.items().empty());
+    }
+
+    TEST(ReclassifyChecklistEntry_VisualEntryWithoutVision, ToolCall_ReplacesWithMeasurableGate)
+    {
+        ToolHarness harness;
+        auto const added = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Visual QA"}, {"checklist", {{{"label", "Connectors visible"}, {"kind", "visual"}}}}},
+          harness.cancellation);
+        ASSERT_TRUE(added.value("success", false)) << added.dump();
+        harness.ctx.supportsVision = false;
+
+        // Act
+        auto const reclassified = harness.executor.executeSync(
+          "reclassify_checklist_entry",
+          {{"todoId", added.value("todoId", "")},
+           {"checkIndex", 0},
+           {"kind", "geometry"},
+           {"justification", "Bounding volume covers the connector envelope"}},
+          harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(reclassified.value("success", false)) << reclassified.dump();
+        ASSERT_EQ(harness.todos.items()[0].checklist.size(), 1u);
+        auto const & entry = harness.todos.items()[0].checklist[0];
+        EXPECT_EQ(entry.kind, ChecklistKind::Geometry);
+        EXPECT_EQ(entry.evidence.value("reclassifiedFrom", ""), "visual");
+        EXPECT_EQ(entry.evidence.value("justification", ""),
+                  "Bounding volume covers the connector envelope");
+    }
+
+    TEST(ReclassifyChecklistEntry_WithVision, ToolCall_Refuses)
+    {
+        ToolHarness harness;
+        auto const added = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Visual QA"}, {"checklist", {{{"label", "Connectors visible"}, {"kind", "visual"}}}}},
+          harness.cancellation);
+        ASSERT_TRUE(added.value("success", false)) << added.dump();
+
+        // Act: a verifiable visual entry must not be downgraded
+        auto const refused = harness.executor.executeSync(
+          "reclassify_checklist_entry",
+          {{"todoId", added.value("todoId", "")},
+           {"checkIndex", 0},
+           {"kind", "geometry"},
+           {"justification", "Not needed"}},
+          harness.cancellation);
+
+        // Assert
+        EXPECT_FALSE(refused.value("success", true)) << refused.dump();
+        EXPECT_NE(refused.value("error", "").find("only available"), std::string::npos)
+          << refused.dump();
+        EXPECT_EQ(harness.todos.items()[0].checklist[0].kind, ChecklistKind::Visual);
+    }
+
+    TEST(FinishDesign_VisualChecklistWithoutVision, ToolCall_ReturnsReclassificationRemediation)
+    {
+        ToolHarness harness;
+        harness.ctx.autoCompleteDesignGraphOnFinish = true;
+        harness.ctx.captureViewport =
+          [](int, int, std::string const &, compute::ProjectionMode) -> coro::task<ViewportCaptureResult>
+        {
+            co_return ViewportCaptureResult{
+              {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
+              nlohmann::json::object(),
+              {}};
+        };
+        auto const added = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Visual QA"}, {"checklist", {{{"label", "Connectors visible"}, {"kind", "visual"}}}}},
+          harness.cancellation);
+        ASSERT_TRUE(added.value("success", false)) << added.dump();
+        harness.ctx.supportsVision = false;
+
+        // Act
+        auto const failed = harness.executor.executeSync("finish_design", {}, harness.cancellation);
+
+        // Assert: no generic gate error, but a named entry and a way out
+        EXPECT_FALSE(failed.value("success", true)) << failed.dump();
+        ASSERT_TRUE(failed.contains("unverifiedVisualEntries")) << failed.dump();
+        EXPECT_EQ(failed["unverifiedVisualEntries"].size(), 1u);
+        EXPECT_EQ(failed["unverifiedVisualEntries"][0].value("todoId", ""),
+                  added.value("todoId", ""));
+        EXPECT_NE(failed.value("error", "").find("reclassify_checklist_entry"), std::string::npos)
+          << failed.dump();
+        EXPECT_NE(failed.value("error", "").find("ask_user"), std::string::npos) << failed.dump();
+    }
+
     TEST(AddTodoItem_PlaneIntersectionChecklist, ToolCall_RequiresCriteriaAndStoresSpecification)
     {
         ToolHarness harness;

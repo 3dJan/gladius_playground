@@ -427,6 +427,36 @@ namespace gladius::agent::tests
         EXPECT_TRUE(unknown.supportsReasoningEffort(ReasoningEffort::Max));
     }
 
+    TEST(ModelMetadata, ModelSupportsVision_UnknownMetadataAssumesYesAndKnownNoDisablesIt)
+    {
+        // Arrange
+        ProviderProfile profile{
+          "local", "Local", ApiType::OpenAiCompatible, "http://localhost:11434/v1", {"text-model"}};
+        ModelMetadata unknown;
+        unknown.id = "text-model";
+        profile.modelMetadata["text-model"] = unknown;
+
+        // Assert: silence is not evidence of missing vision
+        EXPECT_TRUE(modelSupportsVision(profile, "unlisted-model"));
+        EXPECT_TRUE(modelSupportsVision(profile, "text-model"));
+
+        // A known negative disables images
+        profile.modelMetadata["text-model"].visionKnown = true;
+        profile.modelMetadata["text-model"].supportsVision = false;
+        EXPECT_FALSE(modelSupportsVision(profile, "text-model"));
+
+        // OpenRouter metadata stays authoritative even when persisted before visionKnown existed
+        ProviderProfile openRouter{"or",
+                                   "OpenRouter",
+                                   ApiType::OpenAiCompatible,
+                                   "https://openrouter.ai/api/v1",
+                                   {"text-model"}};
+        ModelMetadata legacy;
+        legacy.id = "text-model";
+        openRouter.modelMetadata["text-model"] = legacy;
+        EXPECT_FALSE(modelSupportsVision(openRouter, "text-model"));
+    }
+
     TEST(ModelDiscovery, FetchModels_EndpointAdvertisesReasoningEfforts_ParsedFromEntry)
     {
         // Arrange

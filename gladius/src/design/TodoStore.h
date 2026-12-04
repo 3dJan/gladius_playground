@@ -273,6 +273,18 @@ namespace gladius::design
                          std::string * reason = nullptr);
 
         /**
+         * @brief Replaces one unproved `visual` entry with a measurable or user-signed-off one.
+         * @details Only a run without a vision judge may reclassify: the entry is otherwise
+         *          verifiable as it is. The replacement inherits the original scope and records
+         *          its origin and the required justification as evidence.
+         */
+        bool reclassifyChecklistEntry(std::string const & id,
+                                      std::size_t index,
+                                      ChecklistEntry replacement,
+                                      std::string const & justification,
+                                      std::string * reason = nullptr);
+
+        /**
          * @brief Gate verdict for one checklist entry.
          * @details A gate either proves the requirement and hands back its measurement, or explains
          *          why it cannot; there is no third state in which the model may certify itself.

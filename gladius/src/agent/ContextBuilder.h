@@ -42,6 +42,10 @@ namespace gladius::agent
         std::string subtreeSummary;
         /// @brief Pre-formatted interface contract the scoped node must obey
         std::string inheritedContract;
+        /// @brief False when the active model cannot see images, so prompts must not ask it to
+        /// @details In no-vision mode viewport captures are previews for the user, never evidence
+        ///          for the model, and acceptance criteria must be measurable without images.
+        bool supportsVision = true;
     };
 
     /// @brief Roles of the hierarchical (divide-and-conquer) agent topology

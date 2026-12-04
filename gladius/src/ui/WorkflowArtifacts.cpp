@@ -1127,12 +1127,23 @@ namespace gladius::ui
             ImGui::BeginDisabled(m_readOnly);
             for (std::size_t ci = 0; ci < todo.checklist.size(); ++ci)
             {
-                bool checked = todo.checklist[ci].checked;
-                if (ImGui::Checkbox(
-                      (todo.checklist[ci].label + "##chk" + std::to_string(ci)).c_str(), &checked)
+                auto const & entry = todo.checklist[ci];
+                bool checked = entry.checked;
+                if (ImGui::Checkbox((entry.label + "##chk" + std::to_string(ci)).c_str(), &checked)
                     && !m_readOnly)
                 {
                     m_todos->toggleChecklistEntry(todo.id, ci, checked);
+                }
+                if (ImGui::IsItemHovered() && design::isDeterministic(entry.kind))
+                {
+                    std::string tip = std::string(design::toString(entry.kind))
+                                      + " entries are checked by their gate, not by hand.";
+                    if (entry.kind == design::ChecklistKind::Visual)
+                    {
+                        tip += " Without a vision judge, ask the agent to reclassify it or sign it "
+                               "off through ask_user.";
+                    }
+                    ImGui::SetTooltip("%s", tip.c_str());
                 }
             }
             ImGui::EndDisabled();

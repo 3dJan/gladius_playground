@@ -39,7 +39,7 @@ namespace gladius::design::detail
                       std::vector<ChecklistEntry> checks;
                       std::string error;
                       if (!parseChecklistEntries(
-                            item.value("checklist", nlohmann::json{}), checks, error))
+                            item.value("checklist", nlohmann::json{}), checks, error, ctx.supportsVision))
                       {
                           return {{"success", false}, {"error", error}};
                       }
@@ -70,7 +70,7 @@ namespace gladius::design::detail
               }
               std::vector<ChecklistEntry> checks;
               std::string error;
-              if (!parseChecklistEntries(args.value("checklist", nlohmann::json{}), checks, error))
+              if (!parseChecklistEntries(args.value("checklist", nlohmann::json{}), checks, error, ctx.supportsVision))
               {
                   return {{"success", false}, {"error", error}};
               }
@@ -107,7 +107,7 @@ namespace gladius::design::detail
               if (args.contains("checklist"))
               {
                   std::string error;
-                  if (!parseChecklistEntries(args["checklist"], checks, error))
+                  if (!parseChecklistEntries(args["checklist"], checks, error, ctx.supportsVision))
                   {
                       return {{"success", false}, {"error", error}};
                   }
@@ -161,6 +161,91 @@ namespace gladius::design::detail
                   notifyDesignStateChanged(ctx);
               }
               return {{"success", ok}, {"todoId", id}};
+          });
+
+        registry.registerSyncTool(
+          {"reclassify_checklist_entry",
+           "Replace an unproved visual checklist entry with a measurable gate or a user sign-off "
+           "entry. Only available when the active model cannot see images.",
+           {{"type", "object"},
+            {"required", {"todoId", "checkIndex", "kind", "justification"}},
+            {"properties",
+             {{"todoId", {{"type", "string"}}},
+              {"checkIndex", {{"type", "integer"}, {"minimum", 0}}},
+              {"kind",
+               {{"type", "string"},
+                {"enum",
+                 {"geometry",
+                  "plane_intersection",
+                  "manufacturing",
+                  "domain_bounds",
+                  "interface",
+                  "renderability",
+                  "user"}}}},
+              {"label", {{"type", "string"}}},
+              {"specification",
+               {{"type", "object"},
+                {"description",
+                 "Plane-intersection thresholds; required for kind plane_intersection."}}},
+              {"justification",
+               {{"type", "string"},
+                {"description",
+                 "Why the original visual criterion is covered by the replacement."}}}}}},
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.todos)
+              {
+                  return {{"success", false}, {"error", "TodoStore unavailable"}};
+              }
+              if (ctx.supportsVision)
+              {
+                  return {{"success", false},
+                          {"error",
+                           "Reclassification is only available when the active model cannot see "
+                           "images"}};
+              }
+              std::string const id = args.value("todoId", "");
+              int const rawIndex = args.value("checkIndex", -1);
+              std::string const justification = args.value("justification", "");
+              std::string const kindString = args.value("kind", "");
+              auto const kind = parseChecklistKind(kindString);
+              if (rawIndex < 0 || !kind.has_value() || *kind == ChecklistKind::Visual)
+              {
+                  return {{"success", false},
+                          {"error", "checkIndex >= 0 and a non-visual kind are required"}};
+              }
+              if (justification.empty())
+              {
+                  return {{"success", false}, {"error", "justification must not be empty"}};
+              }
+              TodoItem const * item = ctx.todos->findItem(id);
+              auto const index = static_cast<std::size_t>(rawIndex);
+              if (item == nullptr || index >= item->checklist.size())
+              {
+                  return {{"success", false}, {"error", "Unknown todoId or checkIndex"}};
+              }
+              nlohmann::json candidate = {
+                {"label", args.value("label", item->checklist[index].label)}, {"kind", kindString}};
+              if (args.contains("specification"))
+              {
+                  candidate["specification"] = args["specification"];
+              }
+              std::vector<ChecklistEntry> parsed;
+              std::string error;
+              if (!parseChecklistEntries(
+                    nlohmann::json::array({candidate}), parsed, error, ctx.supportsVision))
+              {
+                  return {{"success", false}, {"error", error}};
+              }
+              std::string reason;
+              if (!ctx.todos->reclassifyChecklistEntry(
+                    id, index, std::move(parsed.front()), justification, &reason))
+              {
+                  return {{"success", false}, {"todoId", id}, {"error", reason}};
+              }
+              notifyDesignStateChanged(ctx);
+              return {{"success", true}, {"todoId", id}, {"kind", kindString}};
           });
 
         registry.registerSyncTool(

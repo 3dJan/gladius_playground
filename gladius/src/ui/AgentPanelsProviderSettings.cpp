@@ -269,6 +269,32 @@ namespace gladius::ui
                 {
                     saveSettings();
                 }
+
+                if (!prof.models.empty())
+                {
+                    ImGui::TextDisabled("Vision capability (Auto trusts the endpoint metadata)");
+                    for (auto const & modelId : prof.models)
+                    {
+                        auto & meta = prof.modelMetadata[modelId];
+                        if (meta.id.empty())
+                        {
+                            meta.id = modelId;
+                        }
+                        int visionMode = !meta.visionKnown ? 0 : (meta.supportsVision ? 1 : 2);
+                        char const * visionLabels[] = {"Auto", "Yes", "No"};
+                        ImGui::PushID(modelId.c_str());
+                        ImGui::SetNextItemWidth(120.f);
+                        if (ImGui::Combo("##Vision", &visionMode, visionLabels, 3))
+                        {
+                            meta.visionKnown = visionMode != 0;
+                            meta.supportsVision = visionMode == 1;
+                            saveSettings();
+                        }
+                        ImGui::SameLine();
+                        ImGui::TextUnformatted(modelId.c_str());
+                        ImGui::PopID();
+                    }
+                }
             }
 
             int autonomy = static_cast<int>(m_policy.autonomy());

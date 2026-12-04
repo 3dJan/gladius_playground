@@ -257,8 +257,22 @@ namespace gladius::ui
                  : agent::DecisionPolicy::AskUser;
     }
 
-    agent::DesignContextSnapshot AgentPanels::buildContextSnapshot(std::string const & knowledgeQuery)
+    bool AgentPanels::primaryModelSupportsVision() const
     {
+        if (m_primarySelection.model.empty())
+        {
+            return true;
+        }
+        auto const it = std::find_if(m_providerProfiles.begin(),
+                                     m_providerProfiles.end(),
+                                     [&](agent::ProviderProfile const & profile) {
+                                         return profile.id == m_primarySelection.profileId;
+                                     });
+        return it == m_providerProfiles.end()
+               || agent::modelSupportsVision(*it, m_primarySelection.model);
+    }
+
+    agent::DesignContextSnapshot AgentPanels::buildContextSnapshot(std::string const & knowledgeQuery)    {
         // Requirement and goal edits from the UI wait here: this lambda runs on the run thread, at
         // the point where the loop is about to build its request, so the graph stays single-writer
         // and the edits land in this turn's live context as user requirement changes.

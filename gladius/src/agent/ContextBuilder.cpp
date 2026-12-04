@@ -287,6 +287,28 @@ namespace gladius::agent
                    "You are continuing incrementally on an existing loaded document. Inspect and build "
                    "upon the current model rather than discarding unrelated parts.\n";
         }
+        if (!snapshot.supportsVision)
+        {
+            sys << "\nNO-VISION MODE (overrides any visual-inspection instruction above):\n"
+                   "The active model cannot see images. capture_viewport still renders for the user, but no "
+                   "image reaches you: it returns framing metadata only, so never treat it as visual proof "
+                   "and request it at most once per run.\n"
+                   "Verify with numbers instead: inspect_plane_intersection with mode \"distance_field\" "
+                   "(filled area mm^2, contour length mm, perimeter-to-area ratio), measure_thickness, "
+                   "get_model_summary, domain bounds, interface contracts and manufacturing gates. A "
+                   "cross-section is the only way to see walls, bores, channels and lattice internals.\n"
+                   "Never create checklist entries of kind \"visual\": without a vision judge they can never "
+                   "be checked and they block finish_design. Express each acceptance criterion as a "
+                   "measurable gate instead: \"plane_intersection\" with a specification and at least one "
+                   "threshold, \"geometry\", \"domain_bounds\", \"interface\", \"manufacturing\" or "
+                   "\"renderability\".\n"
+                   "Reference images cannot be seen: ask the user for a textual description or dimensions "
+                   "with ask_user and record them with add_requirement. Never claim reference-image "
+                   "fidelity.\n"
+                   "For an inherently aesthetic criterion that cannot be measured, add a \"user\" checklist "
+                   "entry and close it only through ask_user (explicit sign-off), never by checking it "
+                   "yourself.\n";
+        }
         if (privacy.allowModelMetadata && !snapshot.manufacturingConstraints.empty())
         {
             appendSection(sys, "Manufacturing constraints", snapshot.manufacturingConstraints);

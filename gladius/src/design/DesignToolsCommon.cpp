@@ -197,7 +197,7 @@ namespace gladius::design::detail
         return readStringArray(it == args.end() ? nlohmann::json{} : *it);
     }
 
-    std::string validateChecklist(nlohmann::json const & checklist)
+    std::string validateChecklist(nlohmann::json const & checklist, bool supportsVision)
     {
         if (checklist.is_null() || checklist.is_string())
         {
@@ -224,6 +224,14 @@ namespace gladius::design::detail
                        + std::to_string(i);
             }
             ChecklistKind const kind = checklistKindFromString(entry.value("kind", "manual"));
+            if (kind == ChecklistKind::Visual && !supportsVision)
+            {
+                return "visual checklist entry " + std::to_string(i) + " (\""
+                       + entry.value("label", "")
+                       + "\") cannot be verified: the active model has no vision. Use a measurable kind "
+                         "(plane_intersection with a specification, geometry, domain_bounds, interface, "
+                         "manufacturing, renderability), or a \"user\" entry signed off through ask_user";
+            }
             if (isDeterministic(kind))
             {
                 if (entry.value("checked", false))
@@ -261,9 +269,10 @@ namespace gladius::design::detail
 
     bool parseChecklistEntries(nlohmann::json const & checklist,
                                std::vector<ChecklistEntry> & out,
-                               std::string & errorOut)
+                               std::string & errorOut,
+                               bool supportsVision)
     {
-        errorOut = validateChecklist(checklist);
+        errorOut = validateChecklist(checklist, supportsVision);
         if (!errorOut.empty())
         {
             return false;

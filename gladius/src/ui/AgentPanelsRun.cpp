@@ -396,18 +396,15 @@ namespace gladius::ui
                                           [&](agent::ProviderProfile const & p) {
                                               return p.id == primarySel.profileId;
                                           });
-                  if (pit != profilesCopy.end() && agent::isOpenRouterEndpoint(pit->endpoint))
+                  if (pit != profilesCopy.end())
                   {
-                      auto metaIt = pit->modelMetadata.find(primarySel.model);
-                      if (metaIt != pit->modelMetadata.end())
-                      {
-                          runLimits.supportsVision = metaIt->second.supportsVision;
-                      }
+                      runLimits.supportsVision = agent::modelSupportsVision(*pit, primarySel.model);
                   }
               }
               agent::AgentLoop loop;
               if (m_toolCtx != nullptr)
               {
+                  m_toolCtx->supportsVision = runLimits.supportsVision;
                   if (runLimits.supportsVision)
                   {
                       m_toolCtx->visualJudge =
@@ -470,7 +467,11 @@ namespace gladius::ui
                       co_return ok;
                   },
                   .snapshotProvider =
-                    [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
+                    [this, promptForKnowledge, supportsVision = runLimits.supportsVision]() {
+                        auto snapshot = buildContextSnapshot(promptForKnowledge);
+                        snapshot.supportsVision = supportsVision;
+                        return snapshot;
+                    },
                   .traceRecorder = trace,
                   .runControl = &m_runControl,
                   .secondaryLimitProbe =
@@ -588,18 +589,15 @@ namespace gladius::ui
                                     [&](agent::ProviderProfile const & p) {
                                         return p.id == primarySel.profileId;
                                     });
-            if (pit != profilesCopy.end() && agent::isOpenRouterEndpoint(pit->endpoint))
+            if (pit != profilesCopy.end())
             {
-                auto metaIt = pit->modelMetadata.find(primarySel.model);
-                if (metaIt != pit->modelMetadata.end())
-                {
-                    runLimits.supportsVision = metaIt->second.supportsVision;
-                }
+                runLimits.supportsVision = agent::modelSupportsVision(*pit, primarySel.model);
             }
         }
         agent::AgentLoop loop;
         if (m_toolCtx != nullptr)
         {
+            m_toolCtx->supportsVision = runLimits.supportsVision;
             if (runLimits.supportsVision)
             {
                 m_toolCtx->visualJudge =
@@ -669,7 +667,11 @@ namespace gladius::ui
                 co_return co_await WebConfirmAwaitable{this};
             },
             .snapshotProvider =
-              [this, promptForKnowledge]() { return buildContextSnapshot(promptForKnowledge); },
+              [this, promptForKnowledge, supportsVision = runLimits.supportsVision]() {
+                  auto snapshot = buildContextSnapshot(promptForKnowledge);
+                  snapshot.supportsVision = supportsVision;
+                  return snapshot;
+              },
             .traceRecorder = trace,
             .runControl = &m_runControl,
             .secondaryLimitProbe =

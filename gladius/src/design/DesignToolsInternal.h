@@ -86,12 +86,14 @@ namespace gladius::design::detail
      *          An unknown kind would silently degrade to a self-certifiable entry, so reject it.
      * @return Empty string when valid, otherwise a message naming the offending entry
      */
-    [[nodiscard]] std::string validateChecklist(nlohmann::json const & checklist);
+    [[nodiscard]] std::string validateChecklist(nlohmann::json const & checklist,
+                                                bool supportsVision = true);
 
     /// @brief Validates and converts a checklist JSON value into ChecklistEntry items
     [[nodiscard]] bool parseChecklistEntries(nlohmann::json const & checklist,
                                              std::vector<ChecklistEntry> & out,
-                                             std::string & errorOut);
+                                             std::string & errorOut,
+                                             bool supportsVision = true);
 
     /**
      * @brief Reads a numeric argument, tolerating a numeric string.

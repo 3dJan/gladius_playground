@@ -742,20 +742,60 @@ namespace gladius::design::detail
               // deterministic gate has proved each one. The model cannot flip those flags itself.
               if (ctx.todos != nullptr)
               {
+                  struct UnprovedVisualEntry
+                  {
+                      std::string todoId;
+                      std::size_t index = 0;
+                      std::string label;
+                  };
                   std::optional<VisualJudgeResult> visualVerdict;
                   std::function<GateResult(ChecklistEntry const &)> visualEvaluator;
+                  std::vector<UnprovedVisualEntry> visualEntries;
                   std::vector<std::string> visualLabels;
                   for (auto const & item : ctx.todos->items())
                   {
-                      for (auto const & entry : item.checklist)
+                      for (std::size_t index = 0; index < item.checklist.size(); ++index)
                       {
+                          auto const & entry = item.checklist[index];
                           if (entry.kind == ChecklistKind::Visual && !entry.checked)
                           {
                               visualLabels.push_back(entry.label);
+                              visualEntries.push_back(UnprovedVisualEntry{item.id, index, entry.label});
                           }
                       }
                   }
-                  if ((!visualLabels.empty() || !ctx.graph.referenceImages().empty())
+                  if (!visualEntries.empty() && (!ctx.visualJudge || !ctx.captureViewport))
+                  {
+                      nlohmann::json entries = nlohmann::json::array();
+                      for (auto const & entry : visualEntries)
+                      {
+                          entries.push_back({{"todoId", entry.todoId},
+                                             {"index", entry.index},
+                                             {"label", entry.label}});
+                      }
+                      std::string const reason =
+                        !ctx.visualJudge
+                          ? "the active model has no vision and no vision judge is available"
+                          : "viewport capture is unavailable";
+                      std::string const remediation =
+                        !ctx.visualJudge
+                          ? "Reclassify each entry with reclassify_checklist_entry into a measurable "
+                            "gate (plane_intersection with thresholds, geometry, domain_bounds, "
+                            "interface, manufacturing, renderability), or ask the user to sign it off "
+                            "with ask_user using its todoId and checkIndex."
+                          : "Restore viewport capture, or ask the user to sign each entry off with "
+                            "ask_user using its todoId and checkIndex.";
+                      co_return {{"success", false},
+                              {"valid", false},
+                              {"unverifiedVisualEntries", std::move(entries)},
+                              {"error",
+                               "Visual checklist entries cannot be verified: " + reason + ". "
+                                 + remediation},
+                              {"hint",
+                               "A visual criterion that cannot be measured is a user decision, not a "
+                               "gate: do not mark it checked yourself."}};
+                  }
+                  if ((!visualEntries.empty() || !ctx.graph.referenceImages().empty())
                       && ctx.visualJudge && ctx.captureViewport)
                   {
                       std::vector<std::string> reqDescriptions;
@@ -911,10 +951,37 @@ namespace gladius::design::detail
                       ctx.graph.setConfigurationPreview(active->id, std::move(png));
                   }
               }
-              co_return {{"success", true},
-                      {"valid", true},
-                      {"phase", toString(ctx.graph.phase())},
-                      {"passed", eval.deterministicPassed}};
+              nlohmann::json response = {{"success", true},
+                                         {"valid", true},
+                                         {"phase", toString(ctx.graph.phase())},
+                                         {"passed", eval.deterministicPassed}};
+              if (!(ctx.visualJudge && ctx.captureViewport) && !ctx.graph.referenceImages().empty())
+              {
+                  response["warnings"] = nlohmann::json::array(
+                    {"Reference images were not compared: no vision judge or viewport capture is "
+                     "available"});
+              }
+              if (ctx.todos != nullptr)
+              {
+                  nlohmann::json assumed = nlohmann::json::array();
+                  for (auto const & item : ctx.todos->items())
+                  {
+                      for (std::size_t index = 0; index < item.checklist.size(); ++index)
+                      {
+                          auto const & entry = item.checklist[index];
+                          if (entry.checked && entry.assumed)
+                          {
+                              assumed.push_back(
+                                {{"todoId", item.id}, {"index", index}, {"label", entry.label}});
+                          }
+                      }
+                  }
+                  if (!assumed.empty())
+                  {
+                      response["assumedChecklistEntries"] = std::move(assumed);
+                  }
+              }
+              co_return response;
           });
 
         registry.registerSyncTool(

@@ -80,6 +80,8 @@ namespace gladius::agent
                 auto const & arch = entry["architecture"];
                 if (arch.contains("input_modalities") && arch["input_modalities"].is_array())
                 {
+                    // The endpoint answered the modality question: even "no image" is now a fact.
+                    meta.visionKnown = true;
                     for (auto const & mod : arch["input_modalities"])
                     {
                         if (mod.is_string() && mod.get<std::string>() == "image")
@@ -90,9 +92,13 @@ namespace gladius::agent
                     }
                 }
                 std::string const modality = arch.value("modality", "");
-                if (modality.find("image") != std::string::npos)
+                if (!modality.empty())
                 {
-                    meta.supportsVision = true;
+                    meta.visionKnown = true;
+                    if (modality.find("image") != std::string::npos)
+                    {
+                        meta.supportsVision = true;
+                    }
                 }
             }
 

@@ -286,6 +286,18 @@ namespace gladius::ui
         {
             ImGui::TextColored(statusColor, "%s", statusText);
         }
+        if (!running && !primaryModelSupportsVision())
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(colorWarn(), "%s No vision: viewport images are not sent", ICON_FA_EYE_SLASH);
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip(
+                  "The selected model cannot see images. Visual checklist entries are rejected: "
+                  "use measurable criteria (plane_intersection with thresholds, geometry, "
+                  "domain_bounds, interface, manufacturing) or ask the user to sign off.");
+            }
+        }
         if (ImGui::IsItemHovered())
         {
             auto const & goal = uiGraph().goal();

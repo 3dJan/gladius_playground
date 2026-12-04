@@ -141,6 +141,66 @@ namespace gladius::design
         return true;
     }
 
+    bool TodoStore::reclassifyChecklistEntry(std::string const & id,
+                                             std::size_t index,
+                                             ChecklistEntry replacement,
+                                             std::string const & justification,
+                                             std::string * reason)
+    {
+        auto it = std::find_if(m_items.begin(), m_items.end(), [&](TodoItem const & item) {
+            return item.id == id;
+        });
+        if (it == m_items.end())
+        {
+            if (reason != nullptr)
+            {
+                *reason = "unknown todo id " + id;
+            }
+            return false;
+        }
+        if (index >= it->checklist.size())
+        {
+            if (reason != nullptr)
+            {
+                *reason = "no checklist entry at index " + std::to_string(index);
+            }
+            return false;
+        }
+        ChecklistEntry & entry = it->checklist[index];
+        if (entry.kind != ChecklistKind::Visual)
+        {
+            if (reason != nullptr)
+            {
+                *reason = "entry " + std::to_string(index) + " is " + toString(entry.kind)
+                          + ", not visual";
+            }
+            return false;
+        }
+        if (entry.checked)
+        {
+            if (reason != nullptr)
+            {
+                *reason = "entry " + std::to_string(index) + " is already checked";
+            }
+            return false;
+        }
+        if (replacement.kind == ChecklistKind::Visual)
+        {
+            if (reason != nullptr)
+            {
+                *reason = "the replacement must not be visual";
+            }
+            return false;
+        }
+        replacement.scopeNodeId = entry.scopeNodeId;
+        replacement.checked = false;
+        replacement.evidence = {{"reclassifiedFrom", toString(entry.kind)},
+                                {"originalLabel", entry.label},
+                                {"justification", justification}};
+        entry = std::move(replacement);
+        return true;
+    }
+
     std::string TodoStore::addItem(std::string title,
                                    std::string description,
                                    std::vector<ChecklistEntry> checklist)
