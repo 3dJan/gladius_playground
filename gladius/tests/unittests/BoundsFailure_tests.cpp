@@ -1,0 +1,116 @@
+/**
+ * @file BoundsFailure_tests.cpp
+ * @brief Tests for the bounds diagnostics an unbounded implicit surface produces.
+ */
+
+#include "compute/BoundsFailure.h"
+
+#include <gtest/gtest.h>
+
+namespace gladius::compute::tests
+{
+    namespace
+    {
+        /// @brief Outcome the probe reports for a surface that runs past the sampled region.
+        BoundsResult makeClippedResult()
+        {
+            BoundsResult result;
+            result.status = BoundsResultStatus::Failed;
+            result.errorCode = BoundsErrorCode::DomainClipped;
+            result.probeDomain = {.min = {-400.0f, -400.0f, -400.0f},
+                                  .max = {800.0f, 800.0f, 800.0f}};
+            result.modelBounds = RenderBounds{.min = {-400.0f, -400.0f, -400.0f},
+                                              .max = {400.0f, 400.0f, 400.0f}};
+            result.touchesProbeDomain = true;
+            result.diagnostics.touchedProbeDomain = true;
+            result.diagnostics.message = "WebGPU bounds probe reached the configured evaluation domain";
+            return result;
+        }
+    }
+
+    TEST(ToString_BoundsErrorCode, DomainClipped_IsStableSnakeCase)
+    {
+        EXPECT_STREQ(toString(BoundsErrorCode::DomainClipped), "domain_clipped");
+        EXPECT_STREQ(toString(BoundsErrorCode::NoSurface), "no_surface");
+        EXPECT_STREQ(toString(BoundsResultStatus::Failed), "failed");
+    }
+
+    TEST(ResolveCaptureBounds, ClippedProbe_ReturnsMeasuredBox)
+    {
+        auto const result = makeClippedResult();
+
+        auto const bounds = resolveCaptureBounds(result, kDesignDomainCaptureBounds);
+
+        EXPECT_EQ(bounds.min, (std::array<float, 3>{-400.0f, -400.0f, -400.0f}));
+        EXPECT_EQ(bounds.max, (std::array<float, 3>{400.0f, 400.0f, 400.0f}));
+    }
+
+    TEST(ResolveCaptureBounds, MeasuredBoxOutsideProbeDomain_IsClampedToIt)
+    {
+        auto result = makeClippedResult();
+        result.probeDomain = {.min = {-20.0f, -20.0f, -20.0f}, .max = {20.0f, 20.0f, 20.0f}};
+        result.modelBounds = RenderBounds{.min = {-100.0f, -100.0f, -100.0f},
+                                          .max = {100.0f, 100.0f, 100.0f}};
+
+        auto const bounds = resolveCaptureBounds(result, kDesignDomainCaptureBounds);
+
+        EXPECT_EQ(bounds.min, (std::array<float, 3>{-20.0f, -20.0f, -20.0f}));
+        EXPECT_EQ(bounds.max, (std::array<float, 3>{20.0f, 20.0f, 20.0f}));
+    }
+
+    TEST(ResolveCaptureBounds, NoSurfaceProbe_UsesFallbackBox)
+    {
+        BoundsResult result;
+        result.status = BoundsResultStatus::Empty;
+        result.errorCode = BoundsErrorCode::NoSurface;
+        result.probeDomain = {.min = {-10.0f, -10.0f, -10.0f}, .max = {10.0f, 10.0f, 10.0f}};
+
+        EXPECT_EQ(resolveCaptureBounds(result, kDesignDomainCaptureBounds).max,
+                  kDesignDomainCaptureBounds.max);
+    }
+
+    TEST(DescribeBoundsFailure, DomainClipped_ReportsOffDomainAndFix)
+    {
+        auto const diagnostic = describeBoundsFailure(makeClippedResult());
+
+        EXPECT_EQ(diagnostic.status, "failed");
+        EXPECT_EQ(diagnostic.errorCode, "domain_clipped");
+        EXPECT_TRUE(diagnostic.hasClippedBounds);
+        EXPECT_DOUBLE_EQ(diagnostic.clippedBoundsMm[0], -400.0);
+        EXPECT_DOUBLE_EQ(diagnostic.offDomainMm[0], 350.0);
+        EXPECT_DOUBLE_EQ(diagnostic.offDomainMm[5], 350.0);
+        EXPECT_NE(diagnostic.fix.find("evaluation domain"), std::string::npos);
+        EXPECT_NE(diagnostic.toText().find("out_of_bounds:"), std::string::npos);
+    }
+
+    TEST(DescribeBoundsFailure, NoSurface_ExplainsEmptyField)
+    {
+        BoundsResult result;
+        result.status = BoundsResultStatus::Empty;
+        result.errorCode = BoundsErrorCode::NoSurface;
+        result.diagnostics.message = "WebGPU bounds probe found no surface";
+
+        auto const diagnostic = describeBoundsFailure(result);
+
+        EXPECT_FALSE(diagnostic.hasClippedBounds);
+        EXPECT_NE(diagnostic.fix.find("root output"), std::string::npos);
+    }
+
+    TEST(BoundsFailureDiagnostic_ToJson, DomainsAndCodesAreMachineReadable)
+    {
+        auto const json = describeBoundsFailure(makeClippedResult()).toJson();
+
+        EXPECT_EQ(json.at("boundsStatus").get<std::string>(), "failed");
+        EXPECT_EQ(json.at("boundsErrorCode").get<std::string>(), "domain_clipped");
+        EXPECT_EQ(json.at("clippedBoundsMm").size(), 6u);
+        EXPECT_EQ(json.at("probeDomainMm").size(), 6u);
+        EXPECT_TRUE(json.contains("offDomainMm"));
+        EXPECT_TRUE(json.contains("fix"));
+    }
+
+    TEST(IsPlaceholderBuildVolume, PlaceholderBox_IsRecognised)
+    {
+        EXPECT_TRUE(isPlaceholderBuildVolume(kPlaceholderBuildVolume));
+        EXPECT_FALSE(isPlaceholderBuildVolume(kDesignDomainCaptureBounds));
+    }
+}

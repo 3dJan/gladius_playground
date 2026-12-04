@@ -158,6 +158,20 @@ namespace gladius::ui::async_rendering
         // so the adaptive chunk controller consumes them whenever the backend can provide them.
         auto const timing = tracked.submission->getFrameTiming();
         bool const gpuTimeAvailable = timing.has_value() && timing->gpuTimestampsAvailable;
+        // The tier calibration needs a step count and a device duration that describe the same
+        // work; the backend reports both only for a frame submitted with metrics collection on.
+        auto const metrics = tracked.submission->getFrameMetrics();
+        double const busyMs = timing.has_value()
+                                ? compute::canonicalGpuBusyMs(timing->gpuPassMs,
+                                                              timing->gpuTimestampsAvailable,
+                                                              timing->submitToWorkDoneMs)
+                                : 0.0;
+        auto const busyNs = busyMs > 0.0
+                              ? static_cast<std::uint64_t>(busyMs * 1'000'000.0)
+                              : 0u;
+        auto const marchSteps = metrics.has_value()
+                                  ? static_cast<std::uint64_t>(metrics->totalSteps)
+                                  : 0ull;
         return RenderTaskResult{.requestId = tracked.task.requestId,
                                 .type = tracked.task.type,
                                 .stamp = tracked.task.stamp,
@@ -168,6 +182,9 @@ namespace gladius::ui::async_rendering
                                                   : 0u,
                                 .gpuTimeAvailable = gpuTimeAvailable,
                                 .producedDisplayFrame = producedDisplayFrame,
-                                .completedFrame = completedFrame};
+                                .completedFrame = completedFrame,
+                                .marchSteps = marchSteps,
+                                .gpuBusyNs = busyNs,
+                                .gpuBusyTimeAvailable = busyNs > 0u};
     }
 }

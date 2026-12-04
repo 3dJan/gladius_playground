@@ -269,6 +269,54 @@ namespace gladius::tests
         EXPECT_EQ(result->errorCode, compute::BoundsErrorCode::DomainClipped);
         EXPECT_TRUE(result->touchesProbeDomain);
         EXPECT_FALSE(result->isUsable());
+        // The clipped box is still what the probe measured, and an inspection capture frames
+        // itself with it so the model can see the geometry escape the sampled region.
+        ASSERT_TRUE(result->modelBounds.has_value());
+        EXPECT_TRUE(result->modelBounds->isValid());
+        EXPECT_NEAR(result->modelBounds->min[0], -1.0f, 0.25f);
+        EXPECT_NEAR(result->modelBounds->max[0], 1.0f, 0.25f);
+
+        auto const diagnostic = compute::describeBoundsFailure(*result);
+        EXPECT_EQ(diagnostic.errorCode, "domain_clipped");
+        EXPECT_TRUE(diagnostic.hasClippedBounds);
+        EXPECT_FALSE(diagnostic.fix.empty());
+    }
+
+    TEST(WebGPUBoundsService, ClippedResult_IsCachedForTheSameModel)
+    {
+        if (!areWebGpuTestsEnabled())
+        {
+            GTEST_SKIP() << "WebGPU tests disabled; set GLADIUS_RUN_WEBGPU_TESTS=1 to enable";
+        }
+        auto service = makeService();
+        if (!service)
+        {
+            GTEST_SKIP() << "WebGPU device unavailable";
+        }
+
+        service->setSceneSnapshot(makeSphereSnapshot(2.0f));
+        auto const request = []
+        {
+            auto request = makeRequest();
+            request.probeDomain = {.min = {-1.0f, -1.0f, -1.0f}, .max = {1.0f, 1.0f, 1.0f}};
+            return request;
+        }();
+        auto submission = service->submit(request);
+        ASSERT_NE(submission, nullptr);
+        submission->wait();
+        ASSERT_EQ(submission->getStatus(), compute::BoundsSubmissionStatus::Succeeded);
+
+        // Otherwise every capture of an unbounded model pays for another full probe.
+        auto const cached = service->getCachedResult(request.freshness);
+        ASSERT_TRUE(cached.has_value());
+        EXPECT_EQ(cached->errorCode, compute::BoundsErrorCode::DomainClipped);
+        EXPECT_FALSE(cached->isUsable());
+        EXPECT_FALSE(service->getCachedResult([]
+        {
+            auto stamp = makeRequest().freshness;
+            stamp.sceneGeneration++;
+            return stamp;
+        }()).has_value());
     }
 
     TEST(WebGPUContourFallback, Planter3mfAtZ100_UsesFallbackBounds)

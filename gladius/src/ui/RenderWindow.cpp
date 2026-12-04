@@ -660,6 +660,9 @@ namespace gladius::ui
                   static_cast<double>(completion.taskResult.durationNs) / 1'000'000.0;
             }
         }
+        // One calibration sample per session: the tier policy needs a device throughput it can
+        // compare against a threshold, and the backend already reported both terms for free.
+        recordQualityTierSamples(pollResult.completions);
         for (auto & accepted : pollResult.acceptedFrames)
         {
             if (accepted.frame.isValid())
@@ -1800,7 +1803,7 @@ namespace gladius::ui
 
                                                             bool flagsChanged = false;
                                                             bool settingsChanged = false;
-                                                            if (ImGui::BeginMenu("..."))
+                                                            if (ImGui::BeginMenu("Settings"))
                                                             {
                                                                     flagsChanged |= ImGui::CheckboxFlags(
                                                                         "Show Build Plate", &renderingFlags, RF_SHOW_BUILDPLATE);

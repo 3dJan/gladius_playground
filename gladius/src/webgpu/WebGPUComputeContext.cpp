@@ -1,5 +1,7 @@
 #include "webgpu/WebGPUComputeContext.h"
 
+#include <iostream>
+
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -82,6 +84,11 @@ namespace gladius::webgpu
     bool WebGPUComputeContext::supportsFloat32Filterable() const noexcept
     {
         return m_supportsFloat32Filterable;
+    }
+
+    WebGPUDeviceCapabilities const & WebGPUComputeContext::getDeviceCapabilities() const noexcept
+    {
+        return m_deviceCapabilities;
     }
 
     std::string WebGPUComputeContext::getErrorMessage() const
@@ -219,6 +226,10 @@ namespace gladius::webgpu
             setErrorMessage(adapterError.empty() ? "Unable to acquire a WebGPU adapter" : adapterError);
             throw std::runtime_error(getErrorMessage());
         }
+
+        // Queried while the adapter is fresh and the DeviceLock is held; limits describe capability
+        // and drive the per-tier render budgets.
+        m_deviceCapabilities = queryDeviceCapabilities(m_adapter);
 
         wgpu::DeviceDescriptor deviceDescriptor;
         // GPU timestamp queries measure actual compute-pass duration; the feature is
@@ -360,6 +371,7 @@ namespace gladius::webgpu
         }
 
         m_adapter = std::move(adapter);
+        m_deviceCapabilities = queryDeviceCapabilities(m_adapter);
         requestDevice();
     }
 
@@ -376,6 +388,10 @@ namespace gladius::webgpu
         }
 
         m_device = std::move(device);
+        // A browser adapter reports no limits at all, so the device is the only source of the
+        // numbers the quality tiers are derived from.
+        refreshDeviceCapabilities(m_deviceCapabilities, m_device);
+        std::cerr << "[WebGPU] " << m_deviceCapabilities.describe() << '\n';
     }
 #endif
 

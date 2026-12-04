@@ -92,6 +92,8 @@ namespace gladius::compute
         /// When true, skip staging-buffer CPU readback and return a GPU output handle in
         /// `FrameResult::gpuOutputHandle` for zero-copy GPU texture presentation.
         bool skipCpuReadback{false};
+        /// @brief Largest pixel area per frame compute dispatch; 0 keeps the backend default.
+        std::uint32_t maxPixelsPerDispatch{0u};
         /// Compute workgroup tile shape used for the frame dispatch. The shader source must
         /// declare the same workgroup size, otherwise the dispatch would not cover the frame.
         compute::WorkgroupShape workgroupShape{};
@@ -150,6 +152,12 @@ namespace gladius::compute
         std::uint32_t aoTaps{};
         std::uint32_t backtracks{};
         std::uint32_t interiorSteps{};
+        /// @brief Rays rejected by a bounds test before marching (per-ray or whole-tile).
+        std::uint32_t culledRays{};
+        /// @brief Workgroup tiles rejected by the whole-tile bounds test.
+        /// @details The proof that `RF_TILE_CULLING` is still doing work: zero means the
+        ///          per-ray test is shadowing it again.
+        std::uint32_t culledTiles{};
     };
 
     /**
@@ -180,6 +188,14 @@ namespace gladius::compute
         }
 
         [[nodiscard]] virtual ComputeCompletionStatus getStatus() const noexcept = 0;
+        /**
+         * @brief Ask the backend to stop early at the next band boundary.
+         * @details Backends that submit a frame as a single dispatch have nothing to stop and
+         *          ignore the request; callers keep observing @ref getStatus.
+         */
+        virtual void requestCancellation() noexcept
+        {
+        }
         virtual void wait() = 0;
         [[nodiscard]] virtual std::optional<FrameResult> takeResult() = 0;
         [[nodiscard]] virtual std::string getErrorMessage() const = 0;

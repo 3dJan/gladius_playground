@@ -16,6 +16,7 @@
 
 namespace gladius::ui
 {
+
     void RenderWindow::renderMenuBar(bool includeAdvancedOptions)
     {
         if (!ImGui::BeginMenuBar())
@@ -23,51 +24,65 @@ namespace gladius::ui
             return;
         }
 
-        if (ImGui::BeginMenu("Views"))
-        {
-            if (ImGui::MenuItem("Front"))
-            {
-                setFrontView();
-            }
-            if (ImGui::MenuItem("Back"))
-            {
-                setBackView();
-            }
-            if (ImGui::MenuItem("Left"))
-            {
-                setLeftView();
-            }
-            if (ImGui::MenuItem("Right"))
-            {
-                setRightView();
-            }
-            if (ImGui::MenuItem("Top"))
-            {
-                setTopView();
-            }
-            if (ImGui::MenuItem("Bottom"))
-            {
-                setBottomView();
-            }
-            ImGui::Separator();
-            if (ImGui::MenuItem("Isometric"))
-            {
-                setIsometricView();
-            }
-            ImGui::EndMenu();
-        }
+        OverflowMenuBar overflow;
+        overflow.begin("RenderWindowBar");
+
+        // Registered through the overflow bar as well: at phone width even the
+        // first item has to be able to collapse, otherwise nothing is reachable.
+        overflow.item("Views",
+                      [&]
+                      {
+                          if (ImGui::BeginMenu("Views"))
+                          {
+                              if (ImGui::MenuItem("Front"))
+                              {
+                                  setFrontView();
+                              }
+                              if (ImGui::MenuItem("Back"))
+                              {
+                                  setBackView();
+                              }
+                              if (ImGui::MenuItem("Left"))
+                              {
+                                  setLeftView();
+                              }
+                              if (ImGui::MenuItem("Right"))
+                              {
+                                  setRightView();
+                              }
+                              if (ImGui::MenuItem("Top"))
+                              {
+                                  setTopView();
+                              }
+                              if (ImGui::MenuItem("Bottom"))
+                              {
+                                  setBottomView();
+                              }
+                              ImGui::Separator();
+                              if (ImGui::MenuItem("Isometric"))
+                              {
+                                  setIsometricView();
+                              }
+                              ImGui::EndMenu();
+                          }
+                      });
 
         auto const projectionLabel =
           m_camera.getProjectionMode() == compute::ProjectionMode::Perspective
             ? "Projection: Perspective"
             : "Projection: Orthographic";
-        if (ImGui::MenuItem(projectionLabel))
-        {
-            togglePerspective();
-        }
 
-        OverflowMenuBar overflow;
-        overflow.begin("RenderWindowBar");
+        // Registered like every other bar item: OverflowMenuBar decides per frame
+        // whether it still fits inline or has to collapse into the "..." menu,
+        // which is what keeps the bar usable on phone-width windows.
+        overflow.item(projectionLabel,
+                      [&]
+                      {
+                          if (ImGui::MenuItem(projectionLabel))
+                          {
+                              togglePerspective();
+                          }
+                      });
 
         overflow.item(ICON_FA_COMPRESS_ARROWS_ALT "\tCenter View",
                       [&]
@@ -156,7 +171,9 @@ namespace gladius::ui
 
                           bool flagsChanged = false;
                           bool settingsChanged = false;
-                          if (ImGui::BeginMenu("..."))
+                          // Named rather than "...": the overflow bar already has its own
+                          // "..." button, and two unnamed levels in a row is unreadable.
+                          if (ImGui::BeginMenu("Settings"))
                           {
                               flagsChanged |= ImGui::CheckboxFlags(
                                 "Show Build Plate", &renderingFlags, RF_SHOW_BUILDPLATE);
@@ -220,6 +237,12 @@ namespace gladius::ui
                               {
                                   settingsChanged = true;
                                   invalidateView();
+                              }
+
+                              if (renderQualityTierMenuSection())
+                              {
+                                  settingsChanged = true;
+                                  invalidateViewDueToRenderSettingsChange();
                               }
 
                               if (renderRayMarchMenuSection())

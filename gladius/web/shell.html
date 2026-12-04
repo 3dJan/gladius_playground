@@ -49,6 +49,24 @@
       pointer-events: none;
       transition: opacity 0.3s ease;
     }
+    #gladius-bench-json {
+      position: absolute;
+      left: 12px;
+      top: 12px;
+      z-index: 120;
+      display: none;
+      max-width: min(92vw, 980px);
+      max-height: 90vh;
+      overflow: auto;
+      margin: 0;
+      color: #d8e4f5;
+      background: rgba(12, 14, 18, 0.92);
+      border: 1px solid rgba(126, 177, 255, 0.4);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 11px;
+      text-align: left;
+    }
     #gladius-file-status {
       position: absolute;
       left: 50%;
@@ -144,6 +162,7 @@
 <body>
   <p id="gladius-status" data-ready="false">Starting Gladius…</p>
   <p id="gladius-file-status" data-error="false"></p>
+  <pre id="gladius-bench-json"></pre>
   <canvas id="gladius-canvas"></canvas>
   <form id="gladius-credential-form" data-open="false" autocomplete="on">
     <h2 id="gladius-credential-title">API key</h2>
@@ -260,21 +279,41 @@
         }, 250);
       }
 
+      // A phone reports 3x, which makes the whole UI pass three times as expensive for a
+      // benefit the eye cannot resolve on a small panel. The application lowers this cap on
+      // weak devices; ?dpr= pins it for debugging.
+      var dprQuery = Number(new URLSearchParams(window.location.search).get('dpr'));
+      var dprOverride = Number.isFinite(dprQuery) && dprQuery > 0 ? dprQuery : null;
+      var dprCap = Infinity;
+
+      function effectivePixelRatio() {
+        if (dprOverride !== null) return dprOverride;
+        return Math.min(window.devicePixelRatio || 1, dprCap);
+      }
+
       function resizeCanvasToDevicePixels() {
         var bounds = canvas.getBoundingClientRect();
-        var pixelRatio = window.devicePixelRatio || 1;
+        var pixelRatio = effectivePixelRatio();
         var width = Math.max(1, Math.round(bounds.width * pixelRatio));
         var height = Math.max(1, Math.round(bounds.height * pixelRatio));
         if (canvas.width !== width) canvas.width = width;
         if (canvas.height !== height) canvas.height = height;
       }
 
+      window.gladiusSetCanvasDprCap = function (cap) {
+        var next = Number(cap);
+        if (!Number.isFinite(next) || next <= 0) return;
+        if (next === dprCap) return;
+        dprCap = next;
+        resizeCanvasToDevicePixels();
+      };
+
       window.gladiusResizeCanvasToDevicePixels = resizeCanvasToDevicePixels;
     // A phone reports its input capability up front, which is what picks the compact layout.
     window.gladiusInputEnvironment = {
       coarsePointer: typeof window.matchMedia === 'function' &&
         window.matchMedia('(pointer: coarse)').matches,
-      devicePixelRatio: window.devicePixelRatio || 1
+      devicePixelRatio: effectivePixelRatio()
     };
     window.addEventListener('resize', scheduleResize);
     window.addEventListener('orientationchange', scheduleResize);
@@ -748,12 +787,141 @@
       loadBrowserFileFromUrl();
     })();
 
+    // In-page ray-march benchmark: ?bench=1 runs the corpus inside the web build, because the
+    // native gtest benchmark (tests/unittests/WebGPURayMarchPerf_tests.cpp) is not built for
+    // Emscripten. See docs/webgpu-raymarch-benchmark.md and tools/webbench/run_web_bench.py.
+    (function () {
+      var benchQuery = new URLSearchParams(window.location.search);
+      var benchRequested = /^(1|true|yes|on)$/i.test(benchQuery.get('bench') || '');
+
+      function writeBenchString(value) {
+        var bytes = new TextEncoder().encode(String(value || ''));
+        var ptr = Module._malloc(bytes.length + 1);
+        Module.HEAPU8.set(bytes, ptr);
+        Module.HEAPU8[ptr + bytes.length] = 0;
+        return ptr;
+      }
+
+      function commaList(value) {
+        return String(value || '').split(',')
+          .map(function (entry) { return entry.trim(); })
+          .filter(function (entry) { return entry.length > 0; });
+      }
+
+      function numberList(value) {
+        return commaList(value).map(Number).filter(function (entry) {
+          return Number.isFinite(entry) && entry > 0;
+        });
+      }
+
+      function numberParam(name, fallback) {
+        var raw = Number(benchQuery.get(name));
+        return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+      }
+
+      function buildBenchRequestJson() {
+        var request = {
+          models: commaList(benchQuery.get('benchModels')),
+          resolutions: numberList(benchQuery.get('benchResolutions')),
+          iterations: numberParam('benchIterations', 5),
+          warmup: numberParam('benchWarmup', 2),
+          lowQuality: /^(1|true|yes|on)$/i.test(benchQuery.get('lowQuality') || '') ? 1 : 0,
+          quality: benchQuery.get('quality') === null ? -1 : numberParam('quality', -1),
+          // The tier is also the app-wide switch (?tier=), so read it from the same key.
+          tier: (benchQuery.get('tier') || '').toLowerCase(),
+          maxRaySteps: numberParam('maxRaySteps', 0),
+          renderFlags: Number(benchQuery.get('renderFlags')) || 0,
+          reportDir: '/gladius/web-bench',
+          reportName: 'gladius-web-bench.json'
+        };
+        return JSON.stringify(request);
+      }
+
+      function getBenchJsonElement() {
+        var pre = document.getElementById('gladius-bench-json');
+        if (!pre) {
+          pre = document.createElement('pre');
+          pre.id = 'gladius-bench-json';
+          document.body.appendChild(pre);
+        }
+        return pre;
+      }
+
+      window.gladiusStartWebBenchmark = function () {
+        if (!benchRequested) {
+          return false;
+        }
+        if (typeof Module === 'undefined' || !Module._gladiusWebBenchStart || !Module._malloc) {
+          window.gladiusSetBrowserFileStatus(
+            'The benchmark build does not expose the benchmark entry point.', true);
+          return false;
+        }
+        var requestJson = buildBenchRequestJson();
+        console.log('GLADIUS_WEB_BENCH_REQUEST ' + requestJson);
+        var ptr = writeBenchString(requestJson);
+        var started = Module._gladiusWebBenchStart(ptr);
+        Module._free(ptr);
+        if (!started) {
+          window.gladiusSetBrowserFileStatus('Gladius could not start the benchmark.', true);
+        }
+        return !!started;
+      };
+
+      window.gladiusOnWebBenchProgress = function (line) {
+        var message = String(line || '');
+        console.log(message);
+        window.gladiusSetBrowserFileStatus(message, false);
+      };
+
+      window.gladiusOnWebBenchFinished = function (reportJson, reportPath) {
+        var json = String(reportJson || '');
+        var pre = getBenchJsonElement();
+        pre.textContent = json;
+        pre.style.display = 'block';
+        console.log(json);
+
+        var name = 'gladius-web-bench.json';
+        var anchor = document.getElementById('gladius-bench-download');
+        if (!anchor) {
+          anchor = document.createElement('a');
+          anchor.id = 'gladius-bench-download';
+          anchor.textContent = 'Download ' + name;
+          anchor.style.position = 'absolute';
+          anchor.style.left = '12px';
+          anchor.style.bottom = '24px';
+          anchor.style.zIndex = '130';
+          anchor.style.color = '#9fc6ff';
+          anchor.style.fontSize = '13px';
+          anchor.href = '#';
+          document.body.appendChild(anchor);
+        }
+        anchor.onclick = function () {
+          window.gladiusDownloadBrowserFile(String(reportPath || ''), String(reportPath || ''),
+                                            name, 'application/json');
+          return false;
+        };
+        window.gladiusSetBrowserFileStatus('Benchmark finished. JSON is in the #gladius-bench-json block.', false);
+      };
+
+      window.gladiusWebBenchmarkRequested = benchRequested;
+    })();
+
     var gladiusWebGPUUnavailable = false;
     var Module = {
       onRuntimeInitialized: function () {
         if (typeof window.gladiusOnRuntimeInitialized === 'function') {
           window.gladiusOnRuntimeInitialized();
         }
+        if (window.gladiusWebBenchmarkRequested && typeof window.gladiusStartWebBenchmark === 'function') {
+          window.gladiusStartWebBenchmark();
+        }
+      },
+      gladiusOnWebBenchProgress: function (line) {
+        if (typeof window.gladiusOnWebBenchProgress === 'function') window.gladiusOnWebBenchProgress(line);
+      },
+      gladiusOnWebBenchFinished: function (reportJson, reportPath) {
+        if (typeof window.gladiusOnWebBenchFinished === 'function')
+          window.gladiusOnWebBenchFinished(reportJson, reportPath);
       },
       print: function (text) { console.log(text); },
       printErr: function (text) {

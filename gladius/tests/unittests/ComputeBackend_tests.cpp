@@ -327,6 +327,23 @@ namespace gladius::compute::tests
                        .has_value());
     }
 
+    TEST(WebGPUDispatchPolicy, ResolveFrameBandPixels_WithNoRequestBudget_KeepsPlatformDefault)
+    {
+        EXPECT_EQ(webgpu::resolveFrameBandPixels(65536u, 0u), 65536u);
+    }
+
+    TEST(WebGPUDispatchPolicy, ResolveFrameBandPixels_WithSmallerRequestBudget_LowersBand)
+    {
+        EXPECT_EQ(webgpu::resolveFrameBandPixels(65536u, 32768u), 32768u);
+    }
+
+    TEST(WebGPUDispatchPolicy, ResolveFrameBandPixels_WithLargerRequestBudget_NeverRaisesBand)
+    {
+        // A tier may ask for more per-band pixels than the platform chose, but the
+        // platform default already encodes a device-specific stall budget.
+        EXPECT_EQ(webgpu::resolveFrameBandPixels(2048u, 262144u), 2048u);
+    }
+
     TEST(WebGPUWorkgroupShape, IsValid_TileWithinInvocationLimit)
     {
         EXPECT_TRUE(compute::WorkgroupShape{}.isValid());
@@ -416,6 +433,15 @@ namespace gladius::compute::tests
         EXPECT_NE(source.find("fn tile_misses_bounds("), std::string::npos);
         EXPECT_NE(source.find("tile_misses_bounds(global_id, width, row_count)"),
                   std::string::npos);
+        // The tile test has a reach box that is a superset of the per-ray one, so it only
+        // ever fires when it runs first. A reorder here silently turns it back into dead code.
+        auto const tileGuard = source.find("publish_tile_cull(clamped_id, width, row_count)");
+        auto const rayGuard = source.find("(frame.flags_mode_reserved.x & RF_SKIP_BACKGROUND_RAYS) != 0u");
+        ASSERT_NE(tileGuard, std::string::npos);
+        ASSERT_NE(rayGuard, std::string::npos);
+        EXPECT_LT(tileGuard, rayGuard);
+        EXPECT_NE(source.find("var<workgroup> tile_cull_decision"), std::string::npos);
+        EXPECT_NE(source.find("workgroupUniformLoad(&tile_cull_decision)"), std::string::npos);
     }
 
     TEST(WebGPUShaderAbi, CoarseRefinementFlag_MirrorsKernelAndShader)
@@ -672,6 +698,10 @@ namespace gladius::compute::tests
         EXPECT_GT(farUnflaggedMetrics->totalSteps, 0u);
         EXPECT_EQ(farCulledMetrics->totalSteps, 0u);
         EXPECT_EQ(farCulledMetrics->totalHits, 0u);
+        // 33x33 pixels at 16x16 tiles: the last row/column of tiles is clamped, so all
+        // nine tiles must be reported culled rather than the rays only.
+        EXPECT_EQ(farCulledMetrics->culledRays, farCulledMetrics->totalRays);
+        EXPECT_EQ(farCulledMetrics->culledTiles, 9u);
 
         // A tile whose rays can reach the bounds must keep marching.
         auto const near = std::array<float, 3>{1050.0f, 1050.0f, 1050.0f};
@@ -680,6 +710,7 @@ namespace gladius::compute::tests
         ASSERT_TRUE(nearCulledMetrics.has_value());
         EXPECT_EQ(nearCulledMetrics->totalRays, farCulledMetrics->totalRays);
         EXPECT_GT(nearCulledMetrics->totalSteps, 0u);
+        EXPECT_EQ(nearCulledMetrics->culledTiles, 0u);
     }
 
     TEST(WebGPUComputeBackend, SubmitFrame_WithCoarseRefinementFlag_ReducesRefinementTaps)

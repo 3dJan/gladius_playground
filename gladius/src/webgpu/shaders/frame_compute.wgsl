@@ -199,14 +199,25 @@ fn interval_abs_minimum(lo: f32, hi: f32) -> f32 {
 /// independently of the model bounds.
 fn background_skip_bounds() -> SkipBounds {
     let slice_height = frame.time_slice_quality_normal.y;
-    let helper_min = vec3<f32>(-2.0, -2.0, -22.0);
-    let helper_max = vec3<f32>(402.0, 402.0, 402.0);
-    let minimum = vec3<f32>(min(frame.clipping_box_min.x, helper_min.x),
-                            min(frame.clipping_box_min.y, helper_min.y),
-                            min(min(frame.clipping_box_min.z, slice_height - 1.0), helper_min.z));
-    let maximum = vec3<f32>(max(frame.clipping_box_max.x, helper_max.x),
-                            max(frame.clipping_box_max.y, helper_max.y),
-                            max(max(frame.clipping_box_max.z, slice_height), helper_max.z));
+    var minimum = vec3<f32>(frame.clipping_box_min.x,
+                            frame.clipping_box_min.y,
+                            min(frame.clipping_box_min.z, slice_height - 1.0));
+    var maximum = vec3<f32>(frame.clipping_box_max.x,
+                            frame.clipping_box_max.y,
+                            max(frame.clipping_box_max.z, slice_height));
+
+    // Helper geometry exists independently of the model, but only when the flags that draw it
+    // are set. Keeping the build volume out of the bound otherwise lets tiles outside the
+    // model skip the march. Generous compared to the analytic extents of build_platform() so
+    // the mounting hardware stays covered.
+    let flags = frame.flags_mode_reserved.x;
+    if ((flags & (RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM)) != 0u) {
+        let helper_min = vec3<f32>(-2.0, -2.0, -22.0);
+        let helper_max = vec3<f32>(402.0, 402.0, 402.0);
+        minimum = min(minimum, helper_min);
+        maximum = max(maximum, helper_max);
+    }
+
     let margin = max(vec3<f32>(frame.vertical_scale_and_max_steps.z), vec3<f32>(1.0));
     return SkipBounds(minimum - margin, maximum + margin);
 }
@@ -335,6 +346,22 @@ fn tile_reach_bounds(global_id: vec3<u32>, width: u32, row_count: u32) -> SkipBo
 /// True when no ray of the current tile can reach any surface.
 fn tile_misses_bounds(global_id: vec3<u32>, width: u32, row_count: u32) -> bool {
     return boxes_disjoint(tile_reach_bounds(global_id, width, row_count), background_skip_bounds());
+}
+
+/// Per-workgroup tile-cull decision. Every tile is bounded once by its origin invocation and
+/// read back by the whole workgroup, so a surviving tile costs one interval computation
+/// instead of one per ray.
+var<workgroup> tile_cull_decision: u32;
+
+/// Workgroup-uniform tile cull, decided at the tile origin and published to the tile.
+/// All invocations of the workgroup must reach the store/barrier pair, so callers pass a
+/// clamped position rather than returning early on out-of-frame invocations.
+fn publish_tile_cull(global_id: vec3<u32>, width: u32, row_count: u32) {
+    let enabled = (frame.flags_mode_reserved.x & RF_TILE_CULLING) != 0u && has_model_bounds();
+    if (global_id.x % tile_columns == 0u && global_id.y % tile_rows == 0u) {
+        tile_cull_decision = select(0u, 1u, enabled && tile_misses_bounds(global_id, width, row_count));
+    }
+    workgroupBarrier();
 }
 
 // GLADIUS_PRECOMPUTED_SDF_SAMPLE_BEGIN
@@ -877,10 +904,13 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let height = u32(frame.up_and_height.w);
     let first_row = u32(frame.first_row_and_count.x);
     let row_count = u32(frame.first_row_and_count.y);
-    if (global_id.x >= width || global_id.y >= row_count) {
-        return;
-    }
-
+    // Out-of-frame invocations still take part in the workgroup tile decision below, so they
+    // are filtered after it instead of returning early. Dispatch dimensions always round up
+    // to the workgroup size, so a tile's origin invocation is inside the frame.
+    let withinFrame = global_id.x < width && global_id.y < row_count;
+    let clamped_id = vec3<u32>(min(global_id.x, max(width, 1u) - 1u),
+                               min(global_id.y, max(row_count, 1u) - 1u),
+                               0u);
     let source_row = global_id.y + first_row;
 
     let screen = vec2<f32>(
@@ -901,11 +931,30 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let output_row_offset = u32(frame.first_row_and_count.w);
     let pixel_index = (global_id.y + output_row_offset) * row_stride + global_id.x;
     let background = vec3<f32>(0.1f);
+
+    // Whole-tile variant first: one conservative box test rejects every ray of the workgroup
+    // tile before any per-ray work happens. It has to precede the per-ray test below, whose
+    // reach box is a subset of the tile box, otherwise it can never fire.
+    publish_tile_cull(clamped_id, width, row_count);
+    // Read under uniform control flow: the out-of-frame filter below is not uniform.
+    let tileCulled = workgroupUniformLoad(&tile_cull_decision) != 0u;
+    if (!withinFrame) {
+        return;
+    }
     recordMetric(0u, 1u);
 
     if (frame.camera_projection_and_reserved.y == 2u) {
         let plane_pos = frame.plane_origin_and_grid_spacing.xyz + right_offset + up_offset;
         output_pixels[pixel_index] = pack_rgba8(vec4<f32>(evaluate_plane_distance_field(plane_pos), 1.0));
+        return;
+    }
+
+    if (tileCulled) {
+        output_pixels[pixel_index] = pack_rgba8(vec4<f32>(background, 1.0));
+        recordMetric(9u, 1u);
+        if (clamped_id.x % tile_columns == 0u && clamped_id.y % tile_rows == 0u) {
+            recordMetric(10u, 1u);
+        }
         return;
     }
 
@@ -919,17 +968,11 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         let bounds_interval = ray_bounds_interval(ray_origin, ray_direction, max_distance);
         if (bounds_interval.x > bounds_interval.y) {
             output_pixels[pixel_index] = pack_rgba8(vec4<f32>(background, 1.0));
+            recordMetric(9u, 1u);
             return;
         }
         march_start = max(bounds_interval.x - 0.5f, 0.0f);
         march_end = min(max_distance, bounds_interval.y + 0.5f);
-    }
-
-    // Whole-tile variant: one conservative box test rejects every ray of the workgroup tile.
-    if ((frame.flags_mode_reserved.x & RF_TILE_CULLING) != 0u && has_model_bounds() &&
-        tile_misses_bounds(global_id, width, row_count)) {
-        output_pixels[pixel_index] = pack_rgba8(vec4<f32>(background, 1.0));
-        return;
     }
 
     if (!translucency_enabled()) {

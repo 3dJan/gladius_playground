@@ -153,4 +153,39 @@ namespace gladius::design::tests
         EXPECT_FALSE(scaffold.success);
         EXPECT_NE(scaffold.error.find("empty"), std::string::npos) << scaffold.error;
     }
+
+    TEST(ApplyBoundsWarning, DomainClipped_ReportsOutOfBoundsWarning)
+    {
+        // Arrange
+        RenderabilityFacts facts;
+
+        // Act
+        applyBoundsWarning(facts,
+                           compute::describeBoundsFailure(
+                             compute::BoundsResult{
+                               .status = compute::BoundsResultStatus::Failed,
+                               .modelBounds = compute::RenderBounds{
+                                 .min = {-400.0f, -400.0f, -400.0f},
+                                 .max = {400.0f, 400.0f, 400.0f}},
+                               .probeDomain = {.min = {-400.0f, -400.0f, -400.0f},
+                                               .max = {800.0f, 800.0f, 800.0f}},
+                               .errorCode = compute::BoundsErrorCode::DomainClipped,
+                               .touchesProbeDomain = true}));
+
+        // Assert: the scene renders, so this is a warning and never a blocker
+        EXPECT_TRUE(facts.isRenderable());
+        ASSERT_EQ(facts.warnings.size(), 1u);
+        EXPECT_EQ(facts.warnings[0].code, "out_of_bounds");
+        EXPECT_NE(facts.warningsAsText().find("evaluation domain"), std::string::npos)
+          << facts.warningsAsText();
+    }
+
+    TEST(ApplyBoundsWarning, NoFailure_DiagnosticAddsNothing)
+    {
+        RenderabilityFacts facts;
+
+        applyBoundsWarning(facts, compute::BoundsFailureDiagnostic{});
+
+        EXPECT_TRUE(facts.warnings.empty());
+    }
 }

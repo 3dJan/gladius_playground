@@ -2,6 +2,7 @@
 
 #include "compute/RenderContracts.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -51,6 +52,24 @@ namespace gladius::webgpu
     calculateSliceDispatchSize(std::uint32_t width, std::uint32_t height) noexcept
     {
         return detail::calculateDispatchSize(width, height, SLICE_WORKGROUP_WIDTH, SLICE_WORKGROUP_HEIGHT);
+    }
+
+    /**
+     * @brief Resolves the pixel budget of one frame row band.
+     * @param platformDefaultPixels Backend's shipped band size for the current platform and scene.
+     * @param requestedPixels Requested band size; 0 asks for the platform default.
+     * @return The band size to dispatch, never above @p platformDefaultPixels.
+     *
+     * A quality tier asks for smaller bands to regain cancellation granularity in the browser; it
+     * must never be able to grow a band past the limit the backend chose for driver and event-loop
+     * safety.
+     */
+    [[nodiscard]] constexpr std::uint32_t
+    resolveFrameBandPixels(std::uint32_t platformDefaultPixels,
+                           std::uint32_t requestedPixels) noexcept
+    {
+        return requestedPixels == 0u ? platformDefaultPixels
+                                     : std::min(platformDefaultPixels, requestedPixels);
     }
 
     /**

@@ -39,6 +39,11 @@ namespace gladius::compute
         return m_renderer->isAvailable();
     }
 
+    GpuDeviceProfile RenderBackendSession::getDeviceProfile() const noexcept
+    {
+        return m_renderer->getDeviceProfile();
+    }
+
     bool RenderBackendSession::hasMaterializedScene() const noexcept
     {
         return m_scene != nullptr;

@@ -1002,6 +1002,11 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                 return m_state->status;
             }
 
+            void requestCancellation() noexcept override
+            {
+                m_cancelRequested.store(true, std::memory_order_release);
+            }
+
             void progress() noexcept override
             {
                 if (getStatus() != compute::ComputeCompletionStatus::Pending || !m_context)
@@ -1137,6 +1142,14 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                     {
                         return;
                     }
+                    if (m_cancelRequested.load(std::memory_order_acquire) && m_nextSubbandRow > 0u)
+                    {
+                        // Abandon the frame at a band boundary: every band is already in the
+                        // output buffer, but the image is incomplete so it must not be presented.
+                        m_state->status = compute::ComputeCompletionStatus::Failed;
+                        m_state->errorMessage = "WebGPU frame cancelled between bands";
+                        return;
+                    }
                 }
 
                 auto const pipelineHandles = m_pipeline->getReadyHandles();
@@ -1164,20 +1177,23 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                         std::scoped_lock sdfLock{m_precomputedSdf->mutex};
                         precomputedSdfValid = m_precomputedSdf->valid;
                     }
+                    // Band size is a per-request policy so the quality tier can trade browser
+                    // fence round trips against cancellation granularity. The defaults are the
+                    // shipped per-platform behaviour: the browser dispatches a normal frame whole
+                    // because each fence cost an animation frame, while native keeps each dispatch
+                    // well below the OS/driver TDR timeout (~2s on Linux amdgpu).
+                    auto const platformDefaultPixels = [&]()
+                    {
 #ifdef __EMSCRIPTEN__
-                    // In the browser, each subband waits for an async MapAsync callback on a
-                    // subsequent animation frame (~16ms each). Dispatch normal/prebaked frames
-                    // in a single pass so interactive camera movement is not throttled to <1 FPS.
-                    std::uint32_t const maxPixelsPerDispatch =
-                      (hasHeavyPrimitives && !precomputedSdfValid)
-                        ? 65536u
-                        : std::max(1u, m_width * m_rowCount);
+                        return (hasHeavyPrimitives && !precomputedSdfValid)
+                                 ? 65536u
+                                 : std::max(1u, m_width * m_rowCount);
 #else
-                    // Keep individual GPU dispatches well below the OS/driver TDR timeout
-                    // (~2s on Linux amdgpu), especially for unbaked mesh/beam-lattice scenes.
-                    std::uint32_t const maxPixelsPerDispatch =
-                      (hasHeavyPrimitives && !precomputedSdfValid) ? 2048u : 32768u;
+                        return (hasHeavyPrimitives && !precomputedSdfValid) ? 2048u : 32768u;
 #endif
+                    }();
+                    auto const maxPixelsPerDispatch =
+                      resolveFrameBandPixels(platformDefaultPixels, m_maxPixelsPerDispatch);
                     std::uint32_t const rowsPerSubband =
                       std::max(1u, maxPixelsPerDispatch / std::max(m_width, 1u));
                     std::uint32_t const subbandOffset = m_nextSubbandRow;
@@ -1391,7 +1407,9 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                       .shadowTaps = counters[5],
                       .aoTaps = counters[6],
                       .backtracks = counters[7],
-                      .interiorSteps = counters[8]};
+                      .interiorSteps = counters[8],
+                      .culledRays = counters[9],
+                      .culledTiles = counters[10]};
                     state->buffers.getMetricsStagingBuffer().Unmap();
                     state->status = compute::ComputeCompletionStatus::Succeeded;
                 };
@@ -1581,6 +1599,7 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                 m_collectMetrics = request.collectMetrics;
                 m_skipCpuReadback =
                   request.skipCpuReadback && !m_collectGpuTiming && !m_collectMetrics;
+                m_maxPixelsPerDispatch = request.maxPixelsPerDispatch;
                 m_rowStridePixels =
                   m_skipCpuReadback ? ((request.width + 63u) & ~63u) : request.width;
                 auto const effectiveRenderingFlags =
@@ -1768,6 +1787,8 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
             bool m_collectGpuTiming{false};
             bool m_collectMetrics{false};
             bool m_skipCpuReadback{false};
+            std::uint32_t m_maxPixelsPerDispatch{};
+            std::atomic_bool m_cancelRequested{false};
             std::shared_ptr<WebGPUFrameSubmissionState> m_state;
         };
 

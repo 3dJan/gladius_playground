@@ -1,5 +1,7 @@
 #pragma once
 
+#include "webgpu/WebGPUDeviceCapabilities.h"
+
 #include <atomic>
 #include <memory>
 #include <string>
@@ -67,6 +69,12 @@ namespace gladius::webgpu
         [[nodiscard]] bool supportsTimestampQueries() const noexcept;
         /// True when the device was created with the float32-filterable feature enabled.
         [[nodiscard]] bool supportsFloat32Filterable() const noexcept;
+        /**
+         * @brief Adapter limits and identity, queried once after adapter acquisition.
+         * @details Never empty; @ref WebGPUDeviceCapabilities::available is false when the adapter
+         *          did not answer, in which case callers keep their desktop defaults.
+         */
+        [[nodiscard]] WebGPUDeviceCapabilities const & getDeviceCapabilities() const noexcept;
         // Returns true until initialize() completes or fails.  Polled by the
         // UI so that the browser can show a status while the WebGPU adapter
         // and device are still being requested.
@@ -100,6 +108,9 @@ namespace gladius::webgpu
         wgpu::Adapter m_adapter;
         wgpu::Device m_device;
         wgpu::Queue m_queue;
+        /// Queried once from m_adapter during initialize() and never written again, so it is read
+        /// without locking exactly like the adapter and device handles themselves.
+        WebGPUDeviceCapabilities m_deviceCapabilities{};
         std::atomic<bool> m_isValid{false};
         std::atomic<bool> m_supportsTimestampQueries{false};
         std::atomic<bool> m_supportsFloat32Filterable{false};

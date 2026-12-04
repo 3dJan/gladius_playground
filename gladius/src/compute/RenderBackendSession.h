@@ -30,6 +30,12 @@ namespace gladius::compute
         [[nodiscard]] ComputeBackendKind getBackendKind() const noexcept;
         [[nodiscard]] RendererCapability getCapabilities() const noexcept;
         [[nodiscard]] bool isAvailable() const noexcept;
+        /**
+         * @brief Backend-neutral device description used to pick a render quality tier.
+         * @details Backends without device introspection return a default-constructed profile,
+         *          which leaves the caller on the highest tier.
+         */
+        [[nodiscard]] GpuDeviceProfile getDeviceProfile() const noexcept;
         [[nodiscard]] bool hasMaterializedScene() const noexcept;
         [[nodiscard]] std::uint64_t getSceneGeneration() const noexcept;
         [[nodiscard]] std::shared_ptr<const RenderSceneSnapshot>

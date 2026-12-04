@@ -21,6 +21,7 @@ namespace gladius::webgpu
         [[nodiscard]] compute::ComputeBackendKind getBackendKind() const noexcept override;
         [[nodiscard]] compute::RendererCapability getCapabilities() const noexcept override;
         [[nodiscard]] bool isAvailable() const noexcept override;
+        [[nodiscard]] compute::GpuDeviceProfile getDeviceProfile() const noexcept override;
         [[nodiscard]] std::unique_ptr<compute::IRenderScene>
         materializeScene(compute::RenderSceneSnapshot snapshot) override;
         [[nodiscard]] std::unique_ptr<compute::IRenderScene> materializeScene(

@@ -41,7 +41,8 @@ namespace gladius::design::tests
             tools::ToolExecutor executor;
             io::CancellationToken cancellation;
 
-            explicit DocumentHarness(bool autoCompleteOnFinish = true)
+            explicit DocumentHarness(bool autoCompleteOnFinish = true,
+                                     DesignToolSurface surface = DesignToolSurface::GeometryOnly)
                 : ctx{graph,
                       catalogue,
                       transactions,
@@ -66,7 +67,7 @@ namespace gladius::design::tests
                 , executor(registry)
             {
                 document->newModel();
-                registerDesignTools(registry, ctx, DesignToolSurface::GeometryOnly);
+                registerDesignTools(registry, ctx, surface);
             }
 
             /// @brief Replaces the blank document with the volumetric project template the app seeds
@@ -285,6 +286,21 @@ namespace gladius::design::tests
         EXPECT_FALSE(result.value("isRenderable", true));
         EXPECT_NE(result.value("notRenderedBecause", "").find("no_levelset"), std::string::npos)
           << result.dump();
+    }
+
+    TEST(GetBoundingBox_UnmeasuredModel, ToolCall_MarksTheBoxAsNotMeasured)
+    {
+        // Arrange: a coreless document can only report the placeholder build volume
+        DocumentHarness harness{true, DesignToolSurface::Full};
+
+        // Act
+        auto const result = harness.executor.executeSync("get_bounding_box",
+                                                         nlohmann::json::object(),
+                                                         harness.cancellation);
+
+        // Assert: an invented 400 mm box must not read as a measurement
+        ASSERT_TRUE(result.value("success", false));
+        EXPECT_FALSE(result.value("measured", true)) << result.dump();
     }
 
     TEST(CaptureViewport_BlankDocument, ToolCall_NotesTheEmptyScene)

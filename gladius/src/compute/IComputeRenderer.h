@@ -3,6 +3,7 @@
 #include "compute/ComputeBackend.h"
 #include "compute/IComputeBackend.h"
 #include "compute/RenderContracts.h"
+#include "compute/RenderQualityTier.h"
 #include "compute/RenderSceneSnapshot.h"
 
 #include <memory>
@@ -96,6 +97,16 @@ namespace gladius::compute
         [[nodiscard]] virtual ComputeBackendKind getBackendKind() const noexcept = 0;
         [[nodiscard]] virtual RendererCapability getCapabilities() const noexcept = 0;
         [[nodiscard]] virtual bool isAvailable() const noexcept = 0;
+
+        /**
+         * @brief Device class of the GPU this renderer runs on, for quality-tier selection.
+         * @details The default describes an unknown device, which keeps the highest tier, so only
+         *          backends that can introspect their adapter override this.
+         */
+        [[nodiscard]] virtual GpuDeviceProfile getDeviceProfile() const noexcept
+        {
+            return {};
+        }
 
         /// @brief Materialize an immutable CPU scene payload into backend-owned resources.
         [[nodiscard]] virtual std::unique_ptr<IRenderScene> materializeScene(RenderSceneSnapshot snapshot)

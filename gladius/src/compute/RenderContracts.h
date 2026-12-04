@@ -17,6 +17,10 @@ namespace gladius::compute
     inline constexpr std::uint32_t RENDER_FLAG_CUT_OFF_OBJECT = 1u << 1u;
     inline constexpr std::uint32_t RENDER_FLAG_SHOW_FIELD = 1u << 2u;
     inline constexpr std::uint32_t RENDER_FLAG_SHOW_COORDINATE_SYSTEM = 1u << 4u;
+    /// Coarse soft-shadow march (10 taps instead of 32); mirrors RF_FAST_SHADOW.
+    inline constexpr std::uint32_t RENDER_FLAG_FAST_SHADOW = 1u << 6u;
+    /// 4-tap ambient occlusion instead of 8-tap; mirrors RF_FAST_AO.
+    inline constexpr std::uint32_t RENDER_FLAG_FAST_AO = 1u << 7u;
     inline constexpr std::uint32_t RENDER_FLAG_DISABLE_SHADOWS = 1u << 16u;
     inline constexpr std::uint32_t RENDER_FLAG_DISABLE_AO = 1u << 17u;
     inline constexpr std::uint32_t RENDER_FLAG_ENABLE_TRANSLUCENCY = 1u << 20u;
@@ -382,6 +386,12 @@ namespace gladius::compute
         /// When true, backends that support direct GPU texture presentation may omit CPU pixel
         /// readback and populate `RenderFrame::gpuOutputHandle` instead of `RenderFrame::pixels`.
         bool skipCpuReadback{false};
+        /**
+         * @brief Largest pixel area a backend should pack into one frame compute dispatch.
+         * @details 0 keeps the backend's shipped per-platform default. Quality tiers use this to
+         *          trade browser fence round trips against cancellation granularity.
+         */
+        std::uint32_t maxPixelsPerDispatch{0u};
 
         [[nodiscard]] bool isValid() const noexcept
         {

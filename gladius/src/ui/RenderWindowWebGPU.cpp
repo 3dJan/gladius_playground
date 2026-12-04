@@ -171,6 +171,10 @@ namespace gladius::ui
         }
         setRenderQuality(m_neutralRenderSettings.quality);
         m_renderUpdateCoordinator.configureRealtime(loadRealtimeRaymarchConfig());
+        m_qualityTierSelection = loadQualityTierSelection();
+        // The layout pass may already have resolved a tier from an empty selection, so re-derive
+        // once the stored or query override is known.
+        (void) refreshQualityTier(getActiveRenderBackendSession());
     }
 
     void RenderWindow::setBackendRuntime(compute::IBackendRuntime * runtime)
@@ -425,6 +429,11 @@ namespace gladius::ui
             return false;
         }
 
+        // The tier depends on the adapter, which only exists once a session is available, and in a
+        // browser the device answers asynchronously. Refresh before the scene gates so the decision
+        // is re-derived even when no frame is pending.
+        (void) refreshQualityTier(session);
+
         auto const sceneGeneration = m_renderUpdateCoordinator.latestStamp().sceneEpoch;
         if (!session->hasMaterializedScene() || session->getSceneGeneration() != sceneGeneration)
         {
@@ -498,18 +507,26 @@ namespace gladius::ui
                             m_runtime != nullptr ? m_runtime->getWebGPUContext() : nullptr);
         }
 
+                // The tier depends on the adapter, which only exists once a session is available.
+                (void) refreshQualityTier(session);
+
                 auto const framebufferScale = ImGui::GetIO().DisplayFramebufferScale;
-                auto const width = static_cast<std::uint32_t>(std::clamp(
-                    m_renderWindowSize_px.x * framebufferScale.x * state.renderQuality, 1.0f, 16000.0f));
-                auto const height = static_cast<std::uint32_t>(std::clamp(
-                    m_renderWindowSize_px.y * framebufferScale.y * state.renderQuality, 1.0f, 16000.0f));
+                auto width = static_cast<std::uint32_t>(std::clamp(
+                    m_renderWindowSize_px.x * framebufferScale.x * effectiveRenderQuality(),
+                    1.0f,
+                    16000.0f));
+                auto height = static_cast<std::uint32_t>(std::clamp(
+                    m_renderWindowSize_px.y * framebufferScale.y * effectiveRenderQuality(),
+                    1.0f,
+                    16000.0f));
+        applyViewportPixelBudget(width, height);
         if (width == 0u || height == 0u)
         {
             return false;
         }
 
         auto & workflow = m_neutralRenderScheduler.workflow();
-        workflow.setInteractivePreviewDimensionLimits(4096u, 10u * 1024u * 1024u);
+        workflow.setInteractivePreviewDimensionLimits(4096u, m_qualityTierSettings.maxPreviewPixels);
         if (m_neutralViewportWidth != width || m_neutralViewportHeight != height)
         {
             m_neutralViewportWidth = width;
@@ -559,6 +576,9 @@ namespace gladius::ui
                   static_cast<double>(completion.taskResult.durationNs) / 1'000'000.0;
             }
         }
+        // One bounded throughput measurement per session: the auto tier decision needs a device
+        // rate, and the backend already reported both terms for the claimed frames.
+        recordQualityTierSamples(pollResult.completions);
 #if defined(__EMSCRIPTEN__)
         for (auto const & completion : pollResult.completions)
         {
@@ -642,12 +662,16 @@ namespace gladius::ui
                     constexpr float minPreviewQuality = 0.02f;
                     constexpr float maxPreviewQuality = 0.5f;
                     constexpr float resizeThresholdPercent = 5.0f;
+                    // The tier caps how large an interactive preview may get even when the adaptive
+                    // controller would happily allow the full preview scale.
+                    auto const previewQualityCeiling =
+                      maxPreviewQuality * m_qualityTierSettings.previewScaleFactor;
                     float const targetQuality = async_rendering::adaptInteractivePreviewQuality(
                       workflow.interactivePreviewQualityTarget(),
                       targetFrameTimeMs,
                       observedFrameTimeMs,
                       minPreviewQuality,
-                      maxPreviewQuality);
+                      previewQualityCeiling);
                     (void) workflow.updateInteractivePreviewQuality(targetQuality,
                                                                     minPreviewQuality,
                                                                     maxPreviewQuality,
@@ -783,7 +807,9 @@ namespace gladius::ui
                 if (bounds.has_value() && bounds->isValid())
                 {
                     std::uint32_t const gridSize =
-                      workflow.interactivePreviewQualityTarget() < 0.25f ? 64u : 128u;
+                      m_qualityTierSettings.prebakeGridSize != 0u
+                        ? m_qualityTierSettings.prebakeGridSize
+                        : (workflow.interactivePreviewQualityTarget() < 0.25f ? 64u : 128u);
                     m_neutralSdfPrebakeSubmission = session->submitSdfPrecomputation(
                       *bounds, gridSize, command.task.stamp.parameterEpoch);
                 }
@@ -1526,6 +1552,9 @@ namespace gladius::ui
         }
         m_compactSurface = compact;
         m_renderUpdateCoordinator.configureRealtime(loadRealtimeRaymarchConfig());
+        // The surface profile is what separates an iPhone from an M-series Mac, so an auto tier
+        // has to be re-derived whenever it changes.
+        (void) refreshQualityTier(getActiveRenderBackendSession());
     }
 
     void RenderWindow::saveRealtimeRaymarchMode(async_rendering::RealtimeRaymarchMode mode) const

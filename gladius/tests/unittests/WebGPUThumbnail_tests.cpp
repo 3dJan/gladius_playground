@@ -93,5 +93,47 @@ namespace gladius::tests
         }
         EXPECT_TRUE(hasPixelVariation);
     }
+
+    /**
+     * @brief An unbounded implicit surface must still render an inspection image.
+     * @details A gyroid has no natural extent, so the bounds probe reports the extent it measured
+     *          at the edge of its own domain. That used to throw, which left the agent with a
+     *          capture error and no way to see that the geometry ran past the design domain.
+     */
+    TEST(WebGPUThumbnail, UnboundedImplicitSurface_CapturesWithClippedBounds)
+    {
+        if (std::getenv("GLADIUS_RUN_WEBGPU_TESTS") == nullptr)
+        {
+            GTEST_SKIP() << "WebGPU tests disabled; set GLADIUS_RUN_WEBGPU_TESTS=1 to enable";
+        }
+
+        auto runtime = compute::ApplicationComputeRuntime::createWebGPU();
+        if (!runtime->isAvailable())
+        {
+            GTEST_SKIP() << "WebGPU runtime unavailable: " << runtime->getErrorMessage();
+        }
+
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document document(logger);
+        document.setBackendRuntime(runtime.get());
+
+        auto const filePath = std::filesystem::path("testdata") / "SimpleGyroid.3mf";
+        ASSERT_TRUE(std::filesystem::exists(filePath)) << filePath;
+        ASSERT_NO_THROW(document.load(filePath));
+
+        PlainImage image;
+        ASSERT_NO_THROW(image = document.createThumbnailPng(64u, 64u))
+          << "An unbounded surface must fall back to the measured clipped bounds";
+        EXPECT_FALSE(image.data.empty());
+
+        // Either the probe measured an extent that runs into its own domain, or it found no
+        // sign change at all. Both are non-authoritative and must be reported to the caller.
+        auto const failure = document.getCaptureBoundsFailure();
+        ASSERT_TRUE(failure.has_value());
+        EXPECT_TRUE(failure->errorCode == "domain_clipped" || failure->errorCode == "no_surface")
+          << failure->errorCode;
+        EXPECT_FALSE(failure->message.empty());
+        EXPECT_FALSE(failure->fix.empty());
+    }
 #endif
 }

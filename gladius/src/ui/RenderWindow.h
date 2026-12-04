@@ -5,6 +5,7 @@
 #include "OrbitalCamera.h"
 #include "UiFpsBenchmark.h"
 #include "compute/ApplicationComputeRuntime.h"
+#include "compute/RenderQualityTier.h"
 #if defined(GLADIUS_ENABLE_OPENCL)
 #include "compute/ComputeCore.h"
 #include "compute/OpenCLRenderRequestFactory.h"
@@ -160,6 +161,39 @@ namespace gladius::ui
          *          marcher, so an unset mode means off here instead of auto. A stored mode always wins.
          */
         void setCompactSurface(bool compact);
+
+        /**
+         * @brief Select the render quality tier, or let the device decide.
+         * @param compact True when the surface profile is compact
+         * @details @c Auto derives the tier from the active backend's device profile plus the
+         *          surface, so a phone or a small browser window renders at a fraction of the
+         *          desktop resolution and step budget. Explicit tiers override that completely.
+         */
+        void setQualityTierSelection(compute::QualityTierSelection selection);
+        [[nodiscard]] compute::QualityTierSelection qualityTierSelection() const noexcept
+        {
+          return m_qualityTierSelection;
+        }
+        /// @brief The tier actually in effect; @c Auto resolves to the derived tier.
+        [[nodiscard]] compute::RenderQualityTier activeQualityTier() const noexcept
+        {
+          return m_activeQualityTier;
+        }
+        void saveQualityTierSelection(compute::QualityTierSelection selection) const;
+        /**
+         * @brief Render quality actually in use: the user setting scaled by the active tier.
+         * @details Every viewport-size computation must use this so the frame buffer, the
+         *          progressive row bands and the dispatch viewport stay in agreement.
+         */
+        [[nodiscard]] float effectiveRenderQuality() const noexcept
+        {
+          return m_renderWindowState.renderQuality * m_qualityTierSettings.renderScaleFactor;
+        }
+        /// @brief Largest frame area the active tier may render.
+        [[nodiscard]] std::uint32_t activeMaxFramePixels() const noexcept
+        {
+          return m_qualityTierSettings.maxFramePixels;
+        }
 
 #ifdef __EMSCRIPTEN__
         /// @brief Applies the pan or dolly accumulated from two-finger canvas gestures
@@ -418,6 +452,42 @@ namespace gladius::ui
         [[nodiscard]] bool tryRenderWithNeutralBackend(RenderWindowState & state);
         [[nodiscard]] bool updateNeutralModelBounds(compute::RenderBackendSession & session);
         [[nodiscard]] compute::RenderBackendSession * getActiveRenderBackendSession() noexcept;
+        /**
+         * @brief Re-derive the active quality tier from the backend device profile and surface.
+         * @return True when the effective tier changed, so callers can re-configure the viewport.
+         */
+        [[nodiscard]] bool refreshQualityTier(compute::RenderBackendSession * session);
+        /**
+         * @brief Loads the tier selection from the environment override or the persisted setting.
+         * @details Defaults to @c Auto. A @c ?tier= query parameter (browser) or
+         *          @c GLADIUS_QUALITY environment variable takes precedence.
+         */
+        [[nodiscard]] compute::QualityTierSelection loadQualityTierSelection();
+        /// @brief True when the tier came from a query parameter or environment variable.
+        bool m_qualityTierFromEnvironment{false};
+        /**
+         * @brief Claims one of the few frames whose march-step counters feed calibration.
+         * @details Metrics cost an extra shader variant and a CPU readback, so only a small window
+         *          of frames pays for them. Low-quality previews are excluded on purpose: they are
+         *          deliberately tiny, so fixed submission overhead would dominate their rate.
+         */
+        [[nodiscard]] bool qualityTierCalibrationRequested(
+          async_rendering::RenderTaskType type) noexcept;
+        /**
+         * @brief Accumulates steps and device busy time of completed full-quality tasks.
+         */
+        void recordQualityTierSamples(
+          std::vector<async_rendering::NeutralFrameSubmissionResult> const & completions);
+        /// @brief Bounded throughput measurement feeding the auto tier decision.
+        compute::QualityTierCalibration m_qualityTierCalibration{};
+        /**
+         * @brief Shrink a full-frame viewport into the active tier's pixel budget.
+         * @details Only the full-frame path calls this: preview viewports come back with explicit
+         *          dimensions chosen by the coordinator, which already enforces its own limits.
+         */
+        void applyViewportPixelBudget(std::uint32_t & ioWidth, std::uint32_t & ioHeight) const;
+        /// @brief Push the active tier's canvas device-pixel-ratio ceiling to the browser shell.
+        void applyCanvasDprCap() const;
         void logNeutralRenderRequest(async_rendering::RenderTaskRequest const & task,
                                      compute::RenderRequest const & request);
 
@@ -499,6 +569,17 @@ namespace gladius::ui
         bool m_permanentCenteringEnabled = false;
         /// @brief True while the UI runs on a compact (phone) surface
         bool m_compactSurface{false};
+        /// @brief User tier choice; @c Auto derives it from the backend device profile.
+        compute::QualityTierSelection m_qualityTierSelection{compute::QualityTierSelection::Auto};
+        /// @brief Tier currently in effect, resolved from the selection.
+        compute::RenderQualityTier m_activeQualityTier{compute::RenderQualityTier::High};
+        /// @brief True once the device profile behind @c m_activeQualityTier was informative.
+        bool m_qualityTierProfileUsable{false};
+        /// @brief Selection @c m_activeQualityTier was last resolved from.
+        compute::QualityTierSelection m_qualityTierSelectionRequested{
+          compute::QualityTierSelection::Auto};
+        /// @brief Budgets of @c m_activeQualityTier, cached for the request factory.
+        compute::QualityTierSettings m_qualityTierSettings{};
         bool m_lastCameraStateValid = false;
 
         // First-time centering for new models
@@ -579,6 +660,11 @@ namespace gladius::ui
          * @return true when the user changed a value, i.e. the view has to be invalidated
          */
         bool renderRayMarchMenuSection();
+        /**
+         * @brief Draw the device-quality tier selector of the rendering menu.
+         * @return true when the user changed the tier, i.e. the view has to be invalidated
+         */
+        bool renderQualityTierMenuSection();
 
         async_rendering::AsyncRenderFeatureConfig m_asyncConfig{};
         /// The frame workgroup shape stays at the 16x16 default: interleaved A/B runs
@@ -600,16 +686,21 @@ namespace gladius::ui
                   return std::nullopt;
               }
 
-              auto const width = task.width > 0u ? task.width : static_cast<std::uint32_t>(std::max(
+              auto const fullFrameQuality = effectiveRenderQuality();
+              auto width = task.width > 0u ? task.width : static_cast<std::uint32_t>(std::max(
                 1.0f,
-                std::clamp(m_renderWindowSize_px.x * m_renderWindowState.renderQuality,
+                std::clamp(m_renderWindowSize_px.x * fullFrameQuality,
                            1.0f,
                            16000.0f)));
-              auto const height = task.height > 0u ? task.height : static_cast<std::uint32_t>(std::max(
+              auto height = task.height > 0u ? task.height : static_cast<std::uint32_t>(std::max(
                 1.0f,
-                std::clamp(m_renderWindowSize_px.y * m_renderWindowState.renderQuality,
+                std::clamp(m_renderWindowSize_px.y * fullFrameQuality,
                            1.0f,
                            16000.0f)));
+              if (task.width == 0u)
+              {
+                  applyViewportPixelBudget(width, height);
+              }
 
               auto const firstRow = static_cast<std::uint32_t>(std::min(task.startLine,
                                                                           static_cast<std::size_t>(height)));
@@ -633,8 +724,14 @@ namespace gladius::ui
                   auto const aspectRatio = static_cast<float>(width) / static_cast<float>(height);
                   auto const projectionScale = m_camera.getProjectionScale(0.5f);
                   auto const modelBounds = getNeutralModelBounds();
+                  // The tier budgets go onto a copy of the user settings rather than into the base
+                  // snapshot, so a user configured step count and the tier choice stay independent.
+                  // Applying them before the acceleration policy keeps the preview path on the
+                  // tier's preview step budget, which that policy selects from the snapshot.
+                  auto tieredSettings = m_neutralRenderSettings;
+                  compute::applyQualityTierSettings(tieredSettings, m_qualityTierSettings);
                   auto settings = async_rendering::applyFrameAccelerationSettings(
-                    m_neutralRenderSettings,
+                    tieredSettings,
                     task.type);
                   // A missing model bound is not the build-volume bound. The fallback cutoff
                   // plane would otherwise clip every object above z=0, including a freshly
@@ -643,6 +740,7 @@ namespace gladius::ui
                   {
                       settings.flags &= ~RF_CUT_OFF_OBJECT;
                   }
+                  auto const calibrationFrame = qualityTierCalibrationRequested(task.type);
                   compute::RenderRequest request{
                     .camera = {.eyePosition = {eye.x, eye.y, eye.z},
                                .forwardDirection = {matrix.s8, matrix.s9, matrix.sa},
@@ -660,11 +758,17 @@ namespace gladius::ui
                                   .parameterGeneration = task.stamp.parameterEpoch},
                     // The adaptive progressive controller needs device time, not submit-to-readback
                     // wall time, to keep chunks inside the per-frame budget.
+                    // The calibration rate needs both terms of the same frame: the step count and
+                    // a device duration. Duration comes from timestamps where available and from
+                    // the queue lifetime otherwise, and only collectGpuTiming asks for that.
                     .collectGpuTiming =
-                      task.type == async_rendering::RenderTaskType::ProgressiveHighQualityChunk,
+                      task.type == async_rendering::RenderTaskType::ProgressiveHighQualityChunk ||
+                      calibrationFrame,
+                    .collectMetrics = calibrationFrame,
                     .skipCpuReadback =
                       (m_neutralFramePresenter != nullptr &&
-                       m_neutralFramePresenter->supportsGpuDirectPresentation())};
+                       m_neutralFramePresenter->supportsGpuDirectPresentation()),
+                    .maxPixelsPerDispatch = m_qualityTierSettings.browserDispatchPixels};
                   if (request.isValid())
                   {
                       logNeutralRenderRequest(task, request);

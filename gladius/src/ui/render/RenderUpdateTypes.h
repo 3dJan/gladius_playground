@@ -185,6 +185,12 @@ namespace gladius::ui::async_rendering
         bool gpuTimeAvailable{false};
         bool producedDisplayFrame{false};
         bool completedFrame{false};
+        /// @brief Ray-march steps the device reported for this task; 0 unless metrics were collected.
+        uint64_t marchSteps{0};
+        /// @brief Device busy time in nanoseconds on the canonical basis of
+        ///        compute::canonicalGpuBusyMs; only meaningful when gpuBusyTimeAvailable is true.
+        uint64_t gpuBusyNs{0};
+        bool gpuBusyTimeAvailable{false};
 
         [[nodiscard]] constexpr bool succeeded() const noexcept
         {

@@ -56,7 +56,8 @@ namespace gladius::webgpu
     static_assert(sizeof(FrameUniforms) == 224u);
 
     /// Number of u32 ray-march metric counters exposed at frame shader binding 10.
-    /// Indices 0..8 mirror compute::FrameMetrics; the rest are reserved padding.
+    /// Indices 0..8 mirror compute::FrameMetrics, 9 and 10 hold the tile cull counters
+    /// and the rest are reserved padding.
     inline constexpr std::size_t FRAME_METRICS_COUNTER_COUNT = 16u;
     inline constexpr std::size_t FRAME_METRICS_SIZE_BYTES =
       FRAME_METRICS_COUNTER_COUNT * sizeof(std::uint32_t);

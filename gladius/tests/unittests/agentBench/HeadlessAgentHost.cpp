@@ -599,6 +599,10 @@ namespace gladius::agent::bench
                   {
                       snap.renderabilitySummary = facts.blockersAsText();
                   }
+                  if (auto const failure = m_document->getBoundsFailure(); failure.has_value())
+                  {
+                      snap.renderWarningSummary = failure->toText();
+                  }
               }
               snap.designGraphSummary = m_graph.summarize();
               snap.availableSkillsSummary = m_skills.summarizeForPrompt();
@@ -861,25 +865,25 @@ namespace gladius::agent::bench
                                   {"height", height},
                                   {"mmPerPixel", frame.mmPerPixel},
                                   {"orthographicWidthMm", frame.widthMm},
-                                  {"orthographicHeightMm", frame.heightMm},
-                                  {"boundsSource", viewportBounds.source}};
+                                  {"orthographicHeightMm", frame.heightMm}};
             }
             else
             {
                 result.framing = {{"projection", "perspective"},
                                   {"width", width},
                                   {"height", height},
-                                  {"scale", "depth-dependent"},
-                                  {"boundsSource", viewportBounds.source}};
+                                  {"scale", "depth-dependent"}};
             }
-            if (!viewportBounds.warning.empty())
-            {
-                result.framing["warning"] = viewportBounds.warning;
-            }
+            result.framing.update(viewportBounds.toJson());
             renderSettings.flags = compute::RENDER_FLAG_DISABLE_AO |
                                    compute::RENDER_FLAG_DISABLE_SHADOWS |
                                    compute::RENDER_FLAG_ENABLE_TRANSLUCENCY;
             auto const image = m_document->createThumbnailPng(width, height, cam, renderSettings);
+            if (auto const captureFailure = m_document->getCaptureBoundsFailure();
+                captureFailure.has_value())
+            {
+                result.framing.update(captureFailure->toJson());
+            }
             if (image.data.empty())
             {
                 result.error = "Viewport renderer returned an empty PNG image";

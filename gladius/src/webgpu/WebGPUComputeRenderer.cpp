@@ -199,6 +199,10 @@ namespace gladius::webgpu
             void requestCancellation() noexcept override
             {
                 m_cancelRequested.store(true, std::memory_order_release);
+                if (m_submission)
+                {
+                    m_submission->requestCancellation();
+                }
             }
 
             void wait() override
@@ -298,6 +302,7 @@ namespace gladius::webgpu
                     .collectGpuTiming = request.collectGpuTiming,
                     .collectMetrics = request.collectMetrics,
                     .skipCpuReadback = request.skipCpuReadback,
+                    .maxPixelsPerDispatch = request.maxPixelsPerDispatch,
                     .workgroupShape = request.settings.workgroupShape,
                     .shaderSource = composedShader,
                     .parameterValues = parameters.values};
@@ -354,6 +359,25 @@ namespace gladius::webgpu
     bool WebGPUComputeRenderer::isAvailable() const noexcept
     {
         return m_backend && m_backend->isAvailable();
+    }
+
+    compute::GpuDeviceProfile WebGPUComputeRenderer::getDeviceProfile() const noexcept
+    {
+        auto const context = getContext();
+        if (!context)
+        {
+            return {};
+        }
+
+        auto const & capabilities = context->getDeviceCapabilities();
+        compute::GpuDeviceProfile profile{};
+        profile.available = capabilities.hasUsableLimits();
+        profile.mobileClass = capabilities.isMobileClass();
+        profile.subgroupMaxSize = capabilities.subgroupMaxSize;
+        // Browser builds have no timestamp-query support, so GPU-pass duration cannot be measured
+        // there and the tier policy must stay one tier conservative until calibrated.
+        profile.gpuTimestampsAvailable = context->supportsTimestampQueries();
+        return profile;
     }
 
     std::unique_ptr<compute::IRenderScene>
