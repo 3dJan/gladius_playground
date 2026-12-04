@@ -8,12 +8,17 @@
 namespace gladius::agent
 {
     /// @brief Controls how frequently the native agent asks the user for confirmation
+    /// @details WorkAutonomously is the default: a run that waits on the panel parks forever when
+    ///          nobody is watching, and the mode is one click away in the footer chip.
     enum class AutonomyLevel
     {
         AskFrequently,
         AskAtMajorDecisions,
         WorkAutonomously
     };
+
+    /// @brief Autonomy used by a freshly constructed policy and by a fresh settings store
+    constexpr AutonomyLevel defaultAutonomyLevel = AutonomyLevel::WorkAutonomously;
 
     /// @brief Explicit privacy gates controlling what local data may be sent to remote AI providers
     struct PrivacySettings
@@ -66,7 +71,7 @@ namespace gladius::agent
         requiresConfirmation(tools::ToolDefinition const & def, nlohmann::json const & arguments) const;
 
       private:
-        AutonomyLevel m_autonomy = AutonomyLevel::AskAtMajorDecisions;
+        AutonomyLevel m_autonomy = defaultAutonomyLevel;
         PrivacySettings m_privacy;
     };
 } // namespace gladius::agent

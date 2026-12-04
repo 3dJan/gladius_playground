@@ -155,7 +155,7 @@ namespace gladius::agent::detail
         // reach the system prompt, so the first turn's values hold for the rest of the run.
         bool m_havePromptLatch = false;
         bool m_latchIncremental = false;
-        AutonomyLevel m_latchAutonomy = AutonomyLevel::AskAtMajorDecisions;
+        AutonomyLevel m_latchAutonomy = defaultAutonomyLevel;
 
         bool const m_initiallyComplete;
     };

@@ -74,7 +74,8 @@ namespace gladius::agent::trace::tests
             Conversation conversation;
             conversation.appendUserText("Design a sphere");
             ContextBuilder contextBuilder;
-            PermissionPolicy policy;
+            // Pinned below the default so a text-only reply ends the run instead of being nudged.
+            PermissionPolicy policy(AutonomyLevel::AskAtMajorDecisions, PrivacySettings{});
             AgentEventQueue queue;
             AgentLimits limits;
             io::CancellationToken cancellation;

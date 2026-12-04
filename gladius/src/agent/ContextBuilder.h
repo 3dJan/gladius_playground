@@ -13,7 +13,7 @@ namespace gladius::agent
     /// @brief Structured engineering context injected into each model turn
     struct DesignContextSnapshot
     {
-        AutonomyLevel autonomy = AutonomyLevel::AskAtMajorDecisions;
+        AutonomyLevel autonomy = defaultAutonomyLevel;
         bool isIncremental = false;
         bool isFollowUpRequest = false;
         std::string designPhase = "ClarifyRequirements";

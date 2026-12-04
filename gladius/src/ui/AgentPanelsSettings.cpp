@@ -76,8 +76,8 @@ namespace gladius::ui
         m_visible = m_configManager->getValue<bool>("Agent", "panelVisible", true);
         m_providerIndex = m_configManager->getValue<int>("Agent", "providerIndex", 0);
         int const autonomyInt = std::clamp(
-          m_configManager->getValue<int>(
-            "Agent", "autonomy", static_cast<int>(agent::AutonomyLevel::AskAtMajorDecisions)),
+          m_configManager->getValue<int>("Agent", "autonomy",
+                                         static_cast<int>(agent::defaultAutonomyLevel)),
           0,
           2);
         m_policy.setAutonomy(static_cast<agent::AutonomyLevel>(autonomyInt));

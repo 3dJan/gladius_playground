@@ -462,7 +462,9 @@ namespace gladius::agent::tests
         Conversation conv;
         conv.appendUserText("Loop");
         ContextBuilder ctxBuilder;
-        PermissionPolicy policy;
+        // Pinned below the default: an autonomous run would nudge past the scripted "Done" reply
+        // instead of ending on it, which would park the run on the turn limit a second time.
+        PermissionPolicy policy(AutonomyLevel::AskAtMajorDecisions, PrivacySettings{});
         AgentEventQueue queue;
         AgentLimits limits;
         limits.maxModelTurns = 2;
@@ -892,7 +894,8 @@ namespace gladius::agent::tests
         Conversation conv;
         conv.appendUserText("Design a housing");
         ContextBuilder ctxBuilder;
-        PermissionPolicy policy;
+        // Pin the non-autonomous level: the default works on its own and never parks on a question.
+        PermissionPolicy policy(AutonomyLevel::AskAtMajorDecisions, PrivacySettings{});
         AgentEventQueue queue;
         AgentLimits limits;
         io::CancellationToken cancel;
