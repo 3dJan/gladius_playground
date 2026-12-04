@@ -250,6 +250,14 @@ namespace gladius::compute
             settings.browserCanvasDprCap = 2.0f;
             settings.maxFramePixels = 4u * 1024u * 1024u;
             settings.maxPreviewPixels = 2u * 1024u * 1024u;
+            // A coarse probe only has to be finer than framing needs: 64 samples over the
+            // 1200 mm default domain is a 18.75 mm cell. Fewer, larger fence units keep the
+            // queue round trips down, and a bigger post-pass step is affordable on a desktop CPU.
+            settings.boundsProbeResolution = 64u;
+            settings.boundsBatchPoints = 64u * 1024u;
+            settings.boundsAnalysisSlabsPerStep = 16u;
+            settings.boundsPumpBudgetMs = 8.0f;
+            settings.prebakeVoxelsPerSlab = 128u * 1024u;
             break;
         case RenderQualityTier::Low:
             settings.renderScaleFactor = 0.6f;
@@ -262,6 +270,14 @@ namespace gladius::compute
             settings.browserCanvasDprCap = 1.5f;
             settings.maxFramePixels = 2u * 1024u * 1024u;
             settings.maxPreviewPixels = 700u * 1024u;
+            // Phone budgets: the numbers below are estimates, not measured device constants. What
+            // matters is the shape - a coarse probe that costs 1/64th the samples, a post-pass
+            // stepped in 4-layer slabs, and one bounded slice of work per UI frame.
+            settings.boundsProbeResolution = 48u;
+            settings.boundsBatchPoints = 32u * 1024u;
+            settings.boundsAnalysisSlabsPerStep = 4u;
+            settings.boundsPumpBudgetMs = 4.0f;
+            settings.prebakeVoxelsPerSlab = 48u * 1024u;
             break;
         }
         return settings;

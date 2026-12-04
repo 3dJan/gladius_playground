@@ -373,6 +373,12 @@ namespace gladius::ui
         [[nodiscard]] std::optional<compute::RenderBounds> getNeutralModelBounds() const;
         /// @brief Upper bound on the error of getNeutralModelBounds(); nullopt when unavailable.
         [[nodiscard]] std::optional<float> getNeutralBoundsErrorBound() const;
+        /**
+         * @brief Box usable for camera framing, falling back to the coarse interim probe.
+         * @details Never use this for a clipping plane, tile culling, or a precomputed SDF: a
+         *          coarse probe can miss a thin feature entirely, so its box is not conservative.
+         */
+        [[nodiscard]] std::optional<compute::RenderBounds> getFramingModelBounds() const;
         [[nodiscard]] bool updateCameraCentering();
 
         // Async bounding box computation
@@ -451,6 +457,9 @@ namespace gladius::ui
           async_rendering::RenderTaskRequest const & task);
         [[nodiscard]] bool tryRenderWithNeutralBackend(RenderWindowState & state);
         [[nodiscard]] bool updateNeutralModelBounds(compute::RenderBackendSession & session);
+        /// @brief Drives the coarse framing-only bounds probe for the current model generation.
+        void updateInterimModelBounds(compute::IBoundsService & boundsService,
+                                      compute::RenderFreshnessStamp const & freshness);
         [[nodiscard]] compute::RenderBackendSession * getActiveRenderBackendSession() noexcept;
         /**
          * @brief Re-derive the active quality tier from the backend device profile and surface.
@@ -829,6 +838,14 @@ namespace gladius::ui
         std::optional<float> m_neutralBoundsErrorBound{};
         compute::RenderFreshnessStamp m_neutralBoundsFreshness{};
         bool m_neutralBoundsFailed{false};
+        /**
+         * @brief Coarse probe that runs alongside the authoritative one to unblock camera framing.
+         * @details Never feeds clipping, tile culling, or the precomputed SDF.
+         */
+        std::unique_ptr<compute::IBoundsSubmission> m_neutralInterimBoundsSubmission;
+        std::optional<compute::RenderBounds> m_neutralInterimModelBounds{};
+        compute::RenderFreshnessStamp m_neutralInterimBoundsFreshness{};
+        bool m_neutralInterimBoundsFailed{false};
         /// @brief Bounds probes already retried for the pending center view request.
         std::uint32_t m_centerViewBoundsRetries{0u};
         bool m_neutralBackendActive{false};

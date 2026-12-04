@@ -1807,6 +1807,10 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                 , m_prebakePipelineCache(std::move(prebakePipelineCache))
                 , m_scenePayloads(std::move(request.scenePayloads))
                 , m_gridSize(std::clamp(request.gridSize, 8u, 256u))
+                , m_voxelsPerSlab(request.voxelsPerSlab)
+                , m_hasHeavyPrimitives(m_scenePayloads &&
+                                       (m_scenePayloads->hasMeshPayloads() ||
+                                        m_scenePayloads->hasBeamPayloads()))
                 , m_state(std::make_shared<PrebakeStatusState>())
             {
                 try
@@ -1933,6 +1937,18 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                 bool slabInFlight{false};
                 std::string errorMessage;
             };
+            /// @brief Voxels per dispatch slab. A tier-provided voxel target replaces the
+            /// shipped slice heuristic so a lower tier can prebake in smaller, frame-sized pieces.
+            [[nodiscard]] std::uint32_t calculateSlicesPerSlab() const noexcept
+            {
+                auto const columns = m_gridSize * m_gridSize;
+                if (m_voxelsPerSlab != 0u && columns != 0u)
+                {
+                    return std::min(std::max(1u, m_voxelsPerSlab / columns), m_gridSize);
+                }
+                return m_hasHeavyPrimitives ? 2u : 8u;
+            }
+
             void prepare(SdfPrebakeRequest request)
             {
                 if (!m_context || !m_context->isValid() || !m_precomputedSdf || !m_bufferLease)
@@ -2100,16 +2116,13 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                     }
                 }
 
-                bool const hasHeavyPrimitives =
-                  m_scenePayloads &&
-                  (m_scenePayloads->hasMeshPayloads() || m_scenePayloads->hasBeamPayloads());
-                std::uint32_t const kSlicesPerSlab = hasHeavyPrimitives ? 2u : 8u;
+                std::uint32_t const slicesPerSlab = calculateSlicesPerSlab();
                 std::uint32_t const slabStartZ = m_nextSliceZ;
                 if (slabStartZ >= m_gridSize)
                 {
                     return;
                 }
-                std::uint32_t const slabSlices = std::min(kSlicesPerSlab, m_gridSize - slabStartZ);
+                std::uint32_t const slabSlices = std::min(slicesPerSlab, m_gridSize - slabStartZ);
                 bool const isFinalSlab = (slabStartZ + slabSlices) >= m_gridSize;
 
                 WebGPUComputeContext::DeviceLock const deviceLock(*m_context);
@@ -2215,6 +2228,8 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
             wgpu::BindGroup m_bindGroup;
             PrecomputedSdfUniforms m_uniforms{};
             std::uint32_t m_gridSize{128u};
+            std::uint32_t m_voxelsPerSlab{0u};
+            bool m_hasHeavyPrimitives{false};
             std::uint32_t m_nextSliceZ{0u};
             std::uint64_t m_epoch{0u};
             std::shared_ptr<PrebakeStatusState> m_state;

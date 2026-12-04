@@ -1,5 +1,6 @@
 #include "webgpu/WebGPUBoundsService.h"
 
+#include "webgpu/WebGPUBoundsAnalysis.h"
 #include "webgpu/WebGPUSdfEvaluator.h"
 #include "webgpu/WebGPUSdfEvaluationRequest.h"
 
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <future>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -32,92 +34,6 @@ namespace gladius::webgpu
 
     namespace
     {
-        constexpr std::size_t MAX_GRID_SAMPLES = 64u * 1024u * 1024u;
-
-        struct GridDimensions
-        {
-            std::array<std::uint32_t, 3> points{};
-            std::size_t count{};
-        };
-
-        struct BoundsAccumulator
-        {
-            compute::RenderBounds bounds{};
-            bool hasValue{};
-
-            void add(std::array<float, 3> const & point) noexcept
-            {
-                if (!hasValue)
-                {
-                    bounds.min = point;
-                    bounds.max = point;
-                    hasValue = true;
-                    return;
-                }
-
-                for (std::size_t axis = 0u; axis < 3u; ++axis)
-                {
-                    bounds.min[axis] = std::min(bounds.min[axis], point[axis]);
-                    bounds.max[axis] = std::max(bounds.max[axis], point[axis]);
-                }
-            }
-
-            void add(compute::RenderBounds const & other) noexcept
-            {
-                add(other.min);
-                add(other.max);
-            }
-        };
-
-        [[nodiscard]] bool checkedProduct(std::size_t const left,
-                                          std::size_t const right,
-                                          std::size_t & result) noexcept
-        {
-            if (right != 0u && left > std::numeric_limits<std::size_t>::max() / right)
-            {
-                return false;
-            }
-            result = left * right;
-            return true;
-        }
-
-        [[nodiscard]] std::optional<GridDimensions>
-        calculateGridDimensions(compute::BoundsRequest const & request)
-        {
-            GridDimensions dimensions;
-            std::size_t count = 1u;
-            for (std::size_t axis = 0u; axis < 3u; ++axis)
-            {
-                if (request.probeSettings.resolution[axis] ==
-                    std::numeric_limits<std::uint32_t>::max())
-                {
-                    return std::nullopt;
-                }
-
-                dimensions.points[axis] = request.probeSettings.resolution[axis] + 1u;
-                if (!checkedProduct(count,
-                                   static_cast<std::size_t>(dimensions.points[axis]),
-                                   count) ||
-                    count > MAX_GRID_SAMPLES)
-                {
-                    return std::nullopt;
-                }
-            }
-
-            dimensions.count = count;
-            return dimensions;
-        }
-
-        [[nodiscard]] std::size_t gridIndex(GridDimensions const & dimensions,
-                                             std::size_t const x,
-                                             std::size_t const y,
-                                             std::size_t const z) noexcept
-        {
-            return (z * static_cast<std::size_t>(dimensions.points[1]) + y) *
-                       static_cast<std::size_t>(dimensions.points[0]) +
-                   x;
-        }
-
         [[nodiscard]] std::array<float, 3>
         gridPoint(compute::RenderEvaluationDomain const & domain,
                   compute::BoundsRequest const & request,
@@ -165,6 +81,13 @@ namespace gladius::webgpu
         ///          device failures stay uncached so the next request can succeed.
         [[nodiscard]] bool isCacheableOutcome(compute::BoundsResult const & result) noexcept
         {
+            // A coarse probe is a one-shot hint for framing; caching it risks it being read back
+            // as the answer for the generation.
+            if (result.guarantee == compute::BoundsGuarantee::Approximate)
+            {
+                return false;
+            }
+
             switch (result.errorCode)
             {
             case compute::BoundsErrorCode::DomainClipped:
@@ -188,56 +111,18 @@ namespace gladius::webgpu
             result.diagnostics.message = "WebGPU bounds submission was cancelled";
         }
 
-        [[nodiscard]] bool isSignCrossing(float const first,
-                                          float const second,
-                                          float const threshold) noexcept
+        /// @brief Reports the two costs of a probe separately: the GPU probe scales with graph
+        ///        complexity per sample, the CPU post-pass only with sample count.
+        void logProbeOutcome(compute::BoundsResult const & result)
         {
-            return (first <= threshold && second >= -threshold) ||
-                   (second <= threshold && first >= -threshold);
+            std::cerr << "[Bounds] " << compute::toString(result.status)
+                      << " probeMs=" << result.diagnostics.probeMs
+                      << " analyzeMs=" << result.diagnostics.analyzeMs
+                      << " analysisSteps=" << result.diagnostics.analysisStepCount
+                      << " samples=" << result.diagnostics.probeCount
+                      << " tiles=" << result.diagnostics.tileCount
+                      << " projected=" << result.diagnostics.projectedCount << std::endl;
         }
-
-        void addInterpolatedEdgePoint(BoundsAccumulator & accumulator,
-                                      compute::BoundsRequest const & request,
-                                      std::array<float, 3> const & firstPoint,
-                                      std::array<float, 3> const & secondPoint,
-                                      float const firstValue,
-                                      float const secondValue) noexcept
-        {
-            auto const threshold = request.probeSettings.surfaceThreshold;
-            if (std::abs(firstValue) <= threshold)
-            {
-                accumulator.add(firstPoint);
-                return;
-            }
-            if (std::abs(secondValue) <= threshold)
-            {
-                accumulator.add(secondPoint);
-                return;
-            }
-
-            auto const denominator = secondValue - firstValue;
-            float interpolation = 0.5f;
-            if (std::isfinite(denominator) &&
-                std::abs(denominator) > std::numeric_limits<float>::epsilon())
-            {
-                interpolation = std::clamp(-firstValue / denominator, 0.0f, 1.0f);
-            }
-
-            std::array<float, 3> point{};
-            for (std::size_t axis = 0u; axis < 3u; ++axis)
-            {
-                point[axis] = firstPoint[axis] +
-                              interpolation * (secondPoint[axis] - firstPoint[axis]);
-            }
-            accumulator.add(point);
-        }
-
-        [[nodiscard]] compute::BoundsResult analyzeProbeValues(
-          compute::BoundsRequest const & request,
-          GridDimensions const & dimensions,
-          std::vector<float> const & values,
-          std::array<float, 3> const & extent,
-          compute::BoundsResult result);
 
         [[nodiscard]] compute::AsyncTask<compute::BoundsResult> determineBoundsAsync(
           std::shared_ptr<WebGPUComputeContext> context,
@@ -253,7 +138,7 @@ namespace gladius::webgpu
                 co_return result;
             }
 
-            auto const dimensions = calculateGridDimensions(request);
+            auto const dimensions = calculateProbeGridDimensions(request);
             if (!dimensions.has_value())
             {
                 co_return makeError(request,
@@ -308,6 +193,7 @@ namespace gladius::webgpu
                             *snapshot, *parameters, request.probeSettings.isoValue);
             WebGPUSdfEvaluator evaluator{context};
 
+            auto const probeStart = std::chrono::steady_clock::now();
             bool const completed = co_await evaluator.evaluateGeneratedAsync(
               baseRequest,
               dimensions->count,
@@ -338,186 +224,43 @@ namespace gladius::webgpu
               [&cancelRequested]()
               {
                   return cancelRequested.load(std::memory_order_acquire);
-              });
+              },
+              request.batchPoints);
+            auto const probeEnd = std::chrono::steady_clock::now();
             if (!completed || cancelRequested.load(std::memory_order_acquire))
             {
                 cancelResult(result);
                 co_return result;
             }
 
-            co_return analyzeProbeValues(request, *dimensions, values, extent, std::move(result));
-        }
-
-        compute::BoundsResult analyzeProbeValues(
-          compute::BoundsRequest const & request,
-          GridDimensions const & dimensions,
-          std::vector<float> const & values,
-          std::array<float, 3> const & extent,
-          compute::BoundsResult result)
-        {
-            auto const & resolution = request.probeSettings.resolution;
-            auto const pointAt = [&](std::size_t const x,
-                                     std::size_t const y,
-                                     std::size_t const z)
-            { return gridPoint(request.probeDomain, request, x, y, z); };
-
-            BoundsAccumulator surfaceBounds;
-            BoundsAccumulator negativeSampleBounds;
-            auto const threshold = request.probeSettings.surfaceThreshold;
-            for (std::size_t z = 0u; z < static_cast<std::size_t>(resolution[2]) + 1u; ++z)
+            // The post-pass walks the whole sampled grid twice, which on its own freezes the UI for
+            // hundreds of milliseconds at 256^3. Stepping it by z layer lets the preview keep
+            // painting while it runs.
+            auto const analyzeStart = std::chrono::steady_clock::now();
+            auto const analysisSlicesPerStep = request.analysisSlabsPerStep != 0u
+                                                 ? static_cast<std::size_t>(request.analysisSlabsPerStep)
+                                                 : DEFAULT_ANALYSIS_SLICES_PER_STEP;
+            ProbeGridAnalyzer analyzer{request, *dimensions, values};
+            while (analyzer.advance(analysisSlicesPerStep))
             {
-                for (std::size_t y = 0u; y < static_cast<std::size_t>(resolution[1]) + 1u; ++y)
+                if (cancelRequested.load(std::memory_order_acquire))
                 {
-                    for (std::size_t x = 0u; x < static_cast<std::size_t>(resolution[0]) + 1u; ++x)
-                    {
-                        auto const value = values[gridIndex(dimensions, x, y, z)];
-                        if (!std::isfinite(value))
-                        {
-                            result.diagnostics.encounteredNonFinite = true;
-                            continue;
-                        }
-
-                        auto const point = pointAt(x, y, z);
-                        if (value < 0.0f)
-                        {
-                            negativeSampleBounds.add(point);
-                        }
-                        if (std::abs(value) <= threshold)
-                        {
-                            surfaceBounds.add(point);
-                        }
-                    }
+                    cancelResult(result);
+                    co_return result;
                 }
+                co_await compute::AsyncYield{};
             }
 
-            if (result.diagnostics.encounteredNonFinite)
-            {
-                return makeError(request,
-                                 compute::BoundsResultStatus::Invalid,
-                                 compute::BoundsErrorCode::NoFiniteDomain,
-                                 "WebGPU bounds probe produced a non-finite model distance");
-            }
-
-            constexpr std::array<std::array<std::size_t, 2>, 12> EDGES{{
-              {{0u, 1u}}, {{0u, 2u}}, {{0u, 4u}}, {{1u, 3u}}, {{1u, 5u}}, {{2u, 3u}},
-              {{2u, 6u}}, {{3u, 7u}}, {{4u, 5u}}, {{4u, 6u}}, {{5u, 7u}}, {{6u, 7u}}}};
-            constexpr std::array<std::array<std::size_t, 3>, 8> CORNER_OFFSETS{{
-              {{0u, 0u, 0u}}, {{1u, 0u, 0u}}, {{0u, 1u, 0u}}, {{1u, 1u, 0u}},
-              {{0u, 0u, 1u}}, {{1u, 0u, 1u}}, {{0u, 1u, 1u}}, {{1u, 1u, 1u}}}};
-
-            for (std::size_t z = 0u; z < static_cast<std::size_t>(resolution[2]); ++z)
-            {
-                for (std::size_t y = 0u; y < static_cast<std::size_t>(resolution[1]); ++y)
-                {
-                    for (std::size_t x = 0u; x < static_cast<std::size_t>(resolution[0]); ++x)
-                    {
-                        std::array<float, 8> cornerValues{};
-                        std::array<std::array<float, 3>, 8> cornerPoints{};
-                        float minimum = std::numeric_limits<float>::max();
-                        float maximum = std::numeric_limits<float>::lowest();
-                        for (std::size_t corner = 0u; corner < cornerValues.size(); ++corner)
-                        {
-                            auto const offset = CORNER_OFFSETS[corner];
-                            cornerValues[corner] = values[gridIndex(dimensions,
-                                                                    x + offset[0],
-                                                                    y + offset[1],
-                                                                    z + offset[2])];
-                            cornerPoints[corner] = pointAt(x + offset[0],
-                                                           y + offset[1],
-                                                           z + offset[2]);
-                            minimum = std::min(minimum, cornerValues[corner]);
-                            maximum = std::max(maximum, cornerValues[corner]);
-                        }
-
-                        if (minimum > threshold || maximum < -threshold)
-                        {
-                            continue;
-                        }
-
-                        for (auto const & edge : EDGES)
-                        {
-                            auto const first = edge[0];
-                            auto const second = edge[1];
-                            if (isSignCrossing(cornerValues[first], cornerValues[second], threshold))
-                            {
-                                addInterpolatedEdgePoint(surfaceBounds,
-                                                         request,
-                                                         cornerPoints[first],
-                                                         cornerPoints[second],
-                                                         cornerValues[first],
-                                                         cornerValues[second]);
-                                ++result.diagnostics.projectedCount;
-                            }
-                        }
-                    }
-                }
-            }
-
-            auto const stepX = extent[0] / static_cast<float>(resolution[0]);
-            auto const stepY = extent[1] / static_cast<float>(resolution[1]);
-            auto const stepZ = extent[2] / static_cast<float>(resolution[2]);
-            auto const cellDiagonal = std::sqrt(stepX * stepX + stepY * stepY + stepZ * stepZ);
-            if (!surfaceBounds.hasValue && negativeSampleBounds.hasValue)
-            {
-                surfaceBounds.add(negativeSampleBounds.bounds.expanded(cellDiagonal));
-            }
-
-            if (!surfaceBounds.hasValue || !surfaceBounds.bounds.isValid())
-            {
-                if (negativeSampleBounds.hasValue)
-                {
-                    result.status = compute::BoundsResultStatus::Failed;
-                    result.errorCode = compute::BoundsErrorCode::DomainClipped;
-                    result.diagnostics.touchedProbeDomain = true;
-                    result.diagnostics.message =
-                      "WebGPU bounds probe found model samples but no contained surface";
-                    return result;
-                }
-
-                result.status = compute::BoundsResultStatus::Empty;
-                result.errorCode = compute::BoundsErrorCode::NoSurface;
-                result.diagnostics.message = "WebGPU bounds probe found no surface";
-                return result;
-            }
-
-            result.modelBounds = surfaceBounds.bounds;
-            result.source = compute::BoundsSource::GpuProbe;
-            result.guarantee = compute::BoundsGuarantee::NumericalOpenClParity;
-            result.errorBound = cellDiagonal + threshold;
-            result.touchesProbeDomain = [&]()
-            {
-                auto const tolerance = result.errorBound;
-                return result.modelBounds->min[0] <= request.probeDomain.min[0] + tolerance ||
-                       result.modelBounds->min[1] <= request.probeDomain.min[1] + tolerance ||
-                       result.modelBounds->min[2] <= request.probeDomain.min[2] + tolerance ||
-                       result.modelBounds->max[0] >= request.probeDomain.max[0] - tolerance ||
-                       result.modelBounds->max[1] >= request.probeDomain.max[1] - tolerance ||
-                       result.modelBounds->max[2] >= request.probeDomain.max[2] - tolerance;
-            }();
-            result.diagnostics.touchedProbeDomain = result.touchesProbeDomain;
-            result.authoritative = !result.touchesProbeDomain;
-            result.status = result.touchesProbeDomain ? compute::BoundsResultStatus::Failed
-                                                       : compute::BoundsResultStatus::Ready;
-            if (result.touchesProbeDomain)
-            {
-                result.errorCode = compute::BoundsErrorCode::DomainClipped;
-                result.diagnostics.message =
-                  "WebGPU bounds probe reached the configured evaluation domain";
-            }
-            else
-            {
-                result.diagnostics.acceptedCount = result.diagnostics.projectedCount;
-            }
-
-            if (request.probeSettings.requireConservativeResult)
-            {
-                result.status = compute::BoundsResultStatus::Failed;
-                result.errorCode = compute::BoundsErrorCode::UnsupportedGraph;
-                result.authoritative = false;
-                result.diagnostics.message =
-                  "WebGPU numerical bounds do not satisfy the requested conservative guarantee";
-            }
-            return result;
+            result.diagnostics.probeMs = std::chrono::duration<double, std::milli>(
+                                           probeEnd - probeStart)
+                                           .count();
+            result.diagnostics.analyzeMs = std::chrono::duration<double, std::milli>(
+                                             std::chrono::steady_clock::now() - analyzeStart)
+                                             .count();
+            result.diagnostics.analysisStepCount = analyzer.getStepCount();
+            auto classified = classifyProbeAnalysis(request, analyzer.analyze(), std::move(result));
+            logProbeOutcome(classified);
+            co_return classified;
         }
 
         class WebGPUBoundsSubmission final : public compute::IBoundsSubmission
@@ -742,6 +485,23 @@ namespace gladius::webgpu
     std::unique_ptr<compute::IBoundsSubmission>
     WebGPUBoundsService::submit(compute::BoundsRequest request)
     {
+        if (request.density == compute::BoundsProbeDensity::InterimCoarse)
+        {
+            // The coarse pass differs from the authoritative one only in grid density, so the
+            // domain, iso value and thresholds stay identical and its box is comparable.
+            auto const resolution = std::clamp(request.interimResolution == 0u
+                                                 ? compute::DEFAULT_INTERIM_BOUNDS_RESOLUTION
+                                                 : request.interimResolution,
+                                               compute::MIN_INTERIM_BOUNDS_RESOLUTION,
+                                               compute::MAX_INTERIM_BOUNDS_RESOLUTION);
+            request.probeSettings.resolution = {resolution, resolution, resolution};
+            // The shipped sub-micrometre surface tolerance is meaningless on a 10-20 mm cell: no sample
+            // lands that close to the surface and no cell edge straddles it, so the coarse probe reports
+            // "empty" for a model that is plainly present. One cell of tolerance keeps the coarse box
+            // conservative at the density it actually sampled, which is all camera framing needs.
+            request.probeSettings.surfaceThreshold =
+                compute::coarseSurfaceThreshold(request.probeDomain, resolution);
+        }
         if (!request.isValid())
         {
             return std::make_unique<WebGPUBoundsSubmission>(makeError(
@@ -826,15 +586,27 @@ namespace gladius::webgpu
 #ifdef __EMSCRIPTEN__
             // Single-threaded browser: the probe is a coroutine advanced by progress()/getStatus(), so
             // GPU readbacks suspend and return control to the JS event loop instead of blocking it.
+            auto const pumpBudgetMs = request.pumpBudgetMs;
             auto task = std::make_shared<compute::AsyncTask<compute::BoundsResult>>(
                             determineBoundsAsync(m_context, snapshot, parameters, request, *cancelRequested));
             WebGPUBoundsSubmission::ResultPoll poll =
-              [cancelRequested, task](bool const) -> std::optional<compute::BoundsResult>
+              [cancelRequested, task, pumpBudgetMs](bool const) -> std::optional<compute::BoundsResult>
             {
-                if (!task->done())
+                // A tier budget lets one UI frame drive several runnable steps of the probe, which
+                // matters because the post-pass slabs never park on the GPU. Without a budget the
+                // shipped single-step-per-frame behaviour is kept so the desktop path is unchanged.
+                auto const deadline = std::chrono::steady_clock::now() +
+                                      std::chrono::microseconds{
+                                        static_cast<long long>(pumpBudgetMs * 1000.0f)};
+                do
                 {
-                    task->step();
-                }
+                    if (cancelRequested->load(std::memory_order_acquire))
+                    {
+                        task->step();
+                        break;
+                    }
+                } while (task->step() && pumpBudgetMs > 0.0f &&
+                         std::chrono::steady_clock::now() < deadline);
                 if (!task->done())
                 {
                     return std::nullopt;

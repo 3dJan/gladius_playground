@@ -62,7 +62,8 @@ namespace gladius::compute
         [[nodiscard]] std::unique_ptr<IRenderSubmission>
         submitSdfPrecomputation(RenderBounds const & bounds,
                                 std::uint32_t gridSize,
-                                std::uint64_t parameterGeneration);
+                                std::uint64_t parameterGeneration,
+                                std::uint32_t voxelsPerSlab = 0u);
 
       private:
         std::unique_ptr<IComputeRenderer> m_renderer;

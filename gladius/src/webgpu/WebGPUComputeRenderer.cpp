@@ -472,7 +472,8 @@ namespace gladius::webgpu
       compute::IRenderScene const & scene,
       compute::RenderBounds const & bounds,
       std::uint32_t const gridSize,
-      std::uint64_t const parameterGeneration)
+      std::uint64_t const parameterGeneration,
+      std::uint32_t const voxelsPerSlab)
     {
         if (!m_backend || !m_backend->isAvailable() || !bounds.isValid())
         {
@@ -500,6 +501,7 @@ namespace gladius::webgpu
         request.gridSize = gridSize;
         request.sceneGeneration = snapshot.sceneGeneration;
         request.parameterGeneration = parameterGeneration;
+        request.voxelsPerSlab = voxelsPerSlab;
         return m_backend->submitSdfPrecomputation(std::move(request));
     }
 

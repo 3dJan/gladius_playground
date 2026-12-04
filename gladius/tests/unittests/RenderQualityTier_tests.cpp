@@ -1,5 +1,7 @@
 #include "compute/RenderQualityTier.h"
 
+#include "compute/BoundingBoxContracts.h"
+
 #include <gtest/gtest.h>
 
 namespace gladius::compute::tests
@@ -303,6 +305,35 @@ namespace gladius::compute::tests
             EXPECT_LT(settings->browserCanvasDprCap, 3.0f);
         }
         EXPECT_FLOAT_EQ(highSettings.browserCanvasDprCap, 0.0f);
+    }
+
+    TEST(SettingsForQualityTier_BoundsKnobs, OnlyLowerTiersChunkTheComputeTasks)
+    {
+        auto const high = settingsForQualityTier(RenderQualityTier::High);
+        EXPECT_EQ(high.boundsProbeResolution, 0u);
+        EXPECT_EQ(high.boundsBatchPoints, 0u);
+        EXPECT_EQ(high.boundsAnalysisSlabsPerStep, 0u);
+        EXPECT_EQ(high.prebakeVoxelsPerSlab, 0u);
+        EXPECT_FLOAT_EQ(high.boundsPumpBudgetMs, 0.0f);
+
+        auto const medium = settingsForQualityTier(RenderQualityTier::Medium);
+        auto const low = settingsForQualityTier(RenderQualityTier::Low);
+        for (auto const * settings : {&medium, &low})
+        {
+            EXPECT_GE(settings->boundsProbeResolution, compute::MIN_INTERIM_BOUNDS_RESOLUTION);
+            EXPECT_LE(settings->boundsProbeResolution, compute::DEFAULT_INTERIM_BOUNDS_RESOLUTION);
+            EXPECT_GT(settings->boundsBatchPoints, 0u);
+            EXPECT_GT(settings->boundsAnalysisSlabsPerStep, 0u);
+            EXPECT_GT(settings->boundsPumpBudgetMs, 0.0f);
+            // A voxel target below one grid plane would prebake a single z layer at a time.
+            EXPECT_GE(settings->prebakeVoxelsPerSlab, 64u * 64u);
+        }
+        // Cheaper tiers must never ask for more compute than the tier above them.
+        EXPECT_LE(low.boundsProbeResolution, medium.boundsProbeResolution);
+        EXPECT_LE(low.boundsBatchPoints, medium.boundsBatchPoints);
+        EXPECT_LE(low.boundsAnalysisSlabsPerStep, medium.boundsAnalysisSlabsPerStep);
+        EXPECT_LE(low.boundsPumpBudgetMs, medium.boundsPumpBudgetMs);
+        EXPECT_LE(low.prebakeVoxelsPerSlab, medium.prebakeVoxelsPerSlab);
     }
 
     TEST(ApplyQualityTierSettings_HighTier, LeavesUserSettingsUnchanged)

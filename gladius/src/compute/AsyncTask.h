@@ -234,27 +234,34 @@ namespace gladius::compute
             return !m_handle || m_handle.done();
         }
 
-        /// Advances the task by one step. Resumes the pending suspension if it is ready, or starts the task.
-        void step()
+        /**
+         * @brief Advances the task by one step.
+         * @return True when the call made progress (the task started or a ready suspension was
+         *         resumed), false when it is parked on a condition that has not been met yet.
+         *         Callers use that to stop a bounded per-pump loop instead of spinning.
+         */
+        bool step()
         {
             if (done())
             {
-                return;
+                return false;
             }
 
             auto& scheduler = m_handle.promise().scheduler();
             if (scheduler.hasPending())
             {
-                if (scheduler.isReady())
+                if (!scheduler.isReady())
                 {
-                    scheduler.resumePending();
+                    return false;
                 }
-                return;
+                scheduler.resumePending();
+                return true;
             }
 
             assert(!m_started && "Task suspended without a pending resume condition");
             m_started = true;
             m_handle.resume();
+            return true;
         }
 
         /// Returns the result after completion and rethrows the stored exception, if any.

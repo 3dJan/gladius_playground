@@ -142,7 +142,8 @@ namespace gladius::compute
         submitSdfPrecomputation(IRenderScene const & scene,
                                 RenderBounds const & bounds,
                                 std::uint32_t gridSize,
-                                std::uint64_t parameterGeneration)
+                                std::uint64_t parameterGeneration,
+                                std::uint32_t voxelsPerSlab = 0u)
         {
             (void) scene;
             (void) bounds;

@@ -99,6 +99,39 @@ namespace gladius::compute
         /// @brief Precomputed-SDF grid edge in voxels; 0 keeps the shipped heuristic.
         std::uint32_t prebakeGridSize{0u};
         /**
+         * @brief Edge length of the coarse bounds probe that unblocks camera framing.
+         * @details Bounds cost is the product of sample count and per-sample graph complexity, so
+         *          this is the knob that scales with the 3MF rather than the device. The
+         *          authoritative probe is deliberately untouched and stays at full resolution.
+         */
+        std::uint32_t boundsProbeResolution{0u};
+        /**
+         * @brief Z layers of the bounds post-pass analysed per cooperative step.
+         * @details A step is one UI frame of the post-pass, so a smaller value spreads the same
+         *          total work over more frames. 0 keeps the shipped step size.
+         */
+        std::uint32_t boundsAnalysisSlabsPerStep{0u};
+        /**
+         * @brief Largest sample count packed into one bounds-probe dispatch and readback fence.
+         * @details On tile-based GPUs every command-buffer switch has a fixed cost, so this trades
+         *          round trips against how often the probe can be cancelled or yield to a frame.
+         *          0 keeps the shipped batch size.
+         */
+        std::uint32_t boundsBatchPoints{0u};
+        /**
+         * @brief Wall-clock budget in milliseconds one UI frame may spend driving the bounds task.
+         * @details Bounds steps that are already runnable (post-pass slabs) would otherwise all run
+         *          back to back inside a single frame. 0 leaves the task unthrottled.
+         */
+        float boundsPumpBudgetMs{0.0f};
+        /**
+         * @brief Target voxels the prebake bakes per dispatch and fence.
+         * @details A slab count silently changes meaning with grid size; a voxel target keeps one
+         *          GPU submission a bounded unit of time whatever the grid. 0 keeps the shipped
+         *          slice count.
+         */
+        std::uint32_t prebakeVoxelsPerSlab{0u};
+        /**
          * @brief Largest row band the browser path packs into one compute dispatch and fence.
          * @details 0 keeps the shipped behaviour of dispatching the whole frame at once. One
          *          knob is enough: a fence is only issued per dispatch, so a larger band is

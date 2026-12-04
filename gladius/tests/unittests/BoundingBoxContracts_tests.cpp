@@ -62,6 +62,30 @@ namespace gladius::compute::tests
         EXPECT_EQ(request.probeSettings.maxIterations, 30u);
     }
 
+    TEST(CoarseSurfaceThreshold, DefaultDomainAtCoarseResolution_KeepsOneWholeCell)
+    {
+        BoundsRequest const request{.freshness = {.sceneGeneration = 1u}};
+
+        // 1200 mm / 64 samples = 18.75 mm, which is the only tolerance at which a coarse probe can
+        // see a feature thinner than one cell.
+        EXPECT_EQ(coarseSurfaceThreshold(request.probeDomain, DEFAULT_INTERIM_BOUNDS_RESOLUTION), 18.75f);
+        EXPECT_EQ(coarseSurfaceThreshold(request.probeDomain, MAX_INTERIM_BOUNDS_RESOLUTION), 9.375f);
+        // The coarse tolerance is always at least as wide as the shipped authoritative one, so a
+        // coarse probe can never be stricter than the probe it stands in for.
+        EXPECT_GT(coarseSurfaceThreshold(request.probeDomain, DEFAULT_INTERIM_BOUNDS_RESOLUTION),
+                  DEFAULT_BOUNDS_SURFACE_THRESHOLD);
+    }
+
+    TEST(CoarseSurfaceThreshold, DegenerateResolutionOrDomain_KeepsShippedTolerance)
+    {
+        BoundsRequest const request{.freshness = {.sceneGeneration = 1u}};
+
+        EXPECT_EQ(coarseSurfaceThreshold(request.probeDomain, 0u), DEFAULT_BOUNDS_SURFACE_THRESHOLD);
+
+        RenderEvaluationDomain const flipped{.min = {1.0f, 1.0f, 1.0f}, .max = {-1.0f, -1.0f, -1.0f}};
+        EXPECT_EQ(coarseSurfaceThreshold(flipped, 16u), DEFAULT_BOUNDS_SURFACE_THRESHOLD);
+    }
+
     TEST(BoundsRequest, ZeroSceneGenerationIsInvalid)
     {
         BoundsRequest const request;

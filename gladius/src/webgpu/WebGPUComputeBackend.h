@@ -41,6 +41,8 @@ namespace gladius::webgpu
         std::uint32_t gridSize{128u};
         std::uint64_t sceneGeneration{0u};
         std::uint64_t parameterGeneration{0u};
+        /// Target grid voxels per dispatch slab. 0 keeps the shipped slice-based sizing.
+        std::uint32_t voxelsPerSlab{0u};
     };
 
     /**

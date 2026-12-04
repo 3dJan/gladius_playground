@@ -585,7 +585,8 @@ namespace gladius::webgpu
       std::size_t const pointCount,
       PositionBatchSource positionSource,
       ValueBatchSink valueSink,
-      CancellationPredicate shouldCancel) const
+      CancellationPredicate shouldCancel,
+      std::uint32_t const maxBatchPoints) const
     {
         if (request.returnColor)
         {
@@ -596,7 +597,8 @@ namespace gladius::webgpu
                                      1u,
                                      std::move(positionSource),
                                      std::move(valueSink),
-                                     std::move(shouldCancel));
+                                     std::move(shouldCancel),
+                                     maxBatchPoints);
     }
 
     bool WebGPUSdfEvaluator::evaluateColorsGenerated(
@@ -628,7 +630,8 @@ namespace gladius::webgpu
       std::size_t const pointCount,
       PositionBatchSource positionSource,
       ColorBatchSink colorSink,
-      CancellationPredicate shouldCancel) const
+      CancellationPredicate shouldCancel,
+      std::uint32_t const maxBatchPoints) const
     {
         if (!request.returnColor)
         {
@@ -657,7 +660,8 @@ namespace gladius::webgpu
               }
               sink(offset, std::move(colors));
           },
-          std::move(shouldCancel));
+          std::move(shouldCancel),
+          maxBatchPoints);
     }
 
     compute::AsyncTask<bool> WebGPUSdfEvaluator::evaluateGeneratedImpl(
@@ -666,7 +670,8 @@ namespace gladius::webgpu
       std::size_t const outputComponents,
       PositionBatchSource positionSource,
       RawValueBatchSink valueSink,
-      CancellationPredicate shouldCancel) const
+      CancellationPredicate shouldCancel,
+      std::uint32_t const maxBatchPoints) const
     {
         return evaluateGeneratedImpl(std::move(request),
                                      pointCount,
@@ -675,7 +680,8 @@ namespace gladius::webgpu
                                      std::move(positionSource),
                                      {},
                                      std::move(valueSink),
-                                     std::move(shouldCancel));
+                                     std::move(shouldCancel),
+                                     maxBatchPoints);
     }
 
     compute::FunctionEvaluationResult WebGPUSdfEvaluator::evaluateFunction(
@@ -771,7 +777,8 @@ namespace gladius::webgpu
       PositionBatchSource positionSource,
       ArgumentBatchSource argumentSource,
       RawValueBatchSink valueSink,
-      CancellationPredicate shouldCancel) const
+      CancellationPredicate shouldCancel,
+      std::uint32_t const maxBatchPoints) const
     {
         if (pointCount == 0u)
         {
@@ -803,7 +810,9 @@ namespace gladius::webgpu
         {
             throw std::invalid_argument("WebGPU SDF evaluation point count is too large");
         }
-        auto const batchCapacity = std::min(pointCount, MAX_BATCH_POINTS);
+        // Batch size is a quality-tier knob: fewer samples per batch means the coroutine
+        // yields to the UI more often, at the cost of extra dispatch/map round trips.
+        auto const batchCapacity = std::min(pointCount, static_cast<std::size_t>(resolveBatchPoints(maxBatchPoints)));
         std::vector<std::array<float, 3>> generatedPositions;
         generatedPositions.reserve(batchCapacity);
         std::vector<EvaluationPosition> positions;

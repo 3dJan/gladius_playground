@@ -32,7 +32,8 @@ namespace gladius::webgpu
         submitSdfPrecomputation(compute::IRenderScene const & scene,
                                 compute::RenderBounds const & bounds,
                                 std::uint32_t gridSize,
-                                std::uint64_t parameterGeneration) override;
+                                std::uint64_t parameterGeneration,
+                                std::uint32_t voxelsPerSlab = 0u) override;
         void invalidatePrecomputedSdf() noexcept override;
         [[nodiscard]] std::unique_ptr<compute::IRenderSubmission>
         submitFrame(compute::RenderRequest request) override;

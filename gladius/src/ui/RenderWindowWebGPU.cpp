@@ -192,10 +192,19 @@ namespace gladius::ui
             m_neutralBoundsSubmission->wait();
             m_neutralBoundsSubmission.reset();
         }
+        if (m_neutralInterimBoundsSubmission)
+        {
+            m_neutralInterimBoundsSubmission->requestCancellation();
+            m_neutralInterimBoundsSubmission->wait();
+            m_neutralInterimBoundsSubmission.reset();
+        }
         m_neutralModelBounds.reset();
         m_neutralBoundsErrorBound.reset();
         m_neutralBoundsFreshness = {};
         m_neutralBoundsFailed = false;
+        m_neutralInterimModelBounds.reset();
+        m_neutralInterimBoundsFreshness = {};
+        m_neutralInterimBoundsFailed = false;
         m_neutralSliceHeightInitialized = false;
         m_lastNeutralDiagnosticSceneGeneration = 0u;
         m_runtime = runtime;
@@ -224,10 +233,18 @@ namespace gladius::ui
         {
             m_neutralBoundsSubmission->requestCancellation();
         }
+        if (m_neutralInterimBoundsSubmission)
+        {
+            m_neutralInterimBoundsSubmission->requestCancellation();
+            m_neutralInterimBoundsSubmission.reset();
+        }
         m_neutralModelBounds.reset();
         m_neutralBoundsErrorBound.reset();
         m_neutralBoundsFreshness = {};
         m_neutralBoundsFailed = false;
+        m_neutralInterimModelBounds.reset();
+        m_neutralInterimBoundsFreshness = {};
+        m_neutralInterimBoundsFailed = false;
         m_neutralSliceHeightInitialized = false;
         m_lastNeutralDiagnosticSceneGeneration = 0u;
         m_document = doc;
@@ -252,6 +269,97 @@ namespace gladius::ui
                                                         : m_renderBackendSession.get();
     }
 
+    /**
+     * @brief Runs one cheap coarse probe per model generation so camera framing is not blocked.
+     *
+     * The authoritative probe over the full build volume is what decides clipping and the prebaked
+     * SDF, and on a phone it can take seconds. Until it lands there is no box at all, so the view
+     * stays uncentered and the preview stays unframed. A 64^3 probe costs ~1/64th of the samples
+     * and ~1/4096th of the post-pass cells, which is enough to place the camera without pretending
+     * the answer is authoritative.
+     */
+    void RenderWindow::updateInterimModelBounds(compute::IBoundsService & boundsService,
+                                                compute::RenderFreshnessStamp const & freshness)
+    {
+        if (m_neutralInterimModelBounds.has_value() &&
+            m_neutralInterimBoundsFreshness.hasSameModelGeneration(freshness))
+        {
+            return;
+        }
+        if (m_neutralInterimBoundsFailed || m_neutralModelBounds.has_value())
+        {
+            // The authoritative box supersedes the approximation: drop the cheap probe so it cannot
+            // keep competing with it for queue time.
+            if (m_neutralInterimBoundsSubmission)
+            {
+                m_neutralInterimBoundsSubmission->requestCancellation();
+                m_neutralInterimBoundsSubmission.reset();
+            }
+            return;
+        }
+
+        if (m_neutralInterimBoundsSubmission)
+        {
+            m_neutralInterimBoundsSubmission->progress();
+            if (m_neutralInterimBoundsSubmission->getStatus() ==
+                compute::BoundsSubmissionStatus::Pending)
+            {
+                return;
+            }
+
+            auto result = m_neutralInterimBoundsSubmission->takeResult();
+            m_neutralInterimBoundsSubmission.reset();
+            if (result.has_value() && result->isUsableApproximation() &&
+                result->freshness.hasSameModelGeneration(freshness))
+            {
+                m_neutralInterimModelBounds = result->modelBounds;
+                m_neutralInterimBoundsFreshness = result->freshness;
+#ifdef __EMSCRIPTEN__
+                // The coarse box is the first extent the UI ever sees, so log it: it is what tells an
+                // agent whether framing was driven by the approximation or by the authoritative probe.
+                if (result->modelBounds.has_value())
+                {
+                    std::cerr << "[Bounds] interim applied"
+                              << " min=(" << result->modelBounds->min[0] << ','
+                              << result->modelBounds->min[1] << ',' << result->modelBounds->min[2]
+                              << ") max=(" << result->modelBounds->max[0] << ','
+                              << result->modelBounds->max[1] << ',' << result->modelBounds->max[2]
+                              << ") errorBound=" << result->errorBound << '\n';
+                }
+#endif
+                // Framing the camera is a view change, so the pending preview must be replaced.
+                if (updateCameraCentering())
+                {
+                    m_neutralRenderScheduler.requestCancellationForStale();
+                }
+            }
+            else
+            {
+                m_neutralInterimBoundsFailed = true;
+            }
+            return;
+        }
+
+        compute::BoundsRequest request;
+        request.freshness = freshness;
+        request.density = compute::BoundsProbeDensity::InterimCoarse;
+        request.interimResolution = m_qualityTierSettings.boundsProbeResolution != 0u
+                                      ? std::min(m_qualityTierSettings.boundsProbeResolution,
+                                                 compute::DEFAULT_INTERIM_BOUNDS_RESOLUTION)
+                                      : compute::DEFAULT_INTERIM_BOUNDS_RESOLUTION;
+        request.batchPoints = m_qualityTierSettings.boundsBatchPoints;
+        request.analysisSlabsPerStep = m_qualityTierSettings.boundsAnalysisSlabsPerStep;
+        request.pumpBudgetMs = m_qualityTierSettings.boundsPumpBudgetMs;
+        try
+        {
+            m_neutralInterimBoundsSubmission = boundsService.submit(std::move(request));
+        }
+        catch (...)
+        {
+            m_neutralInterimBoundsFailed = true;
+        }
+    }
+
     bool RenderWindow::updateNeutralModelBounds(compute::RenderBackendSession & session)
     {
         auto const stamp = m_renderUpdateCoordinator.latestStamp();
@@ -266,6 +374,14 @@ namespace gladius::ui
             {
                 m_neutralBoundsSubmission->requestCancellation();
             }
+            if (m_neutralInterimBoundsSubmission)
+            {
+                m_neutralInterimBoundsSubmission->requestCancellation();
+                m_neutralInterimBoundsSubmission.reset();
+            }
+            m_neutralInterimModelBounds.reset();
+            m_neutralInterimBoundsFreshness = {};
+            m_neutralInterimBoundsFailed = false;
             m_neutralBoundsFreshness = freshness;
             m_neutralModelBounds.reset();
             m_neutralBoundsErrorBound.reset();
@@ -278,6 +394,8 @@ namespace gladius::ui
             m_neutralBoundsFailed = true;
             return false;
         }
+
+        updateInterimModelBounds(*boundsService, freshness);
 
         if (m_neutralBoundsSubmission)
         {
@@ -343,6 +461,10 @@ namespace gladius::ui
 
         compute::BoundsRequest request;
         request.freshness = freshness;
+        // Chunk-size knobs change how often the probe yields, never what it computes.
+        request.batchPoints = m_qualityTierSettings.boundsBatchPoints;
+        request.analysisSlabsPerStep = m_qualityTierSettings.boundsAnalysisSlabsPerStep;
+        request.pumpBudgetMs = m_qualityTierSettings.boundsPumpBudgetMs;
         try
         {
             m_neutralBoundsSubmission = boundsService->submit(std::move(request));
@@ -811,7 +933,8 @@ namespace gladius::ui
                         ? m_qualityTierSettings.prebakeGridSize
                         : (workflow.interactivePreviewQualityTarget() < 0.25f ? 64u : 128u);
                     m_neutralSdfPrebakeSubmission = session->submitSdfPrecomputation(
-                      *bounds, gridSize, command.task.stamp.parameterEpoch);
+                      *bounds, gridSize, command.task.stamp.parameterEpoch,
+                      m_qualityTierSettings.prebakeVoxelsPerSlab);
                 }
                 if (m_neutralSdfPrebakeSubmission)
                 {
@@ -974,6 +1097,7 @@ namespace gladius::ui
                     !m_pendingRenderCommands.empty() ||
                     m_neutralRenderScheduler.hasInFlightSubmissions() ||
                     m_neutralBoundsSubmission != nullptr ||
+                    m_neutralInterimBoundsSubmission != nullptr ||
                     m_neutralSdfPrebakeSubmission != nullptr ||
                     m_renderUpdateCoordinator.interactionState() ==
                       async_rendering::RenderInteractionState::CameraInteracting)
@@ -1022,6 +1146,7 @@ namespace gladius::ui
                m_neutralFramePresenter->getHeight() == m_neutralViewportHeight &&
                !m_neutralRenderScheduler.hasInFlightSubmissions() &&
                m_pendingRenderCommands.empty() && m_neutralBoundsSubmission == nullptr &&
+               m_neutralInterimBoundsSubmission == nullptr &&
                !m_neutralParameterInteractionPolicy.hasPendingSettlement();
     }
 
@@ -1611,7 +1736,9 @@ namespace gladius::ui
 
     std::optional<BoundingBox> RenderWindow::tryFetchBoundingBox(bool)
     {
-        auto const modelBounds = getNeutralModelBounds();
+        // Framing, zoom and the slice slider only need an approximate box, so the coarse probe is
+        // allowed here. Clipping, tile culling and the prebaked SDF use getNeutralModelBounds().
+        auto const modelBounds = getFramingModelBounds();
         if (!modelBounds.has_value())
         {
             return std::nullopt;
@@ -1685,6 +1812,26 @@ namespace gladius::ui
                     return cached->errorBound;
                 }
             }
+        }
+
+        return std::nullopt;
+    }
+
+    std::optional<compute::RenderBounds> RenderWindow::getFramingModelBounds() const
+    {
+        if (auto const authoritative = getNeutralModelBounds(); authoritative.has_value())
+        {
+            return authoritative;
+        }
+
+        if (m_neutralInterimModelBounds.has_value() &&
+            m_neutralInterimBoundsFreshness.hasSameModelGeneration(
+              compute::RenderFreshnessStamp{
+                .sceneGeneration = m_renderUpdateCoordinator.latestStamp().sceneEpoch,
+                .viewGeneration = m_renderUpdateCoordinator.latestStamp().viewEpoch,
+                .parameterGeneration = m_renderUpdateCoordinator.latestStamp().parameterEpoch}))
+        {
+            return m_neutralInterimModelBounds;
         }
 
         return std::nullopt;

@@ -237,12 +237,13 @@ namespace gladius::compute
     std::unique_ptr<IRenderSubmission> RenderBackendSession::submitSdfPrecomputation(
       RenderBounds const & bounds,
       std::uint32_t const gridSize,
-      std::uint64_t const parameterGeneration)
+      std::uint64_t const parameterGeneration,
+      std::uint32_t const voxelsPerSlab)
     {
         if (!m_scene || !m_renderer->isAvailable())
         {
             return nullptr;
         }
-        return m_renderer->submitSdfPrecomputation(*m_scene, bounds, gridSize, parameterGeneration);
+        return m_renderer->submitSdfPrecomputation(*m_scene, bounds, gridSize, parameterGeneration, voxelsPerSlab);
     }
 }

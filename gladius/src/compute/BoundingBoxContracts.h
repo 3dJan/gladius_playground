@@ -2,6 +2,7 @@
 
 #include "compute/RenderContracts.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -87,6 +88,9 @@ namespace gladius::compute
         Failed,
     };
 
+    /// @brief Surface tolerance used by an authoritative probe, matching the shipped probe kernel.
+    inline constexpr float DEFAULT_BOUNDS_SURFACE_THRESHOLD = 0.0001f;
+
     /**
      * @brief OpenCL-compatible sampling and projection policy for a bounds request.
      */
@@ -95,7 +99,7 @@ namespace gladius::compute
         std::array<std::uint32_t, 3> resolution{256u, 256u, 256u};
         std::array<std::uint32_t, 3> tileSize{64u, 64u, 64u};
         float isoValue{};
-        float surfaceThreshold{0.0001f};
+        float surfaceThreshold{DEFAULT_BOUNDS_SURFACE_THRESHOLD};
         float maxTravelDistance{20.0f};
         std::uint32_t maxIterations{30u};
         float minStepSize{0.0001f};
@@ -122,6 +126,61 @@ namespace gladius::compute
     };
 
     /**
+     * @brief Sampling density a bounds request asks for.
+     *
+     * A coarse probe exists only to unblock framing and cropping while the authoritative probe runs;
+     * it is never a substitute for one, so the two are separate submissions rather than one result
+     * that gets refined in place.
+     */
+    enum class BoundsProbeDensity
+    {
+        /// @brief Full-resolution probe that produces the authoritative, cacheable answer.
+        Authoritative,
+        /// @brief Reduced-resolution probe published as an approximate, non-authoritative box.
+        InterimCoarse,
+    };
+
+    /**
+     * @brief Default coarse grid edge for an @ref BoundsProbeDensity::InterimCoarse probe.
+     * @details 64 samples per axis over the 1200 mm default domain is a 18.75 mm cell, which is
+     *          already far finer than the accuracy camera framing needs, while costing ~1/64th of
+     *          the authoritative probe's samples and ~1/4096th of its post-pass cells.
+     */
+    inline constexpr std::uint32_t DEFAULT_INTERIM_BOUNDS_RESOLUTION = 64u;
+
+    /// @brief Smallest coarse grid edge a probe request may ask for.
+    inline constexpr std::uint32_t MIN_INTERIM_BOUNDS_RESOLUTION = 16u;
+
+    /// @brief Largest coarse grid edge a probe request may ask for.
+    inline constexpr std::uint32_t MAX_INTERIM_BOUNDS_RESOLUTION = 128u;
+    /**
+     * @brief Surface tolerance a coarse probe needs before it can see thin features at all.
+     * @details A probe detects the surface only where a sample falls inside the tolerance or where a
+     *          cell edge straddles it. On an 18.75 mm cell the shipped sub-micrometre tolerance is
+     *          smaller than the sampling error, so a plate thinner than one cell produces neither and
+     *          the coarse probe reports "empty" for a model that is plainly present. One full cell of
+     *          tolerance is enough on its own: the nearest grid sample to any surface point is at most
+     *          sqrt(3)/2 cells away, so every feature near cell size is detected, and the box stays
+     *          conservative at the density that was actually sampled, which is all framing needs.
+     */
+    [[nodiscard]] inline float coarseSurfaceThreshold(RenderEvaluationDomain const & domain,
+                                                      std::uint32_t const resolution) noexcept
+    {
+        float largestCellStep{};
+        for (std::size_t axis = 0u; axis < domain.min.size(); ++axis)
+        {
+            auto const step = resolution == 0u
+                                ? std::numeric_limits<float>::quiet_NaN()
+                                : (domain.max[axis] - domain.min[axis]) / static_cast<float>(resolution);
+            largestCellStep = std::max(largestCellStep, step);
+        }
+        // A degenerate domain keeps the shipped tolerance so the probe still reports the non-finite
+        // domain outcome instead of a generic invalid request.
+        return largestCellStep > 0.0f && std::isfinite(largestCellStep) ? largestCellStep
+                                                                        : DEFAULT_BOUNDS_SURFACE_THRESHOLD;
+    }
+
+    /**
      * @brief Immutable request for model-bounds determination.
      */
     struct BoundsRequest
@@ -130,6 +189,24 @@ namespace gladius::compute
         RenderEvaluationDomain probeDomain{.min = {-400.0f, -400.0f, -400.0f},
                                           .max = {800.0f, 800.0f, 800.0f}};
         BoundsProbeSettings probeSettings{};
+        BoundsProbeDensity density{BoundsProbeDensity::Authoritative};
+        /// @brief Grid edge length used when @ref density is InterimCoarse.
+        std::uint32_t interimResolution {DEFAULT_INTERIM_BOUNDS_RESOLUTION};
+        /**
+         * @brief Largest sample count packed into one probe dispatch and readback fence.
+         * @details 0 keeps the backend default. Sample cost scales with graph complexity, so this
+         *          is the unit of GPU time a probe gives up between cancellations.
+         */
+        std::uint32_t batchPoints {};
+        /// @brief Probe-grid layers analysed per cooperative post-pass step. 0 keeps the default.
+        std::uint32_t analysisSlabsPerStep {};
+        /**
+         * @brief Wall-clock budget one @ref IBoundsSubmission::progress call may spend advancing.
+         * @details Batching alone leaves the probe paced one dispatch per UI frame, so a large grid
+         *          takes as many frames as it has batches. A time budget keeps the same chunk size
+         *          while finishing in a bounded number of frames. 0 keeps one batch per call.
+         */
+        float pumpBudgetMs {};
 
         [[nodiscard]] bool isValid() const noexcept
         {
@@ -194,6 +271,16 @@ namespace gladius::compute
         bool encounteredNonFinite{};
         bool touchedProbeDomain{};
         bool usedMetadataFallback{};
+        /**
+         * @brief Wall time spent waiting on the GPU probe, in milliseconds.
+         * @details Separated from @ref analyzeMs because the two costs scale differently: the probe
+         *          scales with graph complexity per sample, the post-pass only with sample count.
+         */
+        double probeMs{};
+        /// @brief Wall time spent in the CPU post-pass (sample scan and surface projection), in ms.
+        double analyzeMs{};
+        /// @brief Number of separate resumable steps the post-pass was split into.
+        std::uint32_t analysisStepCount{};
         std::string message;
     };
 
@@ -217,6 +304,21 @@ namespace gladius::compute
         [[nodiscard]] bool isUsable() const noexcept
         {
             return status == BoundsResultStatus::Ready && authoritative &&
+                   source != BoundsSource::BuildVolumeFallback && modelBounds.has_value() &&
+                   modelBounds->isValid() && std::isfinite(errorBound) && errorBound >= 0.0f;
+        }
+
+        /**
+         * @brief True when the box is a trustworthy approximation, though not an authoritative one.
+         * @details Callers may use this only for provisional work such as camera framing. It is
+         *          deliberately separate from @ref isUsable so a coarse box can never reach the
+         *          clipping plane, tile culling, or a precomputed SDF, all of which can visibly
+         *          drop geometry when the box is too small.
+         */
+        [[nodiscard]] bool isUsableApproximation() const noexcept
+        {
+            return status == BoundsResultStatus::Ready &&
+                   guarantee == BoundsGuarantee::Approximate && !authoritative &&
                    source != BoundsSource::BuildVolumeFallback && modelBounds.has_value() &&
                    modelBounds->isValid() && std::isfinite(errorBound) && errorBound >= 0.0f;
         }
