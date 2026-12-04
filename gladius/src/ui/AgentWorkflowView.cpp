@@ -287,7 +287,7 @@ namespace gladius::ui
         float const railX = rows[from].center.x;
         float const centre = fromY + (toY - fromY) * progress;
         float const span = std::min((toY - fromY) * 0.30f, 26.f);
-        ImVec4 const accent = railAccentColor();
+        ImVec4 const accent = railProgressColor();
         for (int s = 0; s < 5; ++s)
         {
             float const t = static_cast<float>(s) / 4.f;

@@ -360,6 +360,8 @@ namespace gladius::ui
         [[nodiscard]] float measureReplyCard() const;
         /// @brief One-line provider failure with a settings shortcut, 0 height when nothing failed
         void renderErrorLine();
+        /// @brief Width of the buttons renderErrorLine() puts after the message text
+        [[nodiscard]] float measureErrorActionsWidth() const;
         /// @brief Banner naming the execution limit that parked a run, with continue buttons
         void renderLimitBanner();
         /// @brief Height the limit banner needs in the footer, 0 while no limit stopped a run

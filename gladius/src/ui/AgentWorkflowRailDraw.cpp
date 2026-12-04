@@ -28,6 +28,11 @@ namespace gladius::ui
         return ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab);
     }
 
+    ImVec4 railProgressColor()
+    {
+        return colorOk();
+    }
+
     ImVec4 railCompletedColor()
     {
         return colorOk();
@@ -64,7 +69,7 @@ namespace gladius::ui
         {
             drawList.AddLine(ImVec2(railX, fromY),
                              ImVec2(railX, toY),
-                             toU32(railAccentColor(), 0.62f),
+                             toU32(railProgressColor(), 0.62f),
                              thickness);
             return;
         }
@@ -91,7 +96,7 @@ namespace gladius::ui
         using namespace agentMetrics;
         ImVec2 const c = circle.center;
         float const r = circle.radius;
-        ImVec4 const accent = railAccentColor();
+        ImVec4 const accent = railProgressColor();
         float const fontSize = ImGui::GetFontSize();
         float const unit = fontSize * 0.06f;
         ImU32 const backdrop = ImGui::GetColorU32(ImGuiCol_WindowBg);

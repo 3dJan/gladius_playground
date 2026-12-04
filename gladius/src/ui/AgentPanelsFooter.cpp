@@ -159,24 +159,15 @@ namespace gladius::ui
             metrics.confirmationHeight = lines * ImGui::GetTextLineHeightWithSpacing()
                                        + ImGui::GetFrameHeight() + style.ItemSpacing.y * 2.f;
         }
-        // renderErrorLine() wraps the message at full width and puts its buttons on the last text
-        // line. Reserve the button width on every wrapped line instead: over-reserving only costs
-        // one blank line, under-reserving would clip the buttons.
+        // renderErrorLine() wraps the message before the action buttons, so the last text line
+        // always leaves room for them.
         std::string const activeError = !m_lastError.empty() ? errorSummary() : m_lastToolError;
         metrics.errorLineHeight = 0.f;
         if (!activeError.empty())
         {
-            float const buttonGap = style.ItemSpacing.x;
-            float buttonsWidth = buttonWidth("Dismiss");
-            if (!m_lastError.empty() && m_lastProviderError.isSettingsFixable())
-            {
-                buttonsWidth += buttonGap + buttonWidth("Configure providers");
-            }
-            if (!m_lastError.empty() && isRetryAvailable())
-            {
-                buttonsWidth += buttonGap + buttonWidth(ICON_FA_SYNC " Retry");
-            }
-            float const textWidth = std::max(1.f, ImGui::GetContentRegionAvail().x - buttonGap - buttonsWidth);
+            float const textWidth = std::max(1.f, ImGui::GetContentRegionAvail().x
+                                                    - style.ItemSpacing.x
+                                                    - measureErrorActionsWidth());
             float const lines = static_cast<float>(
               std::max<std::size_t>(1u, agentWidgets::measureWrappedLines(activeError.c_str(), textWidth).size()));
             metrics.errorLineHeight = lines * ImGui::GetTextLineHeightWithSpacing();
@@ -285,6 +276,16 @@ namespace gladius::ui
         if (statusText != nullptr)
         {
             ImGui::TextColored(statusColor, "%s", statusText);
+            // The tooltip belongs to the status text itself: checking IsItemHovered() later would
+            // latch onto whatever item happened to be submitted last and override its tooltip.
+            if (ImGui::IsItemHovered())
+            {
+                auto const & goal = uiGraph().goal();
+                if (!goal.empty())
+                {
+                    ImGui::SetTooltip("%s", goal.c_str());
+                }
+            }
         }
         if (!running && !primaryModelSupportsVision())
         {
@@ -297,11 +298,6 @@ namespace gladius::ui
                   "use measurable criteria (plane_intersection with thresholds, geometry, "
                   "domain_bounds, interface, manufacturing) or ask the user to sign off.");
             }
-        }
-        if (ImGui::IsItemHovered())
-        {
-            auto const & goal = uiGraph().goal();
-            ImGui::SetTooltip("%s", goal.empty() ? "" : goal.c_str());
         }
 
         if (std::size_t const queued = m_steering.size(); queued > 0)
@@ -461,6 +457,21 @@ namespace gladius::ui
                                            : ("Last error: " + m_lastError);
     }
 
+    float AgentPanels::measureErrorActionsWidth() const
+    {
+        float const buttonGap = ImGui::GetStyle().ItemSpacing.x;
+        float width = buttonWidth("Dismiss");
+        if (!m_lastError.empty() && m_lastProviderError.isSettingsFixable())
+        {
+            width += buttonGap + buttonWidth("Configure providers");
+        }
+        if (!m_lastError.empty() && isRetryAvailable())
+        {
+            width += buttonGap + buttonWidth(ICON_FA_SYNC " Retry");
+        }
+        return width;
+    }
+
     void AgentPanels::renderErrorLine()
     {
         if (m_lastError.empty() && m_lastToolError.empty())
@@ -470,7 +481,13 @@ namespace gladius::ui
         bool const isFatal = !m_lastError.empty();
         // Show what the user can act on; the raw provider text stays in Developer diagnostics.
         std::string const text = isFatal ? errorSummary() : m_lastToolError;
-        ImGui::PushTextWrapPos(ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x);
+        // TextWrapPos is window-local. Wrapping before the action buttons keeps the last text
+        // line short enough for them to stay on screen instead of being pushed past the edge.
+        float const wrapWidth = std::max(ImGui::GetFontSize() * 3.f,
+                                         ImGui::GetContentRegionAvail().x
+                                           - ImGui::GetStyle().ItemSpacing.x
+                                           - measureErrorActionsWidth());
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrapWidth);
         ImGui::TextColored(isFatal ? colorError() : colorWarn(), "%s", text.c_str());
         ImGui::PopTextWrapPos();
         if (ImGui::IsItemHovered())
@@ -784,7 +801,7 @@ namespace gladius::ui
         }
         // A limit is not a provider failure: say exactly which budget ran out and offer the two
         // ways to go on. The run is parked in the loop, waiting on the run control.
-        ImGui::PushTextWrapPos(ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x);
         ImGui::TextColored(colorWarn(), "%s limit reached (%zu used)",
                            agent::agentLimitLabel(*m_pendingLimitKind), m_pendingLimitUsed);
         ImGui::PopTextWrapPos();

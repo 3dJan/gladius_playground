@@ -16,6 +16,9 @@ namespace gladius::ui
     /// @brief Accent colour of the active theme, shared by the rail and its artifacts
     [[nodiscard]] ImVec4 railAccentColor();
 
+    /// @brief Colour of the progress the rail shows: travelled legs, active node and transition glow
+    [[nodiscard]] ImVec4 railProgressColor();
+
     /// @brief Colour of a finished phase
     [[nodiscard]] ImVec4 railCompletedColor();
 
@@ -27,8 +30,9 @@ namespace gladius::ui
 
     /**
      * @brief Draws one leg of the progress line between two node centres.
-     * @details Solid accent for legs the workflow already travelled, dashed border colour for the
-     *          legs still ahead. Both are drawn at the rail's x so the line stays one straight spine.
+     * @details Solid progress colour for legs the workflow already travelled, dashed border colour
+     *          for the legs still ahead. Both are drawn at the rail's x so the line stays one
+     *          straight spine.
      */
     void drawRailLeg(ImDrawList & drawList, float railX, float fromY, float toY, bool travelled);
 

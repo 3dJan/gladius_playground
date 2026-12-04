@@ -277,7 +277,18 @@ namespace gladius::ui
         }
 
         sameLineAt(columns.trailingX);
-        if ((ImGui::SmallButton(ICON_FA_PLUS) || descSubmitted) && m_newRequirementBuf[0] != '\0')
+        // Nothing to add while the field is empty: disable the button instead of silently
+        // swallowing the click.
+        bool const canAddRequirement = m_newRequirementBuf[0] != '\0';
+        ImGui::BeginDisabled(!canAddRequirement);
+        bool const addClicked = ImGui::SmallButton(ICON_FA_PLUS);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        {
+            ImGui::SetTooltip(canAddRequirement ? "Add requirement"
+                                               : "Type a requirement first");
+        }
+        if ((addClicked || descSubmitted) && canAddRequirement)
         {
             if (m_requirementEdits != nullptr)
             {
