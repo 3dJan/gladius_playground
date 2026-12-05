@@ -23,11 +23,6 @@ namespace gladius::ui
         }
     } // namespace
 
-    ImVec4 railAccentColor()
-    {
-        return ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab);
-    }
-
     ImVec4 railProgressColor()
     {
         return colorOk();

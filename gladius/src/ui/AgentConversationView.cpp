@@ -549,8 +549,9 @@ namespace gladius::ui
                                          ImVec2(1.f, 1.f),
                                          IM_COL32_WHITE,
                                          4.f);
+                // A hovered thumbnail brightens its neutral border; it is clickable, not broken.
                 ImU32 const borderCol = thumbHovered
-                                          ? ImGui::GetColorU32(agentWidgets::accent())
+                                          ? ImGui::GetColorU32(ImGuiCol_Text)
                                           : IM_COL32(255, 255, 255, 55);
                 drawList.AddRect(thumbMin, thumbMax, borderCol, 4.f, 0, thumbHovered ? 2.f : 1.f);
                 if (thumbHovered)

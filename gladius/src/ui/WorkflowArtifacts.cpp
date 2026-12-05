@@ -49,11 +49,6 @@ namespace gladius::ui
             agentWidgets::sectionLabel(icon, label);
         }
 
-        ImVec4 accentColor()
-        {
-            return agentWidgets::accent();
-        }
-
         /// @brief Style the borderless table cells use: they read as text, not input boxes
         void pushFlatInputStyle()
         {
@@ -535,13 +530,15 @@ namespace gladius::ui
                          statusText);
 
         // Letter chip: the draft labels each alternative so a comment can refer to it by letter.
+        // The chip stays neutral: a rejected alternative has to read as rejected, not chosen.
         agentWidgets::drawLetterChip(drawList,
                                      ImVec2(row.max.x - lineHeight * 0.62f,
                                             row.origin.y + lineHeight * 0.62f),
                                      lineHeight * 0.52f,
                                      letter,
-                                     selected ? accentColor()
-                                              : ImGui::GetStyleColorVec4(ImGuiCol_Border));
+                                     variant.status == design::DesignStatus::Rejected
+                                       ? colorError()
+                                       : ImGui::GetStyleColorVec4(ImGuiCol_Border));
 
         char fbBuf[256];
         std::snprintf(fbBuf, sizeof(fbBuf), "%s", variant.userFeedback.c_str());
@@ -662,11 +659,12 @@ namespace gladius::ui
         }
         if (selectedForRecombine)
         {
+            // Same selection colour as the row band, so the dot and the band read as one state.
             ImDrawList & dl = *ImGui::GetWindowDrawList();
             dl.AddCircleFilled(ImVec2(ImGui::GetItemRectMax().x - fontSize * 0.10f,
                                       ImGui::GetItemRectMin().y + fontSize * 0.10f),
                                fontSize * 0.12f,
-                               ImGui::GetColorU32(accentColor()));
+                               ImGui::GetColorU32(selectionColor()));
         }
         ImGui::SameLine();
         if (!configuration.active && ImGui::SmallButton(ICON_FA_BOLT) && !m_readOnly)

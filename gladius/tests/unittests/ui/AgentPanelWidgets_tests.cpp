@@ -60,10 +60,13 @@ namespace gladius::ui::tests
             return ids;
         }
 
-        /// @brief Runs `draw` against a window's draw list, so the handle is measured where the
-        ///        renderer would read it rather than at the call site
+        /// @brief Runs `draw` in one frame, copies out the colour of every vertex it drew, and
+        ///        returns the texture ids the frame bound.
+        /// @details The colours are copied here instead of read later, and off the window's own draw
+        ///          list rather than the frame's draw data: only the list keeps what a frame drew,
+        ///          and the fixture destroys the context when the test ends.
         template <typename Draw>
-        std::vector<ImTextureID> textureIdsInFrame(Draw && draw)
+        std::vector<ImTextureID> textureIdsInFrame(Draw && draw, std::vector<ImU32> & outColors)
         {
             ImGuiIO & io = ImGui::GetIO();
             io.DisplaySize = ImVec2(360.f, 700.f);
@@ -75,18 +78,35 @@ namespace gladius::ui::tests
             target = ImGui::GetWindowDrawList();
             draw(*target);
             ImGui::End();
+            ImGui::Render();
 
+            outColors.clear();
+            for (ImDrawVert const & vert : target->VtxBuffer)
+            {
+                outColors.push_back(vert.col);
+            }
             return boundTextureIds(*target);
+        }
+
+        /// @brief True when any captured vertex carries the RGB hue of `color`
+        bool containsHue(std::vector<ImU32> const & colors, ImU32 color)
+        {
+            ImU32 const hue = color & 0x00FFFFFFu;
+            return std::any_of(colors.begin(), colors.end(), [hue](ImU32 const drawn) {
+                return (drawn & 0x00FFFFFFu) == hue;
+            });
         }
     } // namespace
 
     TEST_F(DrawListFixture, DrawCircularThumb_WithHighTextureHandle_KeepsEveryBit)
     {
+        std::vector<ImU32> colors;
         std::vector<ImTextureID> const ids
           = textureIdsInFrame([](ImDrawList & drawList) {
                 agentWidgets::drawCircularThumb(
                   drawList, ImVec2(32.f, 32.f), 12.f, static_cast<ImTextureID>(kHighHandle));
-            });
+            },
+                              colors);
 
         // The thumb ring is drawn after the image, so the list ends on the unbound id again.
         ASSERT_FALSE(ids.empty());
@@ -98,13 +118,47 @@ namespace gladius::ui::tests
     {
         // The placeholder branch draws filled circles and an icon glyph, so it must not bind a
         // texture. It runs inside a frame because ImGui only initialises a draw list for drawing.
+        std::vector<ImU32> colors;
         std::vector<ImTextureID> const ids
           = textureIdsInFrame([](ImDrawList & drawList) {
                 agentWidgets::drawCircularThumb(drawList, ImVec2(32.f, 32.f), 12.f, 0u);
-            });
+            },
+                              colors);
 
         EXPECT_TRUE(ids.empty() || std::all_of(ids.begin(), ids.end(), [](ImTextureID id) {
             return id == ImTextureID(0);
         }));
+    }
+
+    TEST_F(DrawListFixture, DrawRowBand_WhenSelected_DrawsTheSelectionColourAndNeverTheAccent)
+    {
+        // A selected alternative, configuration or element is a choice, not a failure, so the band
+        // carries the selection colour. The shipped theme accent is red and reads as broken.
+        std::vector<ImU32> colors;
+        textureIdsInFrame([](ImDrawList & drawList) {
+            agentWidgets::drawBand(drawList, ImVec2(4.f, 4.f), ImVec2(120.f, 28.f), true, false);
+        },
+                          colors);
+
+        // Only the hue is compared: ImGui multiplies the fill alpha with the style alpha.
+        ImU32 const accent = ImGui::GetColorU32(ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab));
+        ImU32 const selection = ImGui::GetColorU32(selectionColor());
+        EXPECT_NE(selection, accent) << "the theme accent must not double as the selection colour";
+        EXPECT_TRUE(containsHue(colors, selection));
+        EXPECT_FALSE(containsHue(colors, accent));
+    }
+
+    TEST_F(DrawListFixture, DrawRowBand_WhenOnlyHovered_DrawsNoSignalColour)
+    {
+        // A hover only says where the mouse is, so it stays in the neutral text colour.
+        std::vector<ImU32> colors;
+        textureIdsInFrame([](ImDrawList & drawList) {
+            agentWidgets::drawBand(drawList, ImVec2(4.f, 4.f), ImVec2(120.f, 28.f), false, true);
+        },
+                          colors);
+
+        EXPECT_FALSE(containsHue(colors, ImGui::GetColorU32(colorError())));
+        EXPECT_FALSE(containsHue(colors, ImGui::GetColorU32(colorWarn())));
+        EXPECT_FALSE(containsHue(colors, ImGui::GetColorU32(selectionColor())));
     }
 } // namespace gladius::ui::tests

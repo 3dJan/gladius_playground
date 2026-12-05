@@ -160,9 +160,10 @@ namespace gladius::ui
 
             if (row.hovered)
             {
+                // Neutral hover tint: the accent is red, and a hover is not a failure.
                 drawList.AddRectFilled(ImVec2(textX, row.rowTop),
                                        ImVec2(rightEdgeX, row.rowBottom),
-                                       toU32(railAccentColor(), 0.07f),
+                                       toU32(ImGui::GetStyleColorVec4(ImGuiCol_Text), 0.06f),
                                        style.FrameRounding * 0.5f);
             }
 

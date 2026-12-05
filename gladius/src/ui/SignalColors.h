@@ -17,8 +17,10 @@ namespace gladius::ui
      *          - Blue (@ref colorInfo) is for what the application is doing right now.
      *          Anything that merely reports a setting, a role or a category stays in the normal text
      *          colours and is separated by emphasis, placement or an outlined chip instead of
-     *          colour. The theme accent marks selection (borders, bands, active nodes); it is never
-     *          a text colour.
+     *          colour.
+     *          Selection is no exception: the theme accent is red, so a selection band, border or
+     *          chip painted with it reads as a failure. Selection uses @ref selectionColor instead,
+     *          which is the neutral blue of @ref colorInfo, and no signal colour marks it.
      */
     inline ImVec4 colorOk()
     {
@@ -38,5 +40,14 @@ namespace gladius::ui
     inline ImVec4 colorError()
     {
         return {1.00f, 0.42f, 0.38f, 1.f};
+    }
+
+    /**
+     * @brief Colour of a selection: a band, border or chip that marks what the user picked.
+     * @details Deliberately not the theme accent, which is red and therefore reads as a failure.
+     */
+    inline ImVec4 selectionColor()
+    {
+        return colorInfo();
     }
 } // namespace gladius::ui
