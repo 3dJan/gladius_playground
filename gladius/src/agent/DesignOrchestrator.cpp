@@ -492,6 +492,84 @@ namespace gladius::agent
         /// @brief Frozen leaf function per node, in freeze order
         std::map<std::string, std::string> functionByNode;
 
+        /// @brief Rewrites the root function from the components frozen so far
+        /// @details Recomposing after every freeze keeps the document's main function in sync with
+        ///          the work already accepted, instead of leaving stale geometry until the last
+        ///          component finishes.
+        auto composeMainFromFrozen = [&]() -> std::string
+        {
+            if (!config.composeIntoTargetDocument || m_targetDocument == nullptr
+                || functionByNode.empty())
+            {
+                return {};
+            }
+            std::vector<std::string> frozenNodeIds;
+            frozenNodeIds.reserve(functionByNode.size());
+            for (auto const & [nodeId, functionName] : functionByNode)
+            {
+                frozenNodeIds.push_back(nodeId);
+            }
+            // A cut must be applied after the solid it modifies, so the order comes from the
+            // declared targets rather than from the (arbitrary) freeze order.
+            std::vector<std::string> const orderedIds =
+              orderNodesForIntegration(m_graph, frozenNodeIds);
+
+            std::vector<design::ComposedComponent> components;
+            components.reserve(orderedIds.size());
+            for (auto const & nodeId : orderedIds)
+            {
+                design::ComposedComponent component;
+                component.functionName = functionByNode.at(nodeId);
+                bool compositionFromNode = false;
+                if (auto const * node = m_graph.findNode(nodeId))
+                {
+                    compositionFromNode = node->composition != design::CompositionMode::Union
+                                          || node->blendRadiusMm > 0.0
+                                          || !node->targets.empty();
+                    if (compositionFromNode)
+                    {
+                        component.composition = design::toString(node->composition);
+                        component.blendRadiusMm = node->blendRadiusMm;
+                    }
+                }
+                if (!compositionFromNode)
+                {
+                    // Fall back to the composition declared by the selected variant's interface.
+                    if (auto const active = m_graph.activeConfiguration())
+                    {
+                        if (auto const selected = active->selectedVariants.find(nodeId);
+                            selected != active->selectedVariants.end())
+                        {
+                            if (auto const * variant = m_graph.findVariant(selected->second))
+                            {
+                                for (auto const & interfaceSpec : variant->interfaces)
+                                {
+                                    auto const & spec = interfaceSpec.specification;
+                                    if (!spec.contains("composition")
+                                        || !spec["composition"].is_object())
+                                    {
+                                        continue;
+                                    }
+                                    auto const & composition = spec["composition"];
+                                    component.composition = composition.value("mode", "union");
+                                    component.blendRadiusMm =
+                                      composition.value("blendRadiusMm", 0.0);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                components.push_back(std::move(component));
+            }
+            std::string composeError;
+            if (!design::composeMain3FromInterfaces(*m_targetDocument, components, composeError))
+            {
+                return "Integration composition failed: " + composeError;
+            }
+            return {};
+        };
+
         for (auto const & task : tasks)
         {
             taskById[task.nodeId] = task;
@@ -694,6 +772,11 @@ namespace gladius::agent
                         }
                     }
                 }
+                if (auto const composeError = composeMainFromFrozen(); !composeError.empty())
+                {
+                    result.error = composeError;
+                    return result;
+                }
                 continue;
             }
 
@@ -718,76 +801,6 @@ namespace gladius::agent
             ++result.redesigns;
             retryFeedback[nodeId] = verdict.reason;
             pending.push_back(nodeId);
-        }
-
-        if (config.composeIntoTargetDocument && m_targetDocument != nullptr
-            && !functionByNode.empty())
-        {
-            std::vector<std::string> frozenNodeIds;
-            frozenNodeIds.reserve(functionByNode.size());
-            for (auto const & [nodeId, functionName] : functionByNode)
-            {
-                frozenNodeIds.push_back(nodeId);
-            }
-            // A cut must be applied after the solid it modifies, so the order comes from the
-            // declared targets rather than from the (arbitrary) freeze order.
-            std::vector<std::string> const orderedIds =
-              orderNodesForIntegration(m_graph, frozenNodeIds);
-
-            std::vector<design::ComposedComponent> components;
-            components.reserve(orderedIds.size());
-            for (auto const & nodeId : orderedIds)
-            {
-                design::ComposedComponent component;
-                component.functionName = functionByNode.at(nodeId);
-                bool compositionFromNode = false;
-                if (auto const * node = m_graph.findNode(nodeId))
-                {
-                    compositionFromNode = node->composition != design::CompositionMode::Union
-                                          || node->blendRadiusMm > 0.0
-                                          || !node->targets.empty();
-                    if (compositionFromNode)
-                    {
-                        component.composition = design::toString(node->composition);
-                        component.blendRadiusMm = node->blendRadiusMm;
-                    }
-                }
-                if (!compositionFromNode)
-                {
-                    // Fall back to the composition declared by the selected variant's interface.
-                    if (auto const active = m_graph.activeConfiguration())
-                    {
-                        if (auto const selected = active->selectedVariants.find(nodeId);
-                            selected != active->selectedVariants.end())
-                        {
-                            if (auto const * variant = m_graph.findVariant(selected->second))
-                            {
-                                for (auto const & interfaceSpec : variant->interfaces)
-                                {
-                                    auto const & spec = interfaceSpec.specification;
-                                    if (!spec.contains("composition")
-                                        || !spec["composition"].is_object())
-                                    {
-                                        continue;
-                                    }
-                                    auto const & composition = spec["composition"];
-                                    component.composition = composition.value("mode", "union");
-                                    component.blendRadiusMm =
-                                      composition.value("blendRadiusMm", 0.0);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                components.push_back(std::move(component));
-            }
-            std::string composeError;
-            if (!design::composeMain3FromInterfaces(*m_targetDocument, components, composeError))
-            {
-                result.error = "Integration composition failed: " + composeError;
-                return result;
-            }
         }
 
         result.completed = true;

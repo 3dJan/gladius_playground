@@ -1,5 +1,6 @@
 #include "Document.h"
 #include "EventLogger.h"
+#include "ExpressionToGraphConverter.h"
 #include "agent/DesignOrchestrator.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
@@ -247,6 +248,78 @@ namespace gladius::agent::tests
         ASSERT_TRUE(design::composeMain3Union(targetDoc, {fnA, fnB}, err)) << err;
         auto const facts = design::collectRenderabilityFacts(&targetDoc);
         EXPECT_TRUE(facts.isRenderable()) << facts.blockersAsText();
+    }
+
+    TEST(DesignOrchestrator_IncrementalComposition, MainReferencesFrozenComponentBeforeNextLeafRuns)
+    {
+        // Arrange: two independent components, each merging a seeded scratch function
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const firstId = graph.addNode(design::DesignNodeType::Component, "First");
+        auto const secondId = graph.addNode(design::DesignNodeType::Component, "Second");
+
+        std::string firstImported;
+        bool mainReferencedFirstDuringSecondLeaf = false;
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(
+          [&](ComponentTask const & task,
+              std::size_t,
+              std::string const &,
+              design::DesignGraph &,
+              design::TodoStore &,
+              io::CancellationToken const &)
+          {
+              LeafExecutionOutcome outcome = makePassingOutcome(task.nodeId);
+              design::ScratchComponentDocument scratch(logger, nullptr);
+              std::string err;
+              if (!scratch.initialize(err))
+              {
+                  outcome.scratchValidation.passed = false;
+                  outcome.scratchValidation.error = err;
+                  return outcome;
+              }
+              if (!firstImported.empty() && targetDoc.getAssembly() != nullptr)
+              {
+                  auto const snippet = ExpressionToGraphConverter::convertProgramToSnippet(
+                    *targetDoc.getAssembly());
+                  mainReferencedFirstDuringSecondLeaf =
+                    snippet.find(firstImported) != std::string::npos;
+              }
+              if (!scratch.mergeInto(targetDoc, "", outcome.importedFunctionName, err))
+              {
+                  outcome.scratchValidation.passed = false;
+                  outcome.scratchValidation.error = err;
+                  return outcome;
+              }
+              if (task.nodeId == firstId)
+              {
+                  firstImported = outcome.importedFunctionName;
+              }
+              return outcome;
+          });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = true;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run(
+          {ComponentTask{.nodeId = firstId}, ComponentTask{.nodeId = secondId}}, cfg, cancellation);
+
+        // Assert: main was recomposed after the first freeze, before the second leaf started
+        ASSERT_TRUE(result.completed) << result.error;
+        ASSERT_EQ(result.importedFunctions.size(), 2u);
+        EXPECT_TRUE(mainReferencedFirstDuringSecondLeaf);
+        auto const finalSnippet =
+          ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+        for (auto const & fnName : result.importedFunctions)
+        {
+            EXPECT_NE(finalSnippet.find(fnName), std::string::npos) << fnName;
+        }
     }
 
     TEST(AddFunction_DepthGuard, RequiresJustificationAtDepth4AndRefusesAtDepth6)
