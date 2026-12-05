@@ -286,6 +286,7 @@ ratio, bridge span) with per-rule enable flags and severities (`error`, `warning
 
 | Id | Family | Notes |
 |---|---|---|
+| `unconstrained-default` | unconstrained | Concept design: every rule is disabled and printability metrics are not measured at all |
 | `fdm-default` | extrusion | Supports assumed; bridge-span and overhang checks are advisory |
 | `lpbf-default` | powder-bed | No supports: overhangs block; trapped-powder and evacuation-opening checks are hard failures |
 | `sls-pa12-default` | powder-bed | Same powder-bed rule shape with polymer (PA12) limits |
@@ -294,6 +295,16 @@ ratio, bridge span) with per-rule enable flags and severities (`error`, `warning
 Powder-bed processes (L-PBF, SLS) additionally measure **trapped powder volume** and the **smallest
 evacuation opening** of closed cavities from the sliced SDF planes; a fully sealed cavity with no vent
 is a blocking violation.
+
+### Designing without manufacturing constraints
+
+When a model is explored purely as a shape, select the `unconstrained-default` rule set (or call
+`set_manufacturing_process` with `process: "unconstrained"`). No DfAM rule is evaluated, so nothing a
+rule reports can block `finish_design`, and the slice-based printability analysis is skipped
+entirely instead of being measured and then ignored. `check_printability` reports
+`analysisSkipped: true` so "not measured" is never confused with "measured and clean". Geometry,
+bounding box, interface and visual gates still run, and the limits stay editable in the rule set so a
+single check can be switched back on without entering new numbers.
 
 ### Adjusting the rules
 

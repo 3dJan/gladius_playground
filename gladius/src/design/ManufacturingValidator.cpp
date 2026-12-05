@@ -510,6 +510,57 @@ namespace gladius::design
 
             applyFindingsToReport(report, evaluateRules(report, ruleSet));
         }
+
+        /**
+         * @brief Samples the validation slice stack and folds it into the report
+         * @details The 24-plane pass dominates the cost of a document analysis, so it is only run for
+         *          rule sets that actually compare against the metrics it produces.
+         */
+        void sampleValidationSlices(Document & document,
+                                    ManufacturingReport & report,
+                                    ManufacturingRuleSet const & ruleSet)
+        {
+            constexpr std::size_t kValidationSliceCount = 24u;
+            constexpr int kValidationGridResolution = 192;
+            float const margin = 1.0f;
+            float4 const clippingArea{
+              static_cast<float>(report.boundingBoxMin[0]) - margin,
+              static_cast<float>(report.boundingBoxMin[1]) - margin,
+              static_cast<float>(report.boundingBoxMax[0]) + margin,
+              static_cast<float>(report.boundingBoxMax[1]) + margin};
+
+            std::vector<slicer::SdfGrid> slices;
+            std::vector<float> sliceHeights;
+            slices.reserve(kValidationSliceCount);
+            sliceHeights.reserve(kValidationSliceCount);
+
+            for (std::size_t i = 0; i < kValidationSliceCount; ++i)
+            {
+                float const t = (static_cast<float>(i) + 0.5f) /
+                                static_cast<float>(kValidationSliceCount);
+                float const z =
+                  static_cast<float>(report.boundingBoxMin[2]) + t * static_cast<float>(report.dimensionsMm[2]);
+                auto grid = document.sampleSdfSlice(
+                  z, clippingArea, kValidationGridResolution, kValidationGridResolution);
+                if (!grid.has_value())
+                {
+                    slices.clear();
+                    break;
+                }
+                slices.push_back(std::move(*grid));
+                sliceHeights.push_back(z);
+            }
+
+            if (!slices.empty())
+            {
+                evaluateSdfSlices(slices,
+                                  sliceHeights,
+                                  report.boundingBoxMin,
+                                  report.boundingBoxMax,
+                                  ruleSet,
+                                  report);
+            }
+        }
     } // namespace
 
     nlohmann::json ManufacturingReport::toJson() const
@@ -689,47 +740,20 @@ namespace gladius::design
             report.withinBuildVolume = report.dimensionsMm[0] <= effectiveRuleSet.limits.maxBuildVolumeMm[0]
                                        && report.dimensionsMm[1] <= effectiveRuleSet.limits.maxBuildVolumeMm[1]
                                        && report.dimensionsMm[2] <= effectiveRuleSet.limits.maxBuildVolumeMm[2];
+            // The sampling pass is wrapped so a compute-backend failure can never escape as an
+            // exception, whichever rule set is active.
             try
             {
-                constexpr std::size_t kValidationSliceCount = 24u;
-                constexpr int kValidationGridResolution = 192;
-                float const margin = 1.0f;
-                float4 const clippingArea{
-                  static_cast<float>(report.boundingBoxMin[0]) - margin,
-                  static_cast<float>(report.boundingBoxMin[1]) - margin,
-                  static_cast<float>(report.boundingBoxMax[0]) + margin,
-                  static_cast<float>(report.boundingBoxMax[1]) + margin};
-
-                std::vector<slicer::SdfGrid> slices;
-                std::vector<float> sliceHeights;
-                slices.reserve(kValidationSliceCount);
-                sliceHeights.reserve(kValidationSliceCount);
-
-                for (std::size_t i = 0; i < kValidationSliceCount; ++i)
+                if (effectiveRuleSet.isUnconstrained())
                 {
-                    float const t = (static_cast<float>(i) + 0.5f) /
-                                    static_cast<float>(kValidationSliceCount);
-                    float const z = static_cast<float>(report.boundingBoxMin[2]) +
-                                    t * static_cast<float>(report.dimensionsMm[2]);
-                    auto grid = document.sampleSdfSlice(
-                      z, clippingArea, kValidationGridResolution, kValidationGridResolution);
-                    if (!grid.has_value())
-                    {
-                        slices.clear();
-                        break;
-                    }
-                    slices.push_back(std::move(*grid));
-                    sliceHeights.push_back(z);
+                    // Concept design carries no DfAM limits, so the slice stack and mesh metric
+                    // passes that exist only to measure them are skipped entirely.
+                    report.passedChecks.push_back(
+                      "Unconstrained rule set: printability metrics were not measured");
                 }
-
-                if (!slices.empty())
+                else
                 {
-                    evaluateSdfSlices(slices,
-                                      sliceHeights,
-                                      report.boundingBoxMin,
-                                      report.boundingBoxMax,
-                                      effectiveRuleSet,
-                                      report);
+                    sampleValidationSlices(document, report, effectiveRuleSet);
                 }
             }
             catch (std::exception const & ex)
@@ -743,7 +767,7 @@ namespace gladius::design
             applyFindingsToReport(report, evaluateRules(report, effectiveRuleSet));
         }
 
-        if (!report.hasSdfPlaneMetrics)
+        if (!report.hasSdfPlaneMetrics && !effectiveRuleSet.isUnconstrained())
         {
             bool const hasUnavailableWarning =
               std::any_of(report.warnings.begin(), report.warnings.end(), [](std::string const & warning)
@@ -774,6 +798,12 @@ namespace gladius::design
             {
                 return *found;
             }
+        }
+        // Without a catalogue a preset can only be honoured by its id, so a concept-design id has to
+        // degrade to "no rules" rather than silently picking up the legacy default limits.
+        if (std::string_view{graph.ruleSetId()} == kUnconstrainedRuleSetId)
+        {
+            return buildUnconstrainedRuleSet();
         }
         return ruleSetFromLimits(graph.printabilityLimits());
     }

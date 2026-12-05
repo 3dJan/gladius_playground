@@ -1,6 +1,30 @@
 {
   "ruleSets": [
     {
+      "id": "unconstrained-default",
+      "displayName": "No constraints (concept design)",
+      "family": "unconstrained",
+      "limits": {
+        "maxBuildVolumeMm": [1000.0, 1000.0, 1000.0],
+        "minWallThicknessMm": 0.0,
+        "maxOverhangAngleDeg": 90.0,
+        "maxUnsupportedOverhangRatio": 1.0,
+        "maxBridgeLengthMm": 1000.0,
+        "minClearanceMm": 0.0,
+        "bedZ_ToleranceMm": 0.5,
+        "maxTrappedPowderVolumeMm3": 0.0,
+        "minEvacuationOpeningAreaMm2": 0.0
+      },
+      "rules": [
+        { "id": "build-volume", "severity": "error", "enabled": false },
+        { "id": "wall-thickness", "severity": "warning", "enabled": false },
+        { "id": "overhang-ratio", "severity": "warning", "enabled": false },
+        { "id": "bridge-span", "severity": "warning", "enabled": false },
+        { "id": "trapped-powder", "severity": "warning", "enabled": false },
+        { "id": "evacuation-opening", "severity": "warning", "enabled": false }
+      ]
+    },
+    {
       "id": "fdm-default",
       "displayName": "FDM (filament)",
       "family": "extrusion",

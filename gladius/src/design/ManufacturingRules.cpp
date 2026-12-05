@@ -274,6 +274,12 @@ namespace gladius::design
                 rules.push_back(RuleSpec{ruleId, severity, entry.value("enabled", true)});
             }
         }
+        // A set whose every rule is disabled is a concept-design set whatever it calls itself, so a
+        // graph keeps that choice even when the catalogue is not reachable.
+        if (std::none_of(rules.begin(), rules.end(), [](RuleSpec const & r) { return r.enabled; }))
+        {
+            family = "unconstrained";
+        }
         return !rules.empty();
     }
 
@@ -283,9 +289,34 @@ namespace gladius::design
         return it != rules.end() ? &*it : nullptr;
     }
 
+    ManufacturingRuleSet buildUnconstrainedRuleSet()
+    {
+        // The nominal limits are wide but real: they keep the panel editable and the report numeric
+        // while no rule is enabled, so switching one check back on needs no new numbers.
+        ManufacturingRuleSet set;
+        set.id = kUnconstrainedRuleSetId;
+        set.displayName = "No constraints (concept design)";
+        set.family = "unconstrained";
+        set.limits = PrintabilityLimits{.maxBuildVolumeMm = {1000.0, 1000.0, 1000.0},
+                                        .minWallThicknessMm = 0.0,
+                                        .maxOverhangAngleDeg = 90.0,
+                                        .maxUnsupportedOverhangRatio = 1.0,
+                                        .maxBridgeLengthMm = 1000.0,
+                                        .minClearanceMm = 0.0,
+                                        .minEvacuationOpeningAreaMm2 = 0.0};
+        set.rules = {RuleSpec{"build-volume", RuleSeverity::Error, false},
+                     RuleSpec{"wall-thickness", RuleSeverity::Warning, false},
+                     RuleSpec{"overhang-ratio", RuleSeverity::Warning, false},
+                     RuleSpec{"bridge-span", RuleSeverity::Warning, false},
+                     RuleSpec{"trapped-powder", RuleSeverity::Warning, false},
+                     RuleSpec{"evacuation-opening", RuleSeverity::Warning, false}};
+        return set;
+    }
+
     ManufacturingRuleCatalog buildBaselineRuleCatalogue()
     {
         ManufacturingRuleCatalog catalogue;
+        catalogue.upsert(buildUnconstrainedRuleSet());
         catalogue.upsert(makeRuleSet("fdm-default",
                                      "FDM (filament)",
                                      "extrusion",
@@ -309,6 +340,8 @@ namespace gladius::design
     {
         switch (process)
         {
+        case ManufacturingProcess::None:
+            return kUnconstrainedRuleSetId;
         case ManufacturingProcess::DMLS_AlSi10Mg:
             return "lpbf-default";
         case ManufacturingProcess::SLS_PA12:

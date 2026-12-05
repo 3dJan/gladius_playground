@@ -364,25 +364,42 @@ namespace gladius::ui
         auto const ruleSet = design::ManufacturingValidator::resolveRuleSet(m_graph, &m_manufacturingRules);
         snap.manufacturingConstraints = "Active DfAM rule set: " + ruleSet.id + " (" + ruleSet.displayName
                                        + ", family=" + ruleSet.family + ")\n";
-        for (auto const & rule : ruleSet.rules)
+        if (ruleSet.isUnconstrained())
         {
-            snap.manufacturingConstraints += "- " + rule.id + ": "
-                                             + (rule.enabled ? design::ruleSeverityName(rule.severity)
-                                                              : std::string{"disabled"})
-                                             + "\n";
+            // Listing disabled rules would only invite the agent to "fix" constraints that do not
+            // exist; state plainly that nothing is being measured instead.
+            snap.manufacturingConstraints =
+              "Active DfAM rule set: " + ruleSet.id
+              + " (No constraints): this design carries no manufacturing limits. Printability metrics "
+                "are not measured and no DfAM rule can block finish_design. Geometry, bounds, interface "
+                "and visual gates still apply.\n"
+                "Switch back to a process rule set with set_manufacturing_process when the design has to\n"
+                "be manufactured.\n";
         }
-        snap.manufacturingConstraints +=
-          "- limits: minWallThickness=" + std::to_string(ruleSet.limits.minWallThicknessMm)
-          + "mm, maxUnsupportedOverhangRatio=" + std::to_string(ruleSet.limits.maxUnsupportedOverhangRatio)
-          + ", maxBridgeLength=" + std::to_string(ruleSet.limits.maxBridgeLengthMm) + "mm";
-        if (ruleSet.isPowderBed())
+        else
         {
-            snap.manufacturingConstraints += ", maxTrappedPowderVolume="
-                                             + std::to_string(ruleSet.limits.maxTrappedPowderVolumeMm3)
-                                             + "mm3, minEvacuationOpeningArea="
-                                             + std::to_string(ruleSet.limits.minEvacuationOpeningAreaMm2) + "mm2";
+            for (auto const & rule : ruleSet.rules)
+            {
+                snap.manufacturingConstraints += "- " + rule.id + ": "
+                                                 + (rule.enabled ? design::ruleSeverityName(rule.severity)
+                                                                 : std::string{"disabled"})
+                                                 + "\n";
+            }
+            snap.manufacturingConstraints +=
+              "- limits: minWallThickness=" + std::to_string(ruleSet.limits.minWallThicknessMm)
+              + "mm, maxUnsupportedOverhangRatio=" + std::to_string(ruleSet.limits.maxUnsupportedOverhangRatio)
+              + ", maxBridgeLength=" + std::to_string(ruleSet.limits.maxBridgeLengthMm) + "mm";
+            if (ruleSet.isPowderBed())
+            {
+                snap.manufacturingConstraints += ", maxTrappedPowderVolume="
+                                                 + std::to_string(ruleSet.limits.maxTrappedPowderVolumeMm3)
+                                                 + "mm3, minEvacuationOpeningArea="
+                                                 + std::to_string(ruleSet.limits.minEvacuationOpeningAreaMm2)
+                                                 + "mm2";
+            }
+            snap.manufacturingConstraints +=
+              "\nAdjust via set_manufacturing_rules (per graph) or the Manufacturing Rules panel.\n";
         }
-        snap.manufacturingConstraints += "\nAdjust via set_manufacturing_rules (per graph) or the Manufacturing Rules panel.\n";
         snap.availableSkillsSummary = m_skills.summarizeForPrompt();
         snap.todoSummary = m_todos.summarize();
         publishUiSnapshot();

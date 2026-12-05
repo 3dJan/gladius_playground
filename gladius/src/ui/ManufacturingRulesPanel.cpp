@@ -87,6 +87,12 @@ namespace gladius::ui
             }
         }
         ImGui::Text("Family: %s   Active in design: %s", m_working.family.c_str(), activeId.c_str());
+        if (m_working.isUnconstrained())
+        {
+            ImGui::TextWrapped(
+              "No constraints: no DfAM rule is checked and printability metrics are not measured. "
+              "Enable a rule below to start validating against it.");
+        }
 
         // --- Rules -------------------------------------------------------------------------
         if (ImGui::BeginTable("rules", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg))

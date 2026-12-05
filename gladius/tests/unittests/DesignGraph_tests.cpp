@@ -680,4 +680,26 @@ namespace gladius::design::tests
         EXPECT_DOUBLE_EQ(graph.printabilityLimits().minWallThicknessMm, 0.9);
         EXPECT_DOUBLE_EQ(graph.printabilityLimits().maxUnsupportedOverhangRatio, 1.0);
     }
+
+    TEST(DesignTools, SetManufacturingProcess_Unconstrained_SelectsTheUnconstrainedRuleSet)
+    {
+        // Arrange
+        DesignGraph graph;
+        DesignCatalogue catalogue;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        DesignToolContext ctx{graph, catalogue, tx, checkpoints};
+        tools::ToolRegistry registry;
+        registerDesignTools(registry, ctx, DesignToolSurface::Full);
+        auto tool = registry.getTool("set_manufacturing_process");
+        ASSERT_NE(tool, nullptr);
+
+        // Act
+        auto const res = coro::sync_wait(tool->execute({{"process", "unconstrained"}}, io::CancellationToken{}));
+
+        // Assert
+        EXPECT_TRUE(res["success"].get<bool>());
+        EXPECT_EQ(graph.manufacturingProcess(), ManufacturingProcess::None);
+        EXPECT_EQ(graph.ruleSetId(), "unconstrained-default");
+    }
 } // namespace gladius::design::tests
