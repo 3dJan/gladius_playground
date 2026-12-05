@@ -243,6 +243,15 @@ namespace gladius::agent
         if (choice.contains("message") && choice["message"].is_object())
         {
             auto const & msg = choice["message"];
+            if (msg.contains("reasoning_content") && msg["reasoning_content"].is_string())
+            {
+                resp.reasoning = msg["reasoning_content"].get<std::string>();
+            }
+            else if (msg.contains("reasoning") && msg["reasoning"].is_string())
+            {
+                resp.reasoning = msg["reasoning"].get<std::string>();
+            }
+            resp.timing.thinkingChars += resp.reasoning.size();
             if (msg.contains("content") && msg["content"].is_string())
             {
                 resp.text = msg["content"].get<std::string>();
@@ -384,7 +393,9 @@ namespace gladius::agent
               if (delta.contains("reasoning_content") && delta["reasoning_content"].is_string())
               {
                   // Local reasoning servers expose the chain of thought on this field.
-                  resp.timing.thinkingChars += delta["reasoning_content"].get<std::string>().size();
+                  std::string const piece = delta["reasoning_content"].get<std::string>();
+                  resp.reasoning += piece;
+                  resp.timing.thinkingChars += piece.size();
                   watch.onToken(resp.timing);
               }
               if (delta.contains("content") && delta["content"].is_string())

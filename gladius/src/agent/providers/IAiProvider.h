@@ -150,6 +150,9 @@ namespace gladius::agent
         std::string providerName;
         /// @brief Measured by the provider; zero when the endpoint path does not instrument it
         CompletionTiming timing;
+        /// @brief Hidden reasoning the model emitted before its answer
+        /// @details Diagnostics only: it is never fed back into the conversation sent to the model.
+        std::string reasoning;
     };
 
     /// @brief Streaming text delta callback

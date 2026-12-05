@@ -406,6 +406,7 @@ namespace gladius::ui
             if (ImGui::SmallButton("Clear log"))
             {
                 m_activityLog.clear();
+                m_reasoningLog.clear();
             }
 
             ImGui::Text("Model: %s",
@@ -450,6 +451,12 @@ namespace gladius::ui
                         }
                     }
                 }
+                for (std::size_t idx = 0; idx < m_reasoningLog.size(); ++idx)
+                {
+                    ImGui::PushID(static_cast<int>(idx));
+                    ImGui::TextWrapped("[Reasoning %zu] %s", idx + 1, m_reasoningLog[idx].c_str());
+                    ImGui::PopID();
+                }
             }
         }
     }
@@ -485,6 +492,10 @@ namespace gladius::ui
                     trace += "[ToolResult] " + tr->callId + ": " + tr->value.dump() + "\n";
                 }
             }
+        }
+        for (std::size_t idx = 0; idx < m_reasoningLog.size(); ++idx)
+        {
+            trace += "[Reasoning " + std::to_string(idx + 1) + "] " + m_reasoningLog[idx] + "\n";
         }
         if (!m_lastError.empty())
         {

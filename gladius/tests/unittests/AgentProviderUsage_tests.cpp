@@ -218,6 +218,7 @@ namespace gladius::agent::tests
         EXPECT_GE(resp.timing.totalMs, resp.timing.firstContentMs);
         EXPECT_EQ(resp.timing.streamEvents, frameCount);
         EXPECT_EQ(resp.timing.thinkingChars, std::string{"reasoning"}.size());
+        EXPECT_EQ(resp.reasoning, "reasoning");
         EXPECT_EQ(resp.timing.toolJsonChars, std::string{R"({"a":1})"}.size());
         EXPECT_EQ(resp.timing.textChars, 0u);
     }
@@ -264,7 +265,44 @@ namespace gladius::agent::tests
         EXPECT_GT(resp.timing.ttftMs, 0);
         EXPECT_GE(resp.timing.totalMs, resp.timing.ttftMs);
         EXPECT_EQ(resp.timing.thinkingChars, std::string{"thoughts"}.size());
+        EXPECT_EQ(resp.reasoning, "thoughts");
         EXPECT_EQ(resp.timing.textChars, std::string{"hi"}.size());
+    }
+
+    TEST(OpenAiProvider, NonStreamingReasoning_CapturedFromMessage)
+    {
+        constexpr char const * json =
+          R"({"choices":[{"index":0,"finish_reason":"stop",
+              "message":{"role":"assistant","content":"done","reasoning_content":"thoughts"}}]})";
+        auto transport =
+          std::make_shared<MockTransport>(json, std::vector<std::pair<std::string, std::string>>{});
+        ProviderConfig cfg;
+        cfg.stream = false;
+        OpenAiProvider provider{cfg, transport};
+
+        auto const resp = coro::sync_wait(provider.complete(simpleRequest(), nullptr, {}));
+
+        ASSERT_TRUE(resp.success) << resp.error;
+        EXPECT_EQ(resp.text, "done");
+        EXPECT_EQ(resp.reasoning, "thoughts");
+    }
+
+    TEST(AnthropicProvider, NonStreamingReasoning_CapturedFromThinkingBlock)
+    {
+        constexpr char const * json =
+          R"({"content":[{"type":"thinking","thinking":"reasoning"},{"type":"text","text":"done"}],
+              "stop_reason":"end_turn"})";
+        auto transport =
+          std::make_shared<MockTransport>(json, std::vector<std::pair<std::string, std::string>>{});
+        ProviderConfig cfg;
+        cfg.stream = false;
+        AnthropicProvider provider{cfg, transport};
+
+        auto const resp = coro::sync_wait(provider.complete(simpleRequest(), nullptr, {}));
+
+        ASSERT_TRUE(resp.success) << resp.error;
+        EXPECT_EQ(resp.text, "done");
+        EXPECT_EQ(resp.reasoning, "reasoning");
     }
 
     TEST(FallbackProvider, SuccessfulCandidate_StampsProviderLabel)

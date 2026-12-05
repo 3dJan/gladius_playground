@@ -18,6 +18,12 @@ namespace gladius::agent
         std::string text;
     };
 
+    /// @brief Hidden model reasoning emitted before an answer; developer diagnostics only
+    struct ReasoningEvent
+    {
+        std::string text;
+    };
+
     struct ToolCallStartedEvent
     {
         std::string callId;
@@ -104,6 +110,7 @@ namespace gladius::agent
     };
 
     using AgentEvent = std::variant<TextDeltaEvent,
+                                    ReasoningEvent,
                                     ToolCallStartedEvent,
                                     ToolCallCompletedEvent,
                                     ImageGeneratedEvent,

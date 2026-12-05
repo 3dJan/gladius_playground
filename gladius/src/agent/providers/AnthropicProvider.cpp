@@ -271,7 +271,9 @@ namespace gladius::agent
                 }
                 else if (type == "thinking")
                 {
-                    resp.timing.thinkingChars += block.value("thinking", std::string{}).size();
+                    std::string const thinking = block.value("thinking", std::string{});
+                    resp.reasoning += thinking;
+                    resp.timing.thinkingChars += thinking.size();
                 }
                 else if (type == "tool_use")
                 {
@@ -413,7 +415,9 @@ namespace gladius::agent
                   }
                   else if (deltaType == "thinking_delta")
                   {
-                      resp.timing.thinkingChars += delta.value("thinking", std::string{}).size();
+                      std::string const piece = delta.value("thinking", std::string{});
+                      resp.reasoning += piece;
+                      resp.timing.thinkingChars += piece.size();
                       watch.onToken(resp.timing);
                   }
                   else if (deltaType == "input_json_delta")

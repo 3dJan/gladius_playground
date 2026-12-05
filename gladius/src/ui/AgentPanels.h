@@ -614,6 +614,8 @@ namespace gladius::ui
         std::string m_activeToolName;
         std::chrono::steady_clock::time_point m_runStartTime;
         std::vector<ActivityEntry> m_activityLog;
+        /// @brief Hidden model reasoning from every agent loop in the run, in arrival order
+        std::vector<std::string> m_reasoningLog;
         std::vector<PendingImageAttachment> m_pendingImages;
         std::unordered_map<std::string, CachedTexture> m_previewTextures;
         /// @brief Steers the run ended without applying; set by the run thread, read by the UI

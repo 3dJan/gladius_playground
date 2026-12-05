@@ -641,6 +641,10 @@ namespace gladius::agent
                 }
                 m_emptyCompletionRetries = 0;
 
+                if (!response.reasoning.empty())
+                {
+                    m_eventQueue.push(ReasoningEvent{response.reasoning});
+                }
                 m_conversation.appendAssistant(response.text, response.toolCalls);
                 rememberAssistantText(response.text);
 

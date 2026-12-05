@@ -163,6 +163,15 @@ namespace gladius::ui
             {
                 m_streamingBuffer += td->text;
             }
+            else if (auto const * re = std::get_if<agent::ReasoningEvent>(&ev))
+            {
+                constexpr std::size_t kMaxReasoningEntries = 200;
+                if (m_reasoningLog.size() >= kMaxReasoningEntries)
+                {
+                    m_reasoningLog.erase(m_reasoningLog.begin());
+                }
+                m_reasoningLog.push_back(re->text);
+            }
             else if (auto const * ts = std::get_if<agent::ToolCallStartedEvent>(&ev))
             {
                 m_activeToolName = ts->name;

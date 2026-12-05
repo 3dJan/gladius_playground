@@ -106,6 +106,51 @@ namespace gladius::agent::tests
         EXPECT_FALSE(events.empty());
     }
 
+    TEST(AgentLoop, Run_ResponseWithReasoning_PublishesReasoningEvent)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+        ScriptedProvider provider;
+        CompletionResponse first{"Done", {}, "stop", true, ""};
+        first.reasoning = "hidden thoughts";
+        provider.responses.push(std::move(first));
+
+        Conversation conv;
+        conv.appendUserText("Design a lamp");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: reasoning reaches the event stream but not the conversation sent back
+        EXPECT_TRUE(res.completed);
+        bool sawReasoning = false;
+        for (auto const & ev : queue.drain())
+        {
+            if (auto const * reasoning = std::get_if<ReasoningEvent>(&ev))
+            {
+                sawReasoning = true;
+                EXPECT_EQ(reasoning->text, "hidden thoughts");
+            }
+        }
+        EXPECT_TRUE(sawReasoning);
+        for (auto const & msg : conv.messages())
+        {
+            for (auto const & part : msg.parts)
+            {
+                EXPECT_FALSE(std::holds_alternative<TextContent>(part)
+                             && std::get<TextContent>(part).text == "hidden thoughts");
+            }
+        }
+    }
+
     TEST(AgentLoop, Run_DesignAlreadyComplete_KeepsIteratingFollowUpRequest)
     {
         // Arrange
