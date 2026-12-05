@@ -37,7 +37,8 @@ namespace gladius::agent
     [[nodiscard]] std::string requirementsPhaseGate(design::DesignGraph const & graph,
                                                     design::TodoStore const & todos);
 
-    /// @brief Empty when every leaf has a variant, an interface, and a scoped checklist entry
+    /// @brief Empty when every leaf has a variant and a scoped checklist entry, plus an interface
+    ///        once the design has more than one leaf (a single leaf has nothing to mate with)
     [[nodiscard]] std::string decompositionPhaseGate(design::DesignGraph const & graph,
                                                      design::TodoStore const & todos);
 

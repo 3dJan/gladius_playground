@@ -46,6 +46,21 @@ namespace gladius::agent::bench::tests
             {
                 ++calls;
                 m_lastToolCount = request.tools.size();
+                m_lastRequestText = request.systemPrompt;
+                for (auto const & msg : request.messages)
+                {
+                    for (auto const & part : msg.parts)
+                    {
+                        if (auto const * text = std::get_if<TextContent>(&part))
+                        {
+                            m_lastRequestText += "\n" + text->text;
+                        }
+                    }
+                }
+                if (m_requestLog != nullptr)
+                {
+                    m_requestLog->push_back(m_lastRequestText);
+                }
                 if (turns.empty())
                 {
                     co_return CompletionResponse{"Done", {}, "stop", true, "", {}, scriptedUsage, m_label};
@@ -62,9 +77,22 @@ namespace gladius::agent::bench::tests
                 return m_lastToolCount;
             }
 
+            [[nodiscard]] std::string const & lastRequestText() const noexcept
+            {
+                return m_lastRequestText;
+            }
+
+            /// @brief Keeps every request text in an external log that outlives the provider
+            void setRequestLog(std::vector<std::string> * log) noexcept
+            {
+                m_requestLog = log;
+            }
+
           private:
             std::string m_label;
             std::size_t m_lastToolCount = 0;
+            std::string m_lastRequestText;
+            std::vector<std::string> * m_requestLog = nullptr;
         };
 
         /// @brief Returns a fixed judge answer
@@ -543,6 +571,72 @@ namespace gladius::agent::bench::tests
         collector.collectFrom(host, result, 0u);
         EXPECT_EQ(collector.metrics().effectiveTopology, "hierarchical");
         EXPECT_EQ(collector.metrics().subAgentRuns, result.subAgentRuns);
+    }
+
+    TEST(AgentBenchHarness, HierarchicalTopology_TrivialPrimitive_AssignsOnlyTheActiveVariant)
+    {
+        // Arrange: one leaf offering two principles, with the detailed one selected
+        BenchRunConfig config;
+        config.topology = "hierarchical";
+        UserLibrarySandbox sandbox{std::filesystem::temp_directory_path() /
+                                   "gladius_agent_bench_active_variant_library"};
+        HeadlessAgentHost host{config};
+        auto const availability = host.initialize();
+        if (!availability.available)
+        {
+            GTEST_SKIP() << availability.reason;
+        }
+
+        auto decompositionProvider = std::make_unique<ScriptedProvider>("decomposition");
+        decompositionProvider->turns.push(CompletionResponse{
+          "Create the leaf.",
+          {ToolCall{"d1", "add_function", {{"name", "Body"}, {"type", "component"}}}},
+          "tool_calls",
+          true,
+          ""});
+        decompositionProvider->turns.push(CompletionResponse{
+          "Offer two principles and pick the detailed one.",
+          {ToolCall{"d2",
+                    "create_variant",
+                    {{"nodeId", "node_1"}, {"name", "Analytic"}, {"fidelity", "detailed"}}},
+           ToolCall{"d3",
+                    "create_variant",
+                    {{"nodeId", "node_1"}, {"name", "Envelope"}, {"fidelity", "envelope"}}},
+           ToolCall{"d4",
+                    "create_configuration",
+                    {{"name", "Chosen"}, {"selectedVariants", {{"node_1", "var_1"}}}}}},
+          "tool_calls",
+          true,
+          ""});
+        decompositionProvider->turns.push(CompletionResponse{
+          "Activate and report.",
+          {ToolCall{"d5", "activate_configuration", {{"configurationId", "cfg_1"}}},
+           ToolCall{"d6", "report_subtask", {{"summary", "one leaf, one selected variant"}}}},
+          "tool_calls",
+          true,
+          ""});
+
+        std::vector<std::string> componentRequests;
+        auto const componentProviderFactory = [&componentRequests]()
+        {
+            auto provider = std::make_unique<ScriptedProvider>("component");
+            provider->setRequestLog(&componentRequests);
+            return provider;
+        };
+
+        // Act
+        auto const result = host.runTask(
+          defaultBenchTasks().front(), std::move(decompositionProvider), componentProviderFactory);
+
+        // Assert: every component agent is told to model the selected variant only
+        EXPECT_EQ(result.effectiveTopology, "hierarchical");
+        ASSERT_FALSE(componentRequests.empty());
+        for (auto const & text : componentRequests)
+        {
+            EXPECT_NE(text.find("Assigned variant: var_1 (Analytic)"), std::string::npos);
+            EXPECT_NE(text.find("Implement only this variant"), std::string::npos);
+            EXPECT_EQ(text.find("Assigned variant: var_2"), std::string::npos);
+        }
     }
 
     TEST(AgentBenchHarness, ScriptedWrongGeometry_FailsGeometryGates)

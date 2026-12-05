@@ -156,5 +156,12 @@ namespace gladius::design
                 (void)registry.unregisterTool(name);
             }
         }
+
+        // A tool the host cannot serve is worse than no tool: the agent spends turns on calls
+        // that always fail. Viewport capture needs a callback attached to this context.
+        if (!ctx.captureViewport)
+        {
+            (void) registry.unregisterTool("capture_viewport");
+        }
     }
 } // namespace gladius::design

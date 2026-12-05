@@ -81,6 +81,16 @@ namespace gladius::agent
                                        design::TodoStore const & todos)
     {
         std::size_t leafCount = 0;
+        for (auto const & entry : graph.nodes())
+        {
+            if (isLeaf(entry.second))
+            {
+                ++leafCount;
+            }
+        }
+        // A single-leaf design has nothing to mate with, so an interface would only be invented
+        // ceremony; from two leaves on, mating contracts are required.
+        bool const interfacesRequired = leafCount > 1;
         std::vector<std::string> gaps;
         for (auto const & [nodeId, node] : graph.nodes())
         {
@@ -88,13 +98,12 @@ namespace gladius::agent
             {
                 continue;
             }
-            ++leafCount;
             std::vector<std::string> missing;
             if (node.variantIds.empty())
             {
                 missing.push_back("variant");
             }
-            else if (!hasInterfaceOnAnyVariant(graph, node))
+            else if (interfacesRequired && !hasInterfaceOnAnyVariant(graph, node))
             {
                 missing.push_back("interface");
             }
@@ -133,8 +142,12 @@ namespace gladius::agent
                 }
                 message += gaps[i];
             }
-            message += ". Add the missing items (create_variant, define_interface, add_todo_item "
-                       "with scopeNodeId) and report again.";
+            message +=
+              interfacesRequired
+                ? ". Add the missing items (create_variant, define_interface, add_todo_item "
+                  "with scopeNodeId) and report again."
+                : ". Add the missing items (create_variant, add_todo_item with scopeNodeId) "
+                  "and report again.";
             return message;
         }
         return {};

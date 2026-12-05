@@ -98,10 +98,51 @@ namespace gladius::agent::tests
         // Act
         auto const error = decompositionPhaseGate(harness.graph, harness.todos);
 
-        // Assert: the model gets one message naming variant, interface and checklist entry
+        // Assert: the model gets one message naming variant and checklist entry (a single leaf
+        // needs no interface)
         EXPECT_NE(error.find("'Body'"), std::string::npos) << error;
         EXPECT_NE(error.find("variant"), std::string::npos) << error;
         EXPECT_NE(error.find("checklist entry"), std::string::npos) << error;
+        EXPECT_EQ(error.find("interface"), std::string::npos) << error;
+    }
+
+    TEST(DesignSession_DecompositionGate, SingleLeafWithoutInterface_IsAccepted)
+    {
+        // Arrange: one primitive has nothing to mate with, so an interface would be invented
+        SessionHarness harness;
+        auto const bodyId = harness.graph.addNode(design::DesignNodeType::Component, "Body");
+        (void) harness.graph.createVariant(
+          bodyId, "Sphere", "analytic sphere", design::FidelityLevel::Detailed);
+        design::ChecklistEntry entry;
+        entry.label = "equatorial area 478 mm2";
+        entry.kind = design::ChecklistKind::PlaneIntersection;
+        entry.scopeNodeId = bodyId;
+        (void) harness.todos.addItem("Body acceptance", "checklist", {entry});
+
+        // Act / Assert
+        EXPECT_TRUE(decompositionPhaseGate(harness.graph, harness.todos).empty());
+    }
+
+    TEST(DesignSession_DecompositionGate, MultiLeafMissingInterface_IsRejected)
+    {
+        // Arrange: two leaves mate, so both need a contract
+        SessionHarness harness;
+        (void) addReadyLeaf(harness);
+        auto const secondId = harness.graph.addNode(design::DesignNodeType::Component, "Shaft");
+        (void) harness.graph.createVariant(
+          secondId, "Pin", "plain pin", design::FidelityLevel::Symbolic);
+        design::ChecklistEntry entry;
+        entry.label = "bore 6 mm";
+        entry.kind = design::ChecklistKind::Interface;
+        entry.scopeNodeId = secondId;
+        (void) harness.todos.addItem("Shaft acceptance", "checklist", {entry});
+
+        // Act
+        auto const error = decompositionPhaseGate(harness.graph, harness.todos);
+
+        // Assert
+        EXPECT_NE(error.find("'Shaft'"), std::string::npos) << error;
+        EXPECT_NE(error.find("interface"), std::string::npos) << error;
     }
 
     TEST(DesignSession_DecompositionGate, ReadyLeaf_IsAccepted)

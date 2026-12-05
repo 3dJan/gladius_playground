@@ -41,6 +41,8 @@ namespace gladius::agent
         std::string subtreeSummary;
         /// @brief Pre-formatted interface contract the scoped node must obey
         std::string inheritedContract;
+        /// @brief Active variant of the scoped node, so the designer models one thing only
+        std::string assignedVariantSummary;
         /// @brief Library entries that may already implement the scoped node
         std::string libraryCandidatesSummary;
         /// @brief False when the active model cannot see images, so prompts must not ask it to

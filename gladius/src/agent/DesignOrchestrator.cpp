@@ -433,6 +433,27 @@ namespace gladius::agent
                   snap.scopeNodeId = task.nodeId;
                   snap.subtreeSummary = m_graph.describeSubtree(task.nodeId);
                   snap.inheritedContract = m_graph.describeInheritedContract(task.nodeId);
+                  std::string selectedVariant;
+                  if (auto const active = m_graph.activeConfiguration())
+                  {
+                      if (auto const it = active->selectedVariants.find(task.nodeId);
+                          it != active->selectedVariants.end())
+                      {
+                          selectedVariant = it->second;
+                      }
+                  }
+                  if (selectedVariant.empty())
+                  {
+                      snap.assignedVariantSummary = "none selected";
+                  }
+                  else if (auto const * variant = m_graph.findVariant(selectedVariant))
+                  {
+                      snap.assignedVariantSummary = variant->id + " (" + variant->name + ")";
+                  }
+                  else
+                  {
+                      snap.assignedVariantSummary = selectedVariant + " (unknown variant id)";
+                  }
                   snap.libraryCandidatesSummary = libraryCandidatesAsText(task.libraryCandidates);
                   if (scratch.document() != nullptr)
                   {

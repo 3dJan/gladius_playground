@@ -477,6 +477,33 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(live.find("variant v7 Outer spoke"), std::string::npos);
     }
 
+    TEST(ContextBuilder, ScopedSnapshot_RendersAssignedVariant)
+    {
+        // Arrange
+        ContextBuilder builder;
+        Conversation conversation;
+        conversation.appendUserText("Model the rim only.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        auto scoped = makeSnapshot("0/5 done");
+        scoped.scopeNodeId = "n3";
+        scoped.assignedVariantSummary = "v7 (Outer spoke)";
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, scoped);
+        auto const live = liveContextText(request, request.messages.size() - 1);
+
+        // Assert: the designer knows which alternative to model
+        EXPECT_NE(live.find("Assigned variant: v7 (Outer spoke)"), std::string::npos);
+        EXPECT_NE(live.find("Implement only this variant"), std::string::npos);
+
+        // Unscoped runs never see a variant assignment
+        auto const unscoped =
+          builder.build(conversation, registry, privacy, makeSnapshot("0/5 done"));
+        EXPECT_EQ(liveContextText(unscoped, unscoped.messages.size() - 1).find("Assigned variant"),
+                  std::string::npos);
+    }
+
     TEST(ContextBuilder, ScopedSnapshot_ShowOnlyAssignedChecklist)
     {
         // Arrange
@@ -664,6 +691,34 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(request.systemPrompt.find("Reference images cannot be seen"), std::string::npos);
         EXPECT_NE(request.systemPrompt.find("ask_user"), std::string::npos);
         EXPECT_EQ(visionRequest.systemPrompt.find("NO-VISION MODE"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, RolePrompts_StayProportionateToTheRequest)
+    {
+        using gladius::agent::AgentRole;
+        using gladius::agent::RolePrompt;
+
+        // Arrange / Act
+        auto const requirements =
+          ContextBuilder::defaultSystemPrompt(RolePrompt{AgentRole::Requirements, false});
+        auto const decomposition =
+          ContextBuilder::defaultSystemPrompt(RolePrompt{AgentRole::Decomposition, false});
+        auto const component =
+          ContextBuilder::defaultSystemPrompt(RolePrompt{AgentRole::Component, true});
+
+        // Assert: one primitive must not grow into a full tolerance/topology essay
+        EXPECT_NE(requirements.find("PROPORTIONALITY"), std::string::npos);
+        EXPECT_NE(requirements.find("1-3 requirements"), std::string::npos);
+        EXPECT_NE(requirements.find("distinct failure mode"), std::string::npos);
+        // A determined primitive has one variant; an envelope is not a solution principle
+        EXPECT_NE(decomposition.find("exactly one variant"), std::string::npos);
+        EXPECT_NE(decomposition.find("Never create an \"envelope\""), std::string::npos);
+        // The component designer models the selected variant only and stops at the gates
+        EXPECT_NE(component.find("Implement only the variant selected by the active configuration"),
+                  std::string::npos);
+        EXPECT_NE(component.find("import it and stop"), std::string::npos);
+        EXPECT_NE(component.find("Stop when the scoped checklist gates pass"), std::string::npos);
+        EXPECT_NE(component.find("ensure_output_chain"), std::string::npos);
     }
 
     TEST(ContextBuilder, RolePrompts_PlaneIntersectionVerificationIsNamed)
