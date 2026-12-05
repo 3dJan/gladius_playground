@@ -101,15 +101,16 @@ namespace gladius::agent
             std::vector<std::string> missing;
             if (node.variantIds.empty())
             {
-                missing.push_back("variant");
+                missing.push_back("a variant (create_variant)");
             }
             else if (interfacesRequired && !hasInterfaceOnAnyVariant(graph, node))
             {
-                missing.push_back("interface");
+                missing.push_back("an interface (define_interface)");
             }
             if (!hasScopedChecklistEntry(todos, nodeId))
             {
-                missing.push_back("checklist entry");
+                missing.push_back("a checklist entry scoped to " + nodeId
+                                  + " (add_todo_item whose checklist entries carry scopeNodeId)");
             }
             if (!missing.empty() && gaps.size() < 6)
             {
@@ -142,12 +143,7 @@ namespace gladius::agent
                 }
                 message += gaps[i];
             }
-            message +=
-              interfacesRequired
-                ? ". Add the missing items (create_variant, define_interface, add_todo_item "
-                  "with scopeNodeId) and report again."
-                : ". Add the missing items (create_variant, add_todo_item with scopeNodeId) "
-                  "and report again.";
+            message += ". Add the missing items and report again.";
             return message;
         }
         return {};
@@ -313,6 +309,8 @@ namespace gladius::agent
                                cancellation,
                                trace);
             session.requirementsTurns = outcome.modelTurns;
+            session.requirementsToolCalls = outcome.toolCalls;
+            session.requirementsUsage = outcome.usage;
             if (!outcome.completed)
             {
                 session.error = outcome.error.empty() ? "Requirements phase did not complete"
@@ -331,7 +329,8 @@ namespace gladius::agent
             m_graph.setPhase(design::DesignPhase::DecomposeFunctions);
             std::string prompt = userRequest;
             prompt += "\n\nPHASE: DECOMPOSITION. Split the requirements into a component tree, give "
-                      "every leaf an interface and a checklist entry, and call report_subtask.";
+                      "every leaf a variant and a scoped checklist entry (an interface too when the "
+                      "design has several components), and call report_subtask.";
             auto const outcome =
               m_phaseRunner
                 ? m_phaseRunner(AgentRole::Decomposition, prompt, config.decompositionLimits)
@@ -343,6 +342,8 @@ namespace gladius::agent
                                cancellation,
                                trace);
             session.decompositionTurns = outcome.modelTurns;
+            session.decompositionToolCalls = outcome.toolCalls;
+            session.decompositionUsage = outcome.usage;
             if (!outcome.completed)
             {
                 session.error = outcome.error.empty() ? "Decomposition phase did not complete"
@@ -367,7 +368,8 @@ namespace gladius::agent
                 return session;
             }
             DesignOrchestrator orchestrator(m_graph, m_todos, m_targetDocument, m_runtime);
-            orchestrator.setProviderFactory(m_providerFactory);
+            orchestrator.setProviderFactory(m_componentProviderFactory ? m_componentProviderFactory
+                                                                       : m_providerFactory);
             orchestrator.setEventQueue(m_eventQueue);
             session.orchestration =
               orchestrator.run(session.componentTasks, config.orchestrator, cancellation, trace);

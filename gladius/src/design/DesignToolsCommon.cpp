@@ -442,21 +442,41 @@ namespace gladius::design::detail
         (void)ctx.graph.activateConfiguration(configurationId);
     }
 
-    bool functionReturnsShape(nodes::Assembly & assembly, int functionId)
+    std::string functionGeometryChannel(nodes::Assembly & assembly, int functionId)
     {
         auto const model = assembly.findModel(static_cast<ResourceId>(functionId));
         if (!model)
         {
-            return false;
+            return {};
         }
         auto * endNode = model->getEndNode();
         if (!endNode)
         {
-            return false;
+            return {};
         }
-        // The End node's parameters are the function's outputs.
-        auto const * shape = endNode->getParameter(nodes::FieldNames::Shape);
-        return shape && shape->getTypeIndex() == nodes::ParameterTypeIndex::Float;
+        // The End node's parameters are the function's outputs. A scalar named shape is the
+        // canonical geometry output, but a plain float function exposes its single value as
+        // result: both are a samplable signed distance, and the level set channel follows the name.
+        auto const isFloat = [endNode](char const * name)
+        {
+            auto const * parameter = endNode->getParameter(name);
+            return parameter != nullptr
+                   && parameter->getTypeIndex() == nodes::ParameterTypeIndex::Float;
+        };
+        if (isFloat(nodes::FieldNames::Shape))
+        {
+            return nodes::FieldNames::Shape;
+        }
+        if (isFloat(nodes::FieldNames::Result))
+        {
+            return nodes::FieldNames::Result;
+        }
+        return {};
+    }
+
+    bool functionReturnsShape(nodes::Assembly & assembly, int functionId)
+    {
+        return !functionGeometryChannel(assembly, functionId).empty();
     }
 
     int pickOutputChainFunction(Lib3MF::PModel const & model)

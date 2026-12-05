@@ -541,10 +541,37 @@ namespace gladius::agent::bench::tests
             GTEST_SKIP() << availability.reason;
         }
 
+        // The session shares one role provider between requirements and decomposition.
         auto decompositionProvider = std::make_unique<ScriptedProvider>("decomposition");
+        decompositionProvider->turns.push(CompletionResponse{
+          "Record the requirement and its acceptance check.",
+          {ToolCall{"r1",
+                    "add_requirement",
+                    {{"category", "geometry"}, {"description", "sphere R=5 mm"}, {"mandatory", true}}},
+           ToolCall{"r2",
+                    "create_todo_list",
+                    {{"items", {{{"title", "Acceptance"}, {"checklist", {"renders"}}}}}}},
+           ToolCall{"r3", "report_subtask", {{"summary", "requirements done"}}}},
+          "tool_calls",
+          true,
+          ""});
         decompositionProvider->turns.push(CompletionResponse{
           "Create a component for the design.",
           {ToolCall{"d1", "add_function", {{"name", "Body"}, {"type", "component"}}}},
+          "tool_calls",
+          true,
+          ""});
+        decompositionProvider->turns.push(CompletionResponse{
+          "Give it a variant and a scoped check.",
+          {ToolCall{"d2", "create_variant", {{"nodeId", "node_1"}, {"name", "Sphere"}}},
+           ToolCall{"d3",
+                    "add_todo_item",
+                    {{"title", "Leaf acceptance"},
+                     {"checklist",
+                      {{{"label", "renders"},
+                        {"kind", "renderability"},
+                        {"scopeNodeId", "node_1"}}}}}},
+           ToolCall{"d4", "report_subtask", {{"summary", "decomposition done"}}}},
           "tool_calls",
           true,
           ""});
@@ -564,6 +591,7 @@ namespace gladius::agent::bench::tests
         EXPECT_EQ(result.subAgentRuns, componentProviderCalls);
         EXPECT_FALSE(result.completed) << "The scripted component deliberately omits report_component";
         EXPECT_NE(result.error.find("without calling report_component"), std::string::npos) << result.error;
+        EXPECT_TRUE(result.perRoleTurns.contains("requirements"));
         EXPECT_TRUE(result.perRoleTurns.contains("decomposition"));
         EXPECT_TRUE(result.perRoleTurns.contains("component"));
 
@@ -578,8 +606,8 @@ namespace gladius::agent::bench::tests
         // Arrange: one leaf offering two principles, with the detailed one selected
         BenchRunConfig config;
         config.topology = "hierarchical";
-        UserLibrarySandbox sandbox{std::filesystem::temp_directory_path() /
-                                   "gladius_agent_bench_active_variant_library"};
+        UserLibrarySandbox sandbox{std::filesystem::temp_directory_path()
+                                   / "gladius_agent_bench_active_variant_library"};
         HeadlessAgentHost host{config};
         auto const availability = host.initialize();
         if (!availability.available)
@@ -587,15 +615,32 @@ namespace gladius::agent::bench::tests
             GTEST_SKIP() << availability.reason;
         }
 
-        auto decompositionProvider = std::make_unique<ScriptedProvider>("decomposition");
-        decompositionProvider->turns.push(CompletionResponse{
+        // The session shares one role provider between the requirements and decomposition phases.
+        std::vector<std::string> roleRequests;
+        auto roleProvider = std::make_unique<ScriptedProvider>("role");
+        roleProvider->setRequestLog(&roleRequests);
+        roleProvider->turns.push(CompletionResponse{
+          "Record the requirement and its acceptance check.",
+          {ToolCall{"r1",
+                    "add_requirement",
+                    {{"category", "geometry"},
+                     {"description", "sphere R=12.34 mm"},
+                     {"mandatory", true}}},
+           ToolCall{"r2",
+                    "create_todo_list",
+                    {{"items", {{{"title", "Acceptance"}, {"checklist", {"renders"}}}}}}},
+           ToolCall{"r3", "report_subtask", {{"summary", "requirements done"}}}},
+          "tool_calls",
+          true,
+          ""});
+        roleProvider->turns.push(CompletionResponse{
           "Create the leaf.",
           {ToolCall{"d1", "add_function", {{"name", "Body"}, {"type", "component"}}}},
           "tool_calls",
           true,
           ""});
-        decompositionProvider->turns.push(CompletionResponse{
-          "Offer two principles and pick the detailed one.",
+        roleProvider->turns.push(CompletionResponse{
+          "Offer two principles, pick the detailed one and scope a check to the leaf.",
           {ToolCall{"d2",
                     "create_variant",
                     {{"nodeId", "node_1"}, {"name", "Analytic"}, {"fidelity", "detailed"}}},
@@ -604,14 +649,21 @@ namespace gladius::agent::bench::tests
                     {{"nodeId", "node_1"}, {"name", "Envelope"}, {"fidelity", "envelope"}}},
            ToolCall{"d4",
                     "create_configuration",
-                    {{"name", "Chosen"}, {"selectedVariants", {{"node_1", "var_1"}}}}}},
+                    {{"name", "Chosen"}, {"selectedVariants", {{"node_1", "var_1"}}}}},
+           ToolCall{"d5",
+                    "add_todo_item",
+                    {{"title", "Leaf acceptance"},
+                     {"checklist",
+                      {{{"label", "renders"},
+                        {"kind", "renderability"},
+                        {"scopeNodeId", "node_1"}}}}}}},
           "tool_calls",
           true,
           ""});
-        decompositionProvider->turns.push(CompletionResponse{
+        roleProvider->turns.push(CompletionResponse{
           "Activate and report.",
-          {ToolCall{"d5", "activate_configuration", {{"configurationId", "cfg_1"}}},
-           ToolCall{"d6", "report_subtask", {{"summary", "one leaf, one selected variant"}}}},
+          {ToolCall{"d6", "activate_configuration", {{"configurationId", "cfg_1"}}},
+           ToolCall{"d7", "report_subtask", {{"summary", "one leaf, one selected variant"}}}},
           "tool_calls",
           true,
           ""});
@@ -626,11 +678,13 @@ namespace gladius::agent::bench::tests
 
         // Act
         auto const result = host.runTask(
-          defaultBenchTasks().front(), std::move(decompositionProvider), componentProviderFactory);
+          defaultBenchTasks().front(), std::move(roleProvider), componentProviderFactory);
 
         // Assert: every component agent is told to model the selected variant only
         EXPECT_EQ(result.effectiveTopology, "hierarchical");
-        ASSERT_FALSE(componentRequests.empty());
+        ASSERT_FALSE(componentRequests.empty())
+          << result.error << "\n--- last role request ---\n"
+          << (roleRequests.empty() ? std::string{"none"} : roleRequests.back().substr(0, 6000));
         for (auto const & text : componentRequests)
         {
             EXPECT_NE(text.find("Assigned variant: var_1 (Analytic)"), std::string::npos);

@@ -139,6 +139,11 @@ namespace gladius::design::detail
      */
     [[nodiscard]] bool functionReturnsShape(nodes::Assembly & assembly, int functionId);
 
+    /// @brief Name of the scalar geometry output ("shape" or "result"), empty when there is none
+    /// @details The level set channel must match this name, otherwise the renderer samples a port
+    ///          the function does not have.
+    [[nodiscard]] std::string functionGeometryChannel(nodes::Assembly & assembly, int functionId);
+
     /**
      * @brief Picks the function an output chain should evaluate when the caller names none.
      * @details A function is invisible until a level set samples it, which is exactly the state an

@@ -5,6 +5,8 @@
 
 #include "Document.h"
 #include "EventLogger.h"
+#include "ExpressionParser.h"
+#include "ProgramSnippetApplier.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
@@ -126,6 +128,36 @@ namespace gladius::design::tests
         ASSERT_TRUE(result.value("success", false)) << result.dump();
         EXPECT_TRUE(result.value("isRenderable", false));
         EXPECT_EQ(result.value("channel", ""), "shape");
+    }
+
+    TEST(EnsureOutputChain_ScalarResultFunction, ToolCall_WiresTheResultChannel)
+    {
+        // Arrange: a leaf SDF function returns one float named result, not shape
+        DocumentHarness harness;
+        harness.seedTemplate();
+        auto const assembly = harness.document->getAssembly();
+        ASSERT_NE(assembly, nullptr);
+        ExpressionParser parser;
+        auto const applied = ProgramSnippetApplier::apply(
+          "// Function: LeafPart (ID: 60)\n"
+          "float LeafPart_60(vec3 pos) {\n"
+          "  return length(pos) - 3.0;\n"
+          "}\n",
+          *assembly,
+          parser);
+        ASSERT_TRUE(applied.failed.empty()) << applied.failed.front().message;
+        harness.document->update3mfModel();
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "ensure_output_chain",
+          {{"functionId", 60}, {"minPoint", {-4, -4, -4}}, {"maxPoint", {4, 4, 4}}},
+          harness.cancellation);
+
+        // Assert: the scalar output is geometry, sampled through the result channel
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_EQ(result.value("channel", ""), "result");
+        EXPECT_TRUE(result.value("isRenderable", false)) << result.dump();
     }
 
     TEST(EnsureOutputChain_UnknownFunctionId, ToolCall_NamesTheMissingFunction)

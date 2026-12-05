@@ -5,6 +5,7 @@
 #include "../ExpressionParser.h"
 #include "../ProgramSnippetApplier.h"
 #include "../compute/ApplicationComputeRuntime.h"
+#include "../io/3mf/ResourceIdUtil.h"
 #include "../nodes/Assembly.h"
 #include "../nodes/DerivedNodes.h"
 #include "../nodes/GraphFlattener.h"
@@ -39,6 +40,29 @@ namespace gladius::design
             return std::filesystem::temp_directory_path()
                    / ("gladius_scratch_component_" + std::to_string(n) + ".3mf");
         }
+
+        /// @brief Root function of the scratch assembly (the template's `main`), 0 when absent
+        nodes::ResourceId findMainFunctionId(nodes::Assembly & assembly)
+        {
+            nodes::ResourceId mainId = 0;
+            for (auto const & [fid, model] : assembly.getFunctions())
+            {
+                if (!model)
+                {
+                    continue;
+                }
+                auto const name = model->getDisplayName().value_or("");
+                if (name == "main" || name == "main_3" || fid == 3)
+                {
+                    mainId = fid;
+                    if (name == "main" || name == "main_3")
+                    {
+                        break;
+                    }
+                }
+            }
+            return mainId;
+        }
     } // namespace
 
     ScratchComponentDocument::ScratchComponentDocument(events::SharedLogger logger,
@@ -66,6 +90,23 @@ namespace gladius::design
         {
             errorOut = seed.error.empty() ? "Failed to seed scratch document" : seed.error;
             return false;
+        }
+        // The template's build item is translated far from the design origin. A component is
+        // authored and verified in the global design frame, so the scratch scene must use that
+        // frame too, otherwise every probe at the origin comes back empty.
+        if (auto const model = m_document->get3mfModel(); model)
+        {
+            Lib3MF::sTransform identity;
+            io::setTransformToIdentity(identity);
+            auto items = model->GetBuildItems();
+            while (items->MoveNext())
+            {
+                if (auto const item = items->GetCurrent(); item)
+                {
+                    item->SetObjectTransform(identity);
+                }
+            }
+            m_document->updateDocumentFrom3mfModel();
         }
         return true;
     }
@@ -126,19 +167,27 @@ namespace gladius::design
         std::string resolvedTarget = targetFunctionName;
         if (resolvedTarget.empty())
         {
-            for (auto const & [fid, model] : m_document->getAssembly()->getFunctions())
+            // Prefer the root function: the template's other functions are helpers, and picking
+            // them (e.g. the last named one) would integrate unrelated geometry.
+            if (auto const mainId = findMainFunctionId(*m_document->getAssembly()); mainId != 0)
             {
-                std::ignore = fid;
-                if (!model)
+                if (auto const model = m_document->getAssembly()->findModel(mainId))
                 {
-                    continue;
+                    resolvedTarget = model->getDisplayName().value_or("");
                 }
-                auto const name = model->getDisplayName().value_or("");
-                if (!name.empty())
+            }
+            if (resolvedTarget.empty())
+            {
+                for (auto const & [fid, model] : m_document->getAssembly()->getFunctions())
                 {
-                    resolvedTarget = name;
-                    if (name == "main_3")
+                    std::ignore = fid;
+                    if (!model)
                     {
+                        continue;
+                    }
+                    if (auto const name = model->getDisplayName().value_or(""); !name.empty())
+                    {
+                        resolvedTarget = name;
                         break;
                     }
                 }
@@ -179,28 +228,6 @@ namespace gladius::design
 
     namespace
     {
-        nodes::ResourceId findMainFunctionId(nodes::Assembly & assembly)
-        {
-            nodes::ResourceId mainId = 0;
-            for (auto const & [fid, model] : assembly.getFunctions())
-            {
-                if (!model)
-                {
-                    continue;
-                }
-                auto const name = model->getDisplayName().value_or("");
-                if (name == "main" || name == "main_3" || fid == 3)
-                {
-                    mainId = fid;
-                    if (name == "main" || name == "main_3")
-                    {
-                        break;
-                    }
-                }
-            }
-            return mainId;
-        }
-
         bool hasShapePort(nodes::Assembly & assembly, std::string const & fnName)
         {
             for (auto const & [fid, model] : assembly.getFunctions())

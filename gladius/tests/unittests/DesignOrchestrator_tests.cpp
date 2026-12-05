@@ -1,6 +1,8 @@
 #include "Document.h"
 #include "EventLogger.h"
+#include "ExpressionParser.h"
 #include "ExpressionToGraphConverter.h"
+#include "ProgramSnippetApplier.h"
 #include "agent/DesignOrchestrator.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
@@ -244,10 +246,42 @@ namespace gladius::agent::tests
         EXPECT_FALSE(fnA.empty());
         EXPECT_FALSE(fnB.empty());
         EXPECT_NE(fnA, fnB);
+        // Without a requested function the root is imported, not an arbitrary helper.
+        EXPECT_EQ(fnA.rfind("main", 0), 0u) << fnA;
 
         ASSERT_TRUE(design::composeMain3Union(targetDoc, {fnA, fnB}, err)) << err;
         auto const facts = design::collectRenderabilityFacts(&targetDoc);
         EXPECT_TRUE(facts.isRenderable()) << facts.blockersAsText();
+    }
+
+    TEST(ScratchComponentDocument_MergeTarget, NamedFunction_IsImportedInsteadOfTemplateRoot)
+    {
+        // Arrange: a leaf function next to the seeded template functions
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+
+        design::ScratchComponentDocument scratch(logger, nullptr);
+        std::string err;
+        ASSERT_TRUE(scratch.initialize(err)) << err;
+        ASSERT_NE(scratch.document(), nullptr);
+        ASSERT_NE(scratch.document()->getAssembly(), nullptr);
+        ExpressionParser parser;
+        auto const applied = ProgramSnippetApplier::apply(
+          "// Function: LeafPart (ID: 60)\n"
+          "float LeafPart_60(vec3 pos) {\n"
+          "  return length(pos) - 3.0;\n"
+          "}\n",
+          *scratch.document()->getAssembly(),
+          parser);
+        ASSERT_TRUE(applied.failed.empty()) << applied.failed.front().message;
+
+        // Act
+        std::string imported;
+        ASSERT_TRUE(scratch.mergeInto(targetDoc, "LeafPart", imported, err)) << err;
+
+        // Assert: the designed function is integrated, never the template root
+        EXPECT_EQ(imported.rfind("LeafPart_", 0), 0u) << imported;
     }
 
     TEST(DesignOrchestrator_IncrementalComposition, MainReferencesFrozenComponentBeforeNextLeafRuns)

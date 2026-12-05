@@ -77,6 +77,11 @@ namespace gladius::agent
         std::string error;
         std::size_t requirementsTurns = 0;
         std::size_t decompositionTurns = 0;
+        /// @brief Tool calls of the role phases; the orchestration counts its own
+        std::size_t requirementsToolCalls = 0;
+        std::size_t decompositionToolCalls = 0;
+        TokenUsage requirementsUsage;
+        TokenUsage decompositionUsage;
         OrchestratorResult orchestration;
         std::vector<ComponentTask> componentTasks;
     };
@@ -101,6 +106,15 @@ namespace gladius::agent
         void setProviderFactory(std::function<std::unique_ptr<IAiProvider>()> factory)
         {
             m_providerFactory = std::move(factory);
+        }
+
+        /// @brief Provider factory for leaf component runs; falls back to the role factory
+        /// @details The session drives requirements, decomposition and the component orchestrator.
+        ///          A host that scripts each phase differently (like the benchmark) can hand the
+        ///          orchestrator its own provider without changing the role phases.
+        void setComponentProviderFactory(std::function<std::unique_ptr<IAiProvider>()> factory)
+        {
+            m_componentProviderFactory = std::move(factory);
         }
 
         void setEventQueue(AgentEventQueue * eventQueue) noexcept
@@ -141,6 +155,8 @@ namespace gladius::agent
         compute::IBackendRuntime * m_runtime = nullptr;
         design::LibraryIndex m_libraryIndex;
         std::function<std::unique_ptr<IAiProvider>()> m_providerFactory;
+        /// @brief Overrides the leaf-run factory of the orchestrator; empty reuses m_providerFactory
+        std::function<std::unique_ptr<IAiProvider>()> m_componentProviderFactory;
         AgentEventQueue * m_eventQueue = nullptr;
         PhaseRunner m_phaseRunner;
     };

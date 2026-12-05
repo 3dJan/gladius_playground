@@ -312,20 +312,25 @@ namespace gladius::design::detail
                       // function is the only place that can say whether the snippet actually
                       // returned one. Checking it here keeps the failure from arriving half
                       // applied, after the level set already exists.
-                      if (!functionReturnsShape(*ctx.document->getAssembly(), functionId))
+                      std::string const channel = functionGeometryChannel(
+                        *ctx.document->getAssembly(), functionId);
+                      if (channel.empty())
                       {
                           return fail(
                             "Function " + std::to_string(functionId)
-                            + " has no scalar 'shape' output, so nothing can be sampled from it. "
-                              "Return the signed distance from an output named shape (a 'color' "
-                              "output alone is not geometry).");
+                            + " has no scalar geometry output, so nothing can be sampled from it. "
+                              "Return the signed distance from an output named shape or result (a "
+                              "'color' output alone is not geometry).");
                       }
 
-                      return io::reconcileVolumetricOutputChain(model,
-                                                                function,
-                                                                minPoint,
-                                                                maxPoint,
-                                                                ctx.document->getSharedLogger());
+                      return io::reconcileVolumetricOutputChain(
+                        model,
+                        function,
+                        minPoint,
+                        maxPoint,
+                        ctx.document->getSharedLogger(),
+                        /*replaceDomain=*/args.contains("minPoint") || args.contains("maxPoint"),
+                        channel);
                   }();
                   if (!scaffold.success)
                   {
@@ -692,11 +697,22 @@ namespace gladius::design::detail
                           }
                           auto function = io::findFunctionResource(
                             model, static_cast<ResourceId>(functionId));
-                          if (function
-                              && functionReturnsShape(*ctx.document->getAssembly(), functionId))
+                          std::string const channel = function
+                                                        ? functionGeometryChannel(
+                                                            *ctx.document->getAssembly(),
+                                                            functionId)
+                                                        : std::string{};
+                          if (function && !channel.empty())
                           {
                               auto const scaffold = io::reconcileVolumetricOutputChain(
-                                model, function, minPoint, maxPoint, logger);
+                                model,
+                                function,
+                                minPoint,
+                                maxPoint,
+                                logger,
+                                /*replaceDomain=*/args.contains("minPoint")
+                                  || args.contains("maxPoint"),
+                                channel);
                               chainWired = scaffold.success;
                               chainAction =
                                 scaffold.action == io::VolumetricOutputChainAction::AlreadyWired

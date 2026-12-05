@@ -23,6 +23,34 @@ namespace gladius::io
         constexpr std::array<std::array<Lib3MF_uint32, 3>, 12> kUnitCubeTriangles{
           {{0, 1, 2}, {0, 2, 3}, {4, 5, 6}, {4, 6, 7}, {0, 4, 7}, {0, 7, 3},
            {1, 5, 6}, {1, 6, 2}, {0, 1, 5}, {0, 5, 4}, {3, 7, 6}, {3, 6, 2}}};
+
+        /// @brief Corners of the axis-aligned box spanned by minPoint and maxPoint
+        std::vector<Lib3MF::sPosition> boxVertices(std::array<float, 3> const & minPoint,
+                                                  std::array<float, 3> const & maxPoint)
+        {
+            std::vector<Lib3MF::sPosition> vertices;
+            vertices.reserve(kUnitCubeCorners.size());
+            for (auto const & corner : kUnitCubeCorners)
+            {
+                vertices.push_back(Lib3MF::sPosition{{
+                  minPoint[0] + (corner[0] + 1.0f) * 0.5f * (maxPoint[0] - minPoint[0]),
+                  minPoint[1] + (corner[1] + 1.0f) * 0.5f * (maxPoint[1] - minPoint[1]),
+                  minPoint[2] + (corner[2] + 1.0f) * 0.5f * (maxPoint[2] - minPoint[2])}});
+            }
+            return vertices;
+        }
+
+        /// @brief Triangles of the unit cube
+        std::vector<Lib3MF::sTriangle> boxTriangles()
+        {
+            std::vector<Lib3MF::sTriangle> triangles;
+            triangles.reserve(kUnitCubeTriangles.size());
+            for (auto const & triangle : kUnitCubeTriangles)
+            {
+                triangles.push_back(Lib3MF::sTriangle{{triangle[0], triangle[1], triangle[2]}});
+            }
+            return triangles;
+        }
     } // namespace
 
     Lib3MF::PFunction findFunctionResource(Lib3MF::PModel const & model, ResourceId functionId)
@@ -135,7 +163,9 @@ namespace gladius::io
       Lib3MF::PFunction const & function,
       std::array<float, 3> const & minPoint,
       std::array<float, 3> const & maxPoint,
-      events::SharedLogger const & logger)
+      events::SharedLogger const & logger,
+      bool replaceDomain,
+      std::string const & channel)
     {
         VolumetricOutputChainReconciliation reconciliation;
         if (!model || !function)
@@ -169,8 +199,8 @@ namespace gladius::io
                 levelSet->SetFunction(function);
                 try
                 {
-                    levelSet->SetChannelName("shape");
-                    reconciliation.channel = "shape";
+                    levelSet->SetChannelName(channel);
+                    reconciliation.channel = channel;
                 }
                 catch (Lib3MF::ELib3MFException const &)
                 {
@@ -180,6 +210,19 @@ namespace gladius::io
                 reconciliation.action = VolumetricOutputChainAction::Rebound;
                 reconciliation.levelSetId
                   = modelResourceIdToResourceId(levelSet->GetModelResourceID());
+                // A rebound keeps the old domain mesh; when the caller asked for an explicit
+                // domain, the existing box is resized in place so the geometry is not sampled
+                // over a stale (e.g. template-sized) region.
+                if (replaceDomain)
+                {
+                    if (auto const mesh = levelSet->GetMesh(); mesh)
+                    {
+                        mesh->SetGeometry(boxVertices(minPoint, maxPoint), boxTriangles());
+                        levelSet->SetMeshBBoxOnly(true);
+                        reconciliation.domainMeshId
+                          = modelResourceIdToResourceId(mesh->GetModelResourceID());
+                    }
+                }
                 reconciliation.success = true;
                 if (!isPlacedAsBuildItem(model, levelSet->GetModelResourceID()))
                 {
@@ -203,7 +246,8 @@ namespace gladius::io
             return reconciliation;
         }
 
-        auto const created = createVolumetricOutputChain(model, function, minPoint, maxPoint, logger);
+        auto const created
+          = createVolumetricOutputChain(model, function, minPoint, maxPoint, logger, channel);
         reconciliation.action = VolumetricOutputChainAction::Created;
         static_cast<VolumetricScaffoldResult &>(reconciliation) = created;
         return reconciliation;
@@ -213,7 +257,8 @@ namespace gladius::io
                                                         Lib3MF::PFunction const & function,
                                                         std::array<float, 3> const & minPoint,
                                                         std::array<float, 3> const & maxPoint,
-                                                        events::SharedLogger const & logger)
+                                                        events::SharedLogger const & logger,
+                                                        std::string const & channel)
     {
         VolumetricScaffoldResult result;
         if (!model || !function)
@@ -230,17 +275,7 @@ namespace gladius::io
         try
         {
             auto mesh = model->AddMeshObject();
-            for (auto const & corner : kUnitCubeCorners)
-            {
-                auto const x = minPoint[0] + (corner[0] + 1.0f) * 0.5f * (maxPoint[0] - minPoint[0]);
-                auto const y = minPoint[1] + (corner[1] + 1.0f) * 0.5f * (maxPoint[1] - minPoint[1]);
-                auto const z = minPoint[2] + (corner[2] + 1.0f) * 0.5f * (maxPoint[2] - minPoint[2]);
-                mesh->AddVertex({x, y, z});
-            }
-            for (auto const & triangle : kUnitCubeTriangles)
-            {
-                mesh->AddTriangle({triangle[0], triangle[1], triangle[2]});
-            }
+            mesh->SetGeometry(boxVertices(minPoint, maxPoint), boxTriangles());
             mesh->SetName("Bounding Box");
             result.domainMeshId = modelResourceIdToResourceId(mesh->GetModelResourceID());
 
@@ -255,8 +290,8 @@ namespace gladius::io
             // a "result" port still render, so fall back rather than fail the whole chain.
             try
             {
-                levelSet->SetChannelName("shape");
-                result.channel = "shape";
+                levelSet->SetChannelName(channel);
+                result.channel = channel;
             }
             catch (Lib3MF::ELib3MFException const &)
             {

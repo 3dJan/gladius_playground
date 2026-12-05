@@ -5,6 +5,7 @@
 #include "EventLogger.h"
 #include "FileSystemUtils.h"
 #include "agent/DesignOrchestrator.h"
+#include "agent/DesignSession.h"
 #include "agent/providers/AnthropicProvider.h"
 #include "agent/providers/OpenAiProvider.h"
 #include "compute/BoundingBoxContracts.h"
@@ -27,6 +28,32 @@ namespace gladius::agent::bench
 {
     namespace
     {
+        /// @brief Non-owning provider adapter so the session phases share one scripted provider
+        class SharedProvider final : public IAiProvider
+        {
+          public:
+            explicit SharedProvider(IAiProvider & inner)
+                : m_inner(inner)
+            {
+            }
+
+            [[nodiscard]] std::string name() const override
+            {
+                return m_inner.name();
+            }
+
+            [[nodiscard]] coro::task<CompletionResponse>
+            complete(CompletionRequest const & request,
+                     TextDeltaCallback onDelta,
+                     io::CancellationToken const & cancellation) override
+            {
+                co_return co_await m_inner.complete(request, onDelta, cancellation);
+            }
+
+          private:
+            IAiProvider & m_inner;
+        };
+
         /// @brief Role and tool surface a `toolSurface` name stands for
         /// @details Lets one environment variable simulate a whole role of the hierarchical
         ///          topology in a single-agent run: prompt, tool list and prompt-cadence flag move
@@ -626,7 +653,7 @@ namespace gladius::agent::bench
 
     AgentRunResult HeadlessAgentHost::runHierarchicalTask(
       AgentBenchTask const & task,
-      std::unique_ptr<IAiProvider> decompositionProvider,
+      std::unique_ptr<IAiProvider> roleProvider,
       ProviderFactory componentProviderFactory,
       AgentLimits const & limits)
     {
@@ -640,146 +667,75 @@ namespace gladius::agent::bench
             return result;
         }
 
+        if (!roleProvider)
+        {
+            roleProvider = makeDefaultProvider();
+        }
         if (!componentProviderFactory)
         {
             componentProviderFactory = [this]() { return makeDefaultProvider(); };
         }
 
-        m_graph.setPhase(design::DesignPhase::DecomposeFunctions);
-        tools::ToolRegistry decompositionRegistry;
-        design::registerDesignTools(
-          decompositionRegistry, *m_toolCtx, design::DesignToolSurface::Decomposition);
-        tools::ToolExecutor decompositionExecutor(
-          decompositionRegistry,
-          [this](tools::ToolDefinition const & def, nlohmann::json const & args)
-          { return m_policy.evaluateTool(def, args); });
+        // Same path as the application: requirements, decomposition, then the component
+        // orchestrator. Benchmark numbers only describe the productive pipeline if the phases,
+        // gates and tool surfaces are the ones the UI runs.
+        agent::DesignSession session(*m_toolCtx, m_graph, m_todos, m_document.get(), m_runtime.get());
+        auto * const roleProviderPtr = roleProvider.get();
+        session.setProviderFactory(
+          [roleProviderPtr]() -> std::unique_ptr<agent::IAiProvider>
+          { return std::make_unique<SharedProvider>(*roleProviderPtr); });
+        session.setComponentProviderFactory(std::move(componentProviderFactory));
+        session.setEventQueue(&m_events);
 
-        ContextBuilder decompositionContext = m_contextBuilder;
-        decompositionContext.setGeometryToolSurface(false);
-        decompositionContext.setRole(AgentRole::Decomposition);
-
-        AgentLimits decompositionLimits = limits;
-        decompositionLimits.maxModelTurns =
-          limits.maxModelTurns > 0 ? std::max(1, limits.maxModelTurns / 4) : 12;
-        decompositionLimits.maxToolCalls =
-          limits.maxToolCalls > 0 ? std::max<std::size_t>(1, limits.maxToolCalls / 4) : 48;
-        decompositionLimits.maxWallTime =
-          limits.maxWallTime.count() > 0
-            ? std::max(std::chrono::milliseconds{1}, limits.maxWallTime / 4)
-            : std::chrono::minutes{5};
-
-        Conversation decompositionConversation;
-        decompositionConversation.appendUserText(task.prompt);
-        m_snapshotTurns = 0;
-        AgentRunResult decompositionResult =
-          runAgentLoop(decompositionConversation,
-                       *decompositionProvider,
-                       decompositionRegistry,
-                       decompositionExecutor,
-                       decompositionContext,
-                       decompositionLimits,
-                       {},
-                       nullptr,
-                       true);
-
-        result = decompositionResult;
-        result.effectiveTopology = "hierarchical";
-        if (!decompositionResult.completed || !decompositionResult.error.empty())
+        agent::DesignSessionConfig config;
+        config.autonomy = AutonomyLevel::WorkAutonomously;
+        config.requirementsLimits = limits;
+        config.decompositionLimits = limits;
+        if (limits.maxModelTurns > 0)
         {
-            if (result.error.empty())
-            {
-                result.error = "Hierarchical decomposition did not complete";
-            }
-            return result;
+            config.requirementsLimits.maxModelTurns = std::max(4, limits.maxModelTurns / 6);
+            config.decompositionLimits.maxModelTurns = std::max(4, limits.maxModelTurns / 5);
         }
-
-        std::vector<agent::ComponentTask> const componentTasks = leafComponentTasks(m_graph);
-        if (componentTasks.empty())
-        {
-            result.completed = false;
-            result.error = "Hierarchical decomposition produced no leaf component nodes";
-            return result;
-        }
-
-        agent::OrchestratorConfig orchestratorConfig;
-        orchestratorConfig.componentLimits = limits;
-        orchestratorConfig.componentLimits.maxModelTurns =
-          limits.maxModelTurns > 0 ? limits.maxModelTurns : 16;
-        orchestratorConfig.componentLimits.maxToolCalls =
-          limits.maxToolCalls > 0 ? limits.maxToolCalls : 80;
-        orchestratorConfig.componentLimits.maxWallTime =
-          limits.maxWallTime.count() > 0 ? limits.maxWallTime : std::chrono::minutes{10};
-        orchestratorConfig.componentLimits.maxViewportReviews =
+        config.orchestrator.componentLimits = limits;
+        config.orchestrator.componentLimits.maxViewportReviews =
           static_cast<std::size_t>(std::max(0, m_config.maxViewportReviews));
-        orchestratorConfig.maxTotalModelTurns =
-          limits.maxModelTurns > 0
-            && decompositionResult.modelTurns < static_cast<std::size_t>(limits.maxModelTurns)
-            ? static_cast<std::size_t>(limits.maxModelTurns) - decompositionResult.modelTurns
-            : 0;
-        orchestratorConfig.maxTotalToolCalls =
-          limits.maxToolCalls > 0
-            ? limits.maxToolCalls - std::min(limits.maxToolCalls, decompositionResult.toolCalls)
-            : 0;
-        orchestratorConfig.maxTotalWallTime =
-          limits.maxWallTime.count() > 0
-            ? limits.maxWallTime - decompositionLimits.maxWallTime
-            : std::chrono::minutes{25};
-        orchestratorConfig.composeIntoTargetDocument = true;
+        config.orchestrator.maxTotalModelTurns =
+          limits.maxModelTurns > 0 ? static_cast<std::size_t>(limits.maxModelTurns) : 0;
+        config.orchestrator.maxTotalToolCalls = limits.maxToolCalls;
+        config.orchestrator.maxTotalWallTime = limits.maxWallTime;
 
-        if (orchestratorConfig.maxTotalModelTurns == 0 && limits.maxModelTurns > 0)
-        {
-            result.completed = false;
-            result.error = "Global model-turn budget exhausted during decomposition";
-            return result;
-        }
-        if (orchestratorConfig.maxTotalToolCalls == 0 && limits.maxToolCalls > 0)
-        {
-            result.completed = false;
-            result.error = "Global tool-call budget exhausted during decomposition";
-            return result;
-        }
-        if (orchestratorConfig.maxTotalWallTime.count() <= 0)
-        {
-            result.completed = false;
-            result.error = "Global wall-time budget exhausted during decomposition";
-            return result;
-        }
-        if (limits.maxToolCalls > 0)
-        {
-            orchestratorConfig.componentLimits.maxToolCalls =
-              std::min(orchestratorConfig.componentLimits.maxToolCalls,
-                       orchestratorConfig.maxTotalToolCalls);
-        }
+        auto const sessionResult = session.run(task.prompt, config, m_cancellation, m_trace.get());
 
-        agent::DesignOrchestrator orchestrator(
-          m_graph, m_todos, m_document.get(), m_runtime.get());
-        orchestrator.setProviderFactory(std::move(componentProviderFactory));
-        orchestrator.setEventQueue(&m_events);
-        agent::OrchestratorResult const orchestratorResult =
-          orchestrator.run(componentTasks, orchestratorConfig, m_cancellation, m_trace.get());
-
-        result.completed = orchestratorResult.completed;
+        result.completed = sessionResult.completed;
         result.cancelled = m_cancellation.isCancelled();
-        result.modelTurns += orchestratorResult.totalModelTurns;
-        result.toolCalls += orchestratorResult.totalToolCalls;
-        result.usage.accumulate(orchestratorResult.totalUsage);
-        result.truncatedTurns += orchestratorResult.truncatedTurns;
-        result.emptyTurns += orchestratorResult.emptyTurns;
-        result.subAgentRuns = orchestratorResult.subAgentRuns;
-        result.redesigns = orchestratorResult.redesigns;
-        result.perRoleTurns["decomposition"] = decompositionResult.modelTurns;
-        result.perRoleUsage["decomposition"] = decompositionResult.usage;
-        for (auto const & [role, turns] : orchestratorResult.perRoleTurns)
+        result.error = sessionResult.error;
+        result.modelTurns = sessionResult.requirementsTurns + sessionResult.decompositionTurns
+                            + sessionResult.orchestration.totalModelTurns;
+        result.toolCalls = sessionResult.requirementsToolCalls
+                           + sessionResult.decompositionToolCalls
+                           + sessionResult.orchestration.totalToolCalls;
+        result.usage = sessionResult.orchestration.totalUsage;
+        result.usage.accumulate(sessionResult.requirementsUsage);
+        result.usage.accumulate(sessionResult.decompositionUsage);
+        result.emptyTurns = sessionResult.orchestration.emptyTurns;
+        result.truncatedTurns = sessionResult.orchestration.truncatedTurns;
+        result.subAgentRuns = sessionResult.orchestration.subAgentRuns;
+        result.redesigns = sessionResult.orchestration.redesigns;
+        if (sessionResult.requirementsTurns > 0)
+        {
+            result.perRoleTurns["requirements"] = sessionResult.requirementsTurns;
+        }
+        if (sessionResult.decompositionTurns > 0)
+        {
+            result.perRoleTurns["decomposition"] = sessionResult.decompositionTurns;
+        }
+        for (auto const & [role, turns] : sessionResult.orchestration.perRoleTurns)
         {
             result.perRoleTurns[role] += turns;
         }
-        for (auto const & [role, usage] : orchestratorResult.perRoleUsage)
+        for (auto const & [role, usage] : sessionResult.orchestration.perRoleUsage)
         {
             result.perRoleUsage[role].accumulate(usage);
-        }
-        if (!orchestratorResult.error.empty())
-        {
-            result.error = orchestratorResult.error;
         }
         return result;
     }

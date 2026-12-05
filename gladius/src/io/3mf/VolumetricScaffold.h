@@ -71,12 +71,15 @@ namespace gladius::io
       Lib3MF::PFunction const & function,
       std::array<float, 3> const & minPoint,
       std::array<float, 3> const & maxPoint,
-      events::SharedLogger const & logger = nullptr);
+      events::SharedLogger const & logger = nullptr,
+      bool replaceDomain = false,
+      std::string const & channel = "shape");
 
     [[nodiscard]] VolumetricScaffoldResult createVolumetricOutputChain(
       Lib3MF::PModel const & model,
       Lib3MF::PFunction const & function,
       std::array<float, 3> const & minPoint,
       std::array<float, 3> const & maxPoint,
-      events::SharedLogger const & logger = nullptr);
+      events::SharedLogger const & logger = nullptr,
+      std::string const & channel = "shape");
 }

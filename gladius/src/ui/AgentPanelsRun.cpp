@@ -509,8 +509,12 @@ namespace gladius::ui
                   runResult.modelTurns = sessionResult.requirementsTurns
                                          + sessionResult.decompositionTurns
                                          + sessionResult.orchestration.totalModelTurns;
-                  runResult.toolCalls = sessionResult.orchestration.totalToolCalls;
+                  runResult.toolCalls = sessionResult.requirementsToolCalls
+                                         + sessionResult.decompositionToolCalls
+                                         + sessionResult.orchestration.totalToolCalls;
                   runResult.usage = sessionResult.orchestration.totalUsage;
+                  runResult.usage.accumulate(sessionResult.requirementsUsage);
+                  runResult.usage.accumulate(sessionResult.decompositionUsage);
                   runResult.emptyTurns = sessionResult.orchestration.emptyTurns;
                   runResult.truncatedTurns = sessionResult.orchestration.truncatedTurns;
                   runResult.subAgentRuns = sessionResult.orchestration.subAgentRuns;

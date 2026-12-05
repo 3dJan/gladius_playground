@@ -100,7 +100,8 @@ namespace gladius::agent::bench
         /// @details An image costs a fixed share of every following turn, so the budget matters more
         ///          than the image size.
         int maxViewportReviews = 0;
-        /// @brief Execution topology: "single" (one AgentLoop) or "hierarchical" (DesignOrchestrator)
+        /// @brief Execution topology: "single" (one AgentLoop) or "hierarchical" (DesignSession:
+        ///        requirements, decomposition and the component orchestrator, the app's path)
         std::string topology = "single";
         /// @brief Task ids to run; empty runs every task the suite asks for
         /// @details Long-running capability tasks cost minutes of wall time and must be started on
@@ -256,9 +257,10 @@ namespace gladius::agent::bench
           AgentLoop::CompletionPredicate completionPredicate,
           bool allowSteering);
 
+        /// @brief Runs the productive DesignSession pipeline (role phases + component orchestrator)
         [[nodiscard]] AgentRunResult runHierarchicalTask(
           AgentBenchTask const & task,
-          std::unique_ptr<IAiProvider> decompositionProvider,
+          std::unique_ptr<IAiProvider> roleProvider,
           ProviderFactory componentProviderFactory,
           AgentLimits const & limits);
 

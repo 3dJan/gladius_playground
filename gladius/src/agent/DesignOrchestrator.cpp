@@ -486,8 +486,23 @@ namespace gladius::agent
         outcome.scratchValidation = scratch.validateStandalone(task.maxFlatNodes);
         if (outcome.scratchValidation.passed && m_targetDocument != nullptr)
         {
+            // Import the function of the selected variant, never whatever the scratch happens to
+            // name first: the seeded template root would otherwise replace the designed geometry.
+            std::string componentFunctionName;
+            if (auto const active = m_graph.activeConfiguration())
+            {
+                if (auto const it = active->selectedVariants.find(task.nodeId);
+                    it != active->selectedVariants.end())
+                {
+                    if (auto const * variant = m_graph.findVariant(it->second))
+                    {
+                        componentFunctionName = variant->functionName;
+                    }
+                }
+            }
             std::string mergeError;
-            if (!scratch.mergeInto(*m_targetDocument, "", outcome.importedFunctionName, mergeError))
+            if (!scratch.mergeInto(
+                  *m_targetDocument, componentFunctionName, outcome.importedFunctionName, mergeError))
             {
                 outcome.scratchValidation.passed = false;
                 outcome.scratchValidation.error = mergeError;

@@ -101,8 +101,9 @@ namespace gladius::agent::tests
         // Assert: the model gets one message naming variant and checklist entry (a single leaf
         // needs no interface)
         EXPECT_NE(error.find("'Body'"), std::string::npos) << error;
-        EXPECT_NE(error.find("variant"), std::string::npos) << error;
-        EXPECT_NE(error.find("checklist entry"), std::string::npos) << error;
+        EXPECT_NE(error.find("create_variant"), std::string::npos) << error;
+        EXPECT_NE(error.find("checklist entry scoped to"), std::string::npos) << error;
+        EXPECT_NE(error.find("scopeNodeId"), std::string::npos) << error;
         EXPECT_EQ(error.find("interface"), std::string::npos) << error;
     }
 
