@@ -64,6 +64,11 @@ namespace gladius::design::detail
                 {"enum", {"system", "function_group", "function", "component", "feature"}}}},
               {"parentNodeId", {{"type", "string"}}},
               {"addressedRequirements", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+              {"operation",
+               {{"type", "string"},
+                {"enum", {"union", "smooth_union", "difference", "intersection"}}}},
+              {"targets", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+              {"blendRadiusMm", {{"type", "number"}}},
               {"justification", {{"type", "string"}}}}}},
            tools::ToolPolicy::DesignGraphModification},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
@@ -126,10 +131,40 @@ namespace gladius::design::detail
               }
 
               std::vector<std::string> addressedReqs = readStringArray(args, "addressedRequirements");
+              std::vector<std::string> const targets = readStringArray(args, "targets");
+              for (auto const & target : targets)
+              {
+                  if (ctx.graph.findNode(target) == nullptr)
+                  {
+                      return {{"success", false}, {"error", "Unknown target node: " + target}};
+                  }
+              }
+              std::string const operation = args.value("operation", "union");
+              double const blendRadiusMm = args.value("blendRadiusMm", 0.0);
+              if (operation == "smooth_union" && blendRadiusMm <= 0.0)
+              {
+                  return {{"success", false},
+                          {"error", "smooth_union requires a positive blendRadiusMm"}};
+              }
+              if ((operation == "difference" || operation == "intersection") && targets.empty())
+              {
+                  return {{"success", false},
+                          {"error", operation + " requires at least one target node"}};
+              }
+
               std::string const id =
                 ctx.graph.addNode(nodeType, name, parentId, std::move(addressedReqs));
+              if (operation != "union" || !targets.empty() || blendRadiusMm > 0.0)
+              {
+                  (void) ctx.graph.setNodeComposition(
+                    id, compositionModeFromString(operation), blendRadiusMm, targets);
+              }
               notifyDesignStateChanged(ctx, DesignPhase::DecomposeFunctions);
-              return {{"success", true}, {"nodeId", id}, {"depth", ctx.graph.nodeDepth(id)}};
+              return {{"success", true},
+                      {"nodeId", id},
+                      {"depth", ctx.graph.nodeDepth(id)},
+                      {"operation", operation},
+                      {"targets", targets}};
           });
 
         registry.registerSyncTool(
@@ -222,6 +257,18 @@ namespace gladius::design::detail
            tools::ToolPolicy::ReadOnly},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
           {
+              if (ctx.subtaskGate)
+              {
+                  std::string const gateError = ctx.subtaskGate();
+                  if (!gateError.empty())
+                  {
+                      return {{"success", false},
+                              {"reported", false},
+                              {"error", gateError},
+                              {"hint",
+                               "Fix the listed gaps in this phase, then call report_subtask again."}};
+                  }
+              }
               ctx.lastSubtaskSummary = args.value("summary", "");
               ++ctx.subtaskReports;
               return {{"success", true},

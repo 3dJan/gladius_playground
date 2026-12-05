@@ -266,6 +266,42 @@ namespace gladius::design
         std::uint32_t functionId = 0;
     };
 
+    /// @brief How a node's geometry combines with the rest of the body during integration
+    enum class CompositionMode
+    {
+        Union,
+        SmoothUnion,
+        Difference,
+        Intersection
+    };
+
+    [[nodiscard]] inline char const * toString(CompositionMode mode) noexcept
+    {
+        switch (mode)
+        {
+        case CompositionMode::Union:
+            return "union";
+        case CompositionMode::SmoothUnion:
+            return "smooth_union";
+        case CompositionMode::Difference:
+            return "difference";
+        case CompositionMode::Intersection:
+            return "intersection";
+        }
+        return "union";
+    }
+
+    [[nodiscard]] inline CompositionMode compositionModeFromString(std::string const & str) noexcept
+    {
+        if (str == "smooth_union")
+            return CompositionMode::SmoothUnion;
+        if (str == "difference")
+            return CompositionMode::Difference;
+        if (str == "intersection")
+            return CompositionMode::Intersection;
+        return CompositionMode::Union;
+    }
+
     struct DesignNode
     {
         std::string id;
@@ -277,6 +313,12 @@ namespace gladius::design
         DesignStatus status = DesignStatus::Proposed;
         /// @brief Where this component lives in the reusable library, once known
         std::optional<LibraryRef> libraryEntry;
+        /// @brief How this node joins the body: a solid adds, a feature cuts or clips
+        CompositionMode composition = CompositionMode::Union;
+        /// @brief Blend radius of a smooth union, in millimetres
+        double blendRadiusMm = 0.0;
+        /// @brief Nodes this one modifies; empty means it combines with the whole body so far
+        std::vector<std::string> targets;
     };
 
     struct Configuration

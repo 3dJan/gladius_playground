@@ -243,6 +243,47 @@ namespace gladius::design::tests
         ASSERT_TRUE(retry.value("success", false)) << retry.dump();
     }
 
+    TEST(AddFunction_CompositionArgs, ToolCall_RecordsCutWithTargets)
+    {
+        // Arrange: a shell and a feature that cuts it
+        ToolHarness harness;
+        auto const shell = harness.executor.executeSync(
+          "add_function", {{"name", "Shell"}, {"type", "component"}}, harness.cancellation);
+        ASSERT_TRUE(shell.value("success", false)) << shell.dump();
+        std::string const shellId = shell.value("nodeId", "");
+
+        // Act
+        auto const ring = harness.executor.executeSync(
+          "add_function",
+          {{"name", "Aperture ring"},
+           {"type", "feature"},
+           {"parentNodeId", shellId},
+           {"operation", "difference"},
+           {"targets", {shellId}}},
+          harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(ring.value("success", false)) << ring.dump();
+        auto const * node = harness.graph.findNode(ring.value("nodeId", ""));
+        ASSERT_NE(node, nullptr);
+        EXPECT_EQ(node->composition, CompositionMode::Difference);
+        ASSERT_EQ(node->targets.size(), 1u);
+        EXPECT_EQ(node->targets.front(), shellId);
+
+        // A cut without targets or an unknown target is rejected before it enters the graph
+        auto const noTarget = harness.executor.executeSync(
+          "add_function",
+          {{"name", "Loose cut"}, {"operation", "difference"}},
+          harness.cancellation);
+        EXPECT_FALSE(noTarget.value("success", true));
+        auto const badTarget = harness.executor.executeSync(
+          "add_function",
+          {{"name", "Bad cut"}, {"operation", "difference"}, {"targets", {"nope"}}},
+          harness.cancellation);
+        EXPECT_FALSE(badTarget.value("success", true));
+        EXPECT_NE(badTarget.value("error", "").find("Unknown target"), std::string::npos);
+    }
+
     TEST(CreateVariant_UnknownNodeId, ToolCall_ListsExistingNodes)
     {
         // Arrange

@@ -195,6 +195,10 @@ namespace gladius::design
         std::size_t subtaskReports = 0;
         /// @brief Summary of the most recent `report_subtask` call
         std::string lastSubtaskSummary;
+        /// @brief Phase gate consulted by `report_subtask`: empty accepts, a message rejects
+        /// @details The session owns phase completion criteria, so the tool asks it instead of
+        ///          trusting the model's own judgement that the phase is done.
+        std::function<std::string()> subtaskGate;
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

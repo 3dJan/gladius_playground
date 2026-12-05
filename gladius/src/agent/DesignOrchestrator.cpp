@@ -77,6 +77,55 @@ namespace gladius::agent
         }
     } // namespace
 
+    std::vector<std::string> orderNodesForIntegration(design::DesignGraph const & graph,
+                                                     std::vector<std::string> const & nodeIds)
+    {
+        std::set<std::string> const inSet(nodeIds.begin(), nodeIds.end());
+        std::set<std::string> emitted;
+        std::vector<std::string> ordered;
+        ordered.reserve(nodeIds.size());
+
+        bool progress = true;
+        while (progress && ordered.size() < nodeIds.size())
+        {
+            progress = false;
+            for (auto const & id : nodeIds)
+            {
+                if (emitted.count(id) != 0)
+                {
+                    continue;
+                }
+                auto const * node = graph.findNode(id);
+                bool ready = true;
+                if (node != nullptr)
+                {
+                    for (auto const & target : node->targets)
+                    {
+                        if (inSet.count(target) != 0 && emitted.count(target) == 0)
+                        {
+                            ready = false;
+                            break;
+                        }
+                    }
+                }
+                if (ready)
+                {
+                    ordered.push_back(id);
+                    emitted.insert(id);
+                    progress = true;
+                }
+            }
+        }
+        for (auto const & id : nodeIds)
+        {
+            if (emitted.count(id) == 0)
+            {
+                ordered.push_back(id);
+            }
+        }
+        return ordered;
+    }
+
     DesignOrchestrator::DesignOrchestrator(design::DesignGraph & graph,
                                            design::TodoStore & todos,
                                            Document * targetDocument,
@@ -674,31 +723,59 @@ namespace gladius::agent
         if (config.composeIntoTargetDocument && m_targetDocument != nullptr
             && !functionByNode.empty())
         {
-            std::vector<design::ComposedComponent> components;
-            components.reserve(functionByNode.size());
+            std::vector<std::string> frozenNodeIds;
+            frozenNodeIds.reserve(functionByNode.size());
             for (auto const & [nodeId, functionName] : functionByNode)
             {
+                frozenNodeIds.push_back(nodeId);
+            }
+            // A cut must be applied after the solid it modifies, so the order comes from the
+            // declared targets rather than from the (arbitrary) freeze order.
+            std::vector<std::string> const orderedIds =
+              orderNodesForIntegration(m_graph, frozenNodeIds);
+
+            std::vector<design::ComposedComponent> components;
+            components.reserve(orderedIds.size());
+            for (auto const & nodeId : orderedIds)
+            {
                 design::ComposedComponent component;
-                component.functionName = functionName;
-                if (auto const active = m_graph.activeConfiguration())
+                component.functionName = functionByNode.at(nodeId);
+                bool compositionFromNode = false;
+                if (auto const * node = m_graph.findNode(nodeId))
                 {
-                    if (auto const selected = active->selectedVariants.find(nodeId);
-                        selected != active->selectedVariants.end())
+                    compositionFromNode = node->composition != design::CompositionMode::Union
+                                          || node->blendRadiusMm > 0.0
+                                          || !node->targets.empty();
+                    if (compositionFromNode)
                     {
-                        if (auto const * variant = m_graph.findVariant(selected->second))
+                        component.composition = design::toString(node->composition);
+                        component.blendRadiusMm = node->blendRadiusMm;
+                    }
+                }
+                if (!compositionFromNode)
+                {
+                    // Fall back to the composition declared by the selected variant's interface.
+                    if (auto const active = m_graph.activeConfiguration())
+                    {
+                        if (auto const selected = active->selectedVariants.find(nodeId);
+                            selected != active->selectedVariants.end())
                         {
-                            for (auto const & interfaceSpec : variant->interfaces)
+                            if (auto const * variant = m_graph.findVariant(selected->second))
                             {
-                                auto const & spec = interfaceSpec.specification;
-                                if (!spec.contains("composition") || !spec["composition"].is_object())
+                                for (auto const & interfaceSpec : variant->interfaces)
                                 {
-                                    continue;
+                                    auto const & spec = interfaceSpec.specification;
+                                    if (!spec.contains("composition")
+                                        || !spec["composition"].is_object())
+                                    {
+                                        continue;
+                                    }
+                                    auto const & composition = spec["composition"];
+                                    component.composition = composition.value("mode", "union");
+                                    component.blendRadiusMm =
+                                      composition.value("blendRadiusMm", 0.0);
+                                    break;
                                 }
-                                auto const & composition = spec["composition"];
-                                component.composition = composition.value("mode", "union");
-                                component.blendRadiusMm =
-                                  composition.value("blendRadiusMm", 0.0);
-                                break;
                             }
                         }
                     }

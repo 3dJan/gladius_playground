@@ -11,6 +11,135 @@
 
 namespace gladius::agent
 {
+    namespace
+    {
+        bool hasScopedChecklistEntry(design::TodoStore const & todos, std::string const & nodeId)
+        {
+            for (auto const & item : todos.items())
+            {
+                for (auto const & entry : item.checklist)
+                {
+                    if (entry.scopeNodeId == nodeId)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        bool hasInterfaceOnAnyVariant(design::DesignGraph const & graph,
+                                      design::DesignNode const & node)
+        {
+            for (auto const & variantId : node.variantIds)
+            {
+                if (auto const * variant = graph.findVariant(variantId);
+                    variant != nullptr && !variant->interfaces.empty())
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool isLeaf(design::DesignNode const & node)
+        {
+            return node.children.empty()
+                   && (node.type == design::DesignNodeType::Function
+                       || node.type == design::DesignNodeType::Component
+                       || node.type == design::DesignNodeType::Feature);
+        }
+    } // namespace
+
+    std::string requirementsPhaseGate(design::DesignGraph const & graph,
+                                      design::TodoStore const & todos)
+    {
+        if (graph.requirements().empty())
+        {
+            return "Requirements phase incomplete: no requirement was added. Use add_requirement "
+                   "for every verifiable statement.";
+        }
+        bool hasChecklistEntry = false;
+        for (auto const & item : todos.items())
+        {
+            if (!item.checklist.empty())
+            {
+                hasChecklistEntry = true;
+                break;
+            }
+        }
+        if (!hasChecklistEntry)
+        {
+            return "Requirements phase incomplete: the todo list has no acceptance checklist "
+                   "entry. Create one with create_todo_list/add_todo_item, naming the concrete "
+                   "measurement and threshold.";
+        }
+        return {};
+    }
+
+    std::string decompositionPhaseGate(design::DesignGraph const & graph,
+                                       design::TodoStore const & todos)
+    {
+        std::size_t leafCount = 0;
+        std::vector<std::string> gaps;
+        for (auto const & [nodeId, node] : graph.nodes())
+        {
+            if (!isLeaf(node))
+            {
+                continue;
+            }
+            ++leafCount;
+            std::vector<std::string> missing;
+            if (node.variantIds.empty())
+            {
+                missing.push_back("variant");
+            }
+            else if (!hasInterfaceOnAnyVariant(graph, node))
+            {
+                missing.push_back("interface");
+            }
+            if (!hasScopedChecklistEntry(todos, nodeId))
+            {
+                missing.push_back("checklist entry");
+            }
+            if (!missing.empty() && gaps.size() < 6)
+            {
+                std::string line = "'" + node.name + "' (" + nodeId + ") misses ";
+                for (std::size_t i = 0; i < missing.size(); ++i)
+                {
+                    if (i > 0)
+                    {
+                        line += ", ";
+                    }
+                    line += missing[i];
+                }
+                gaps.push_back(std::move(line));
+            }
+        }
+        if (leafCount == 0)
+        {
+            return "Decomposition incomplete: there is no leaf node. Split the design with "
+                   "add_function until every leaf is modellable by one snippet.";
+        }
+        if (!gaps.empty())
+        {
+            std::string message =
+              "Decomposition incomplete: ";
+            for (std::size_t i = 0; i < gaps.size(); ++i)
+            {
+                if (i > 0)
+                {
+                    message += "; ";
+                }
+                message += gaps[i];
+            }
+            message += ". Add the missing items (create_variant, define_interface, add_todo_item "
+                       "with scopeNodeId) and report again.";
+            return message;
+        }
+        return {};
+    }
+
     DesignSession::DesignSession(design::DesignToolContext & toolContext,
                                  design::DesignGraph & graph,
                                  design::TodoStore & todos,
@@ -86,6 +215,15 @@ namespace gladius::agent
 
         m_ctx.subtaskReports = 0;
         m_ctx.lastSubtaskSummary.clear();
+        m_ctx.subtaskGate = {};
+        if (role == AgentRole::Requirements)
+        {
+            m_ctx.subtaskGate = [this]() { return requirementsPhaseGate(m_graph, m_todos); };
+        }
+        else if (role == AgentRole::Decomposition)
+        {
+            m_ctx.subtaskGate = [this]() { return decompositionPhaseGate(m_graph, m_todos); };
+        }
         AgentEventQueue localEvents;
         AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
 
@@ -125,6 +263,7 @@ namespace gladius::agent
               },
             .traceRecorder = trace}));
 
+        m_ctx.subtaskGate = {};
         outcome.modelTurns = result.modelTurns;
         outcome.toolCalls = result.toolCalls;
         outcome.usage = result.usage;
@@ -167,9 +306,9 @@ namespace gladius::agent
                                                       : outcome.error;
                 return session;
             }
-            if (m_graph.requirements().empty())
+            if (auto const gateError = requirementsPhaseGate(m_graph, m_todos); !gateError.empty())
             {
-                session.error = "Requirements phase produced no requirements";
+                session.error = gateError;
                 return session;
             }
         }
@@ -195,6 +334,12 @@ namespace gladius::agent
             {
                 session.error = outcome.error.empty() ? "Decomposition phase did not complete"
                                                       : outcome.error;
+                return session;
+            }
+            if (auto const gateError = decompositionPhaseGate(m_graph, m_todos);
+                !gateError.empty())
+            {
+                session.error = gateError;
                 return session;
             }
         }

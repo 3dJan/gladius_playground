@@ -31,6 +31,16 @@ namespace gladius
 
 namespace gladius::agent
 {
+    /// @brief Empty when the requirements phase produced requirements and acceptance criteria
+    /// @details A phase is only done when its output is usable by the next phase; the message is
+    ///          shown to the model as a tool error so it can repair the gaps in the same run.
+    [[nodiscard]] std::string requirementsPhaseGate(design::DesignGraph const & graph,
+                                                    design::TodoStore const & todos);
+
+    /// @brief Empty when every leaf has a variant, an interface, and a scoped checklist entry
+    [[nodiscard]] std::string decompositionPhaseGate(design::DesignGraph const & graph,
+                                                     design::TodoStore const & todos);
+
     /// @brief Outcome of one role phase (requirements or decomposition)
     struct SessionPhaseOutcome
     {

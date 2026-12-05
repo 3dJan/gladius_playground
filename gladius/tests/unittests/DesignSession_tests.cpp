@@ -26,6 +26,35 @@ namespace gladius::agent::tests
             {
             }
         };
+
+        /// @brief Adds a requirement and one acceptance checklist entry
+        void addRequirementsWithChecklist(SessionHarness & harness)
+        {
+            (void) harness.graph.addRequirement("Envelope <= 100 mm", "geometry", true);
+            design::ChecklistEntry entry;
+            entry.label = "bounding box within 100 mm";
+            entry.kind = design::ChecklistKind::Geometry;
+            (void) harness.todos.addItem("Acceptance", "checklist", {entry});
+        }
+
+        /// @brief Adds one leaf that satisfies the decomposition gate
+        std::string addReadyLeaf(SessionHarness & harness)
+        {
+            auto const bodyId = harness.graph.addNode(design::DesignNodeType::Component, "Body");
+            auto const variantId = harness.graph.createVariant(
+              bodyId, "Shell", "one hollow shell", design::FidelityLevel::Symbolic);
+            design::Interface iface;
+            iface.name = "baseMount";
+            iface.kind = "mount";
+            iface.specification = {{"envelopeMm", 100.0}};
+            (void) harness.graph.defineInterface(variantId, iface);
+            design::ChecklistEntry entry;
+            entry.label = "wall >= 1.2 mm";
+            entry.kind = design::ChecklistKind::Manufacturing;
+            entry.scopeNodeId = bodyId;
+            (void) harness.todos.addItem("Body acceptance", "checklist", {entry});
+            return bodyId;
+        }
     } // namespace
 
     TEST(DesignSession_DeriveComponentTasks, OnlyLeafNodesBecomeTasks)
@@ -47,6 +76,44 @@ namespace gladius::agent::tests
         }
     }
 
+    TEST(DesignSession_RequirementsGate, MissingChecklist_IsRejected)
+    {
+        // Arrange
+        SessionHarness harness;
+        (void) harness.graph.addRequirement("Envelope <= 100 mm", "geometry", true);
+
+        // Act
+        auto const error = requirementsPhaseGate(harness.graph, harness.todos);
+
+        // Assert
+        EXPECT_NE(error.find("checklist"), std::string::npos);
+    }
+
+    TEST(DesignSession_DecompositionGate, LeafWithoutContract_ReportsEveryGap)
+    {
+        // Arrange
+        SessionHarness harness;
+        (void) harness.graph.addNode(design::DesignNodeType::Component, "Body");
+
+        // Act
+        auto const error = decompositionPhaseGate(harness.graph, harness.todos);
+
+        // Assert: the model gets one message naming variant, interface and checklist entry
+        EXPECT_NE(error.find("'Body'"), std::string::npos) << error;
+        EXPECT_NE(error.find("variant"), std::string::npos) << error;
+        EXPECT_NE(error.find("checklist entry"), std::string::npos) << error;
+    }
+
+    TEST(DesignSession_DecompositionGate, ReadyLeaf_IsAccepted)
+    {
+        // Arrange
+        SessionHarness harness;
+        (void) addReadyLeaf(harness);
+
+        // Act / Assert
+        EXPECT_TRUE(decompositionPhaseGate(harness.graph, harness.todos).empty());
+    }
+
     TEST(DesignSession_Run, PhaseRunner_CreatesRequirementsAndComponentTasks)
     {
         // Arrange
@@ -59,12 +126,11 @@ namespace gladius::agent::tests
               outcome.completed = true;
               if (role == AgentRole::Requirements)
               {
-                  (void) harness.graph.addRequirement("Envelope <= 100 mm", "geometry", true);
-                  (void) harness.todos.addItem("Acceptance", "checklist");
+                  addRequirementsWithChecklist(harness);
               }
               else if (role == AgentRole::Decomposition)
               {
-                  (void) harness.graph.addNode(design::DesignNodeType::Component, "Body");
+                  (void) addReadyLeaf(harness);
               }
               return outcome;
           });
@@ -81,6 +147,39 @@ namespace gladius::agent::tests
         EXPECT_TRUE(result.error.empty());
         EXPECT_EQ(harness.graph.requirements().size(), 1u);
         ASSERT_EQ(result.componentTasks.size(), 1u);
+    }
+
+    TEST(DesignSession_Run, IncompleteDecomposition_FailsBeforeComponentPhase)
+    {
+        // Arrange: a leaf without variant, interface or checklist entry
+        SessionHarness harness;
+        DesignSession session(harness.ctx, harness.graph, harness.todos, nullptr);
+        session.setPhaseRunner(
+          [&harness](AgentRole role, std::string const &, AgentLimits const &)
+          {
+              SessionPhaseOutcome outcome;
+              outcome.completed = true;
+              if (role == AgentRole::Requirements)
+              {
+                  addRequirementsWithChecklist(harness);
+              }
+              else if (role == AgentRole::Decomposition)
+              {
+                  (void) harness.graph.addNode(design::DesignNodeType::Component, "Body");
+              }
+              return outcome;
+          });
+
+        DesignSessionConfig config;
+        config.runComponents = false;
+        config.finishAtEnd = false;
+
+        // Act
+        auto const result = session.run("Design a bracket", config, io::CancellationToken{});
+
+        // Assert
+        EXPECT_FALSE(result.completed);
+        EXPECT_NE(result.error.find("Decomposition incomplete"), std::string::npos) << result.error;
     }
 
     TEST(DesignSession_Run, UncheckedChecklistEntry_PreventsFinish)
@@ -102,7 +201,7 @@ namespace gladius::agent::tests
               }
               else if (role == AgentRole::Decomposition)
               {
-                  (void) harness.graph.addNode(design::DesignNodeType::Component, "Body");
+                  (void) addReadyLeaf(harness);
               }
               return outcome;
           });

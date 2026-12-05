@@ -309,4 +309,41 @@ namespace gladius::agent::tests
           cancellation);
         EXPECT_FALSE(depth6.value("success", true));
     }
+
+    TEST(DesignOrchestrator_IntegrationOrder, CutNode_IsOrderedAfterItsTarget)
+    {
+        // Arrange: a shell, a cut that targets it, and an unrelated base
+        design::DesignGraph graph;
+        auto const shell = graph.addNode(design::DesignNodeType::Component, "Shell");
+        auto const ring = graph.addNode(design::DesignNodeType::Feature, "Ring");
+        auto const base = graph.addNode(design::DesignNodeType::Component, "Base");
+        ASSERT_TRUE(graph.setNodeComposition(ring, design::CompositionMode::Difference, 0.0, {shell}));
+
+        // Act: input order deliberately puts the cut first
+        auto const ordered = orderNodesForIntegration(graph, {ring, base, shell});
+        auto const indexOf = [&ordered](std::string const & id)
+        {
+            return std::distance(ordered.begin(), std::find(ordered.begin(), ordered.end(), id));
+        };
+
+        // Assert: the cut is applied after the solid it modifies, nothing is lost
+        EXPECT_EQ(ordered.size(), 3u);
+        EXPECT_LT(indexOf(shell), indexOf(ring));
+    }
+
+    TEST(DesignOrchestrator_IntegrationOrder, TargetCycle_KeepsEveryNode)
+    {
+        // Arrange: mutually targeting nodes (a malformed but possible graph)
+        design::DesignGraph graph;
+        auto const a = graph.addNode(design::DesignNodeType::Feature, "A");
+        auto const b = graph.addNode(design::DesignNodeType::Feature, "B");
+        ASSERT_TRUE(graph.setNodeComposition(a, design::CompositionMode::Difference, 0.0, {b}));
+        ASSERT_TRUE(graph.setNodeComposition(b, design::CompositionMode::Difference, 0.0, {a}));
+
+        // Act
+        auto const ordered = orderNodesForIntegration(graph, {a, b});
+
+        // Assert: a cycle falls back to input order instead of dropping nodes
+        EXPECT_EQ(ordered.size(), 2u);
+    }
 } // namespace gladius::agent::tests

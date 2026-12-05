@@ -127,6 +127,12 @@ namespace gladius::design
         /// @brief Record where a node's component lives in the reusable library
         bool setNodeLibraryEntry(std::string const & nodeId, LibraryRef entry);
 
+        /// @brief Record how a node joins the body (union, cut, clip) and what it modifies
+        bool setNodeComposition(std::string const & nodeId,
+                                CompositionMode mode,
+                                double blendRadiusMm,
+                                std::vector<std::string> targets);
+
         [[nodiscard]] std::vector<ReferenceImage> const & referenceImages() const noexcept
         {
             return m_referenceImages;

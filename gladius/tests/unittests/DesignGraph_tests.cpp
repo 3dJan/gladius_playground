@@ -200,6 +200,29 @@ namespace gladius::design::tests
         EXPECT_FALSE(graph.setNodeLibraryEntry("no-such-node", ref));
     }
 
+    TEST(DesignGraph, NodeComposition_JsonRoundTrip_PreservesTargets)
+    {
+        // Arrange: a shell and a feature that cuts it
+        DesignGraph graph;
+        auto const shell = graph.addNode(DesignNodeType::Component, "Shell");
+        auto const ring = graph.addNode(DesignNodeType::Feature, "Aperture ring");
+        ASSERT_TRUE(graph.setNodeComposition(ring, CompositionMode::Difference, 0.0, {shell}));
+
+        // Act
+        DesignGraph restored;
+        ASSERT_TRUE(restored.fromJson(graph.toJson()));
+
+        // Assert
+        auto const * node = restored.findNode(ring);
+        ASSERT_NE(node, nullptr);
+        EXPECT_EQ(node->composition, CompositionMode::Difference);
+        ASSERT_EQ(node->targets.size(), 1u);
+        EXPECT_EQ(node->targets.front(), shell);
+
+        // Unknown targets are rejected instead of creating dangling edges
+        EXPECT_FALSE(graph.setNodeComposition(ring, CompositionMode::Union, 0.0, {"no-such-node"}));
+    }
+
     TEST(TodoStore, AddUpdateAndJson_RoundTripsChecklistState)
     {
         // Arrange

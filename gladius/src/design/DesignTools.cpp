@@ -45,6 +45,7 @@ namespace gladius::design
         /// @brief Decomposer: builds the tree and its contracts, never touches geometry
         constexpr char const * const kDecompositionSurface[] = {"add_function",
                                                                 "add_requirement",
+                                                                "add_todo_item",
                                                                 "ask_user",
                                                                 "activate_configuration",
                                                                 "create_configuration",
@@ -54,9 +55,11 @@ namespace gladius::design
                                                                 "get_design_summary",
                                                                 "get_model_summary",
                                                                 "get_node",
+                                                                "list_todos",
                                                                 "report_subtask",
                                                                 "search_knowledge",
-                                                                "get_knowledge"};
+                                                                "get_knowledge",
+                                                                "update_todo_item"};
 
         /// @brief Component designer: models one scoped node, cannot complete the design
         constexpr char const * const kComponentSurface[] = {"ask_user",

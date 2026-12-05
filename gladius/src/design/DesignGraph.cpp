@@ -359,6 +359,29 @@ namespace gladius::design
         return true;
     }
 
+    bool DesignGraph::setNodeComposition(std::string const & nodeId,
+                                         CompositionMode mode,
+                                         double blendRadiusMm,
+                                         std::vector<std::string> targets)
+    {
+        auto const it = m_nodes.find(nodeId);
+        if (it == m_nodes.end())
+        {
+            return false;
+        }
+        for (auto const & target : targets)
+        {
+            if (m_nodes.find(target) == m_nodes.end())
+            {
+                return false;
+            }
+        }
+        it->second.composition = mode;
+        it->second.blendRadiusMm = blendRadiusMm;
+        it->second.targets = std::move(targets);
+        return true;
+    }
+
     DesignNode const * DesignGraph::findNode(std::string const & nodeId) const
     {
         auto it = m_nodes.find(nodeId);
@@ -611,6 +634,22 @@ namespace gladius::design
             {
                 out << ", reqs " << n.addressedRequirements.size();
             }
+            if (n.composition != CompositionMode::Union)
+            {
+                out << ", " << toString(n.composition);
+                if (n.blendRadiusMm > 0.0)
+                {
+                    out << " k=" << n.blendRadiusMm << "mm";
+                }
+                if (!n.targets.empty())
+                {
+                    out << " targets";
+                    for (auto const & target : n.targets)
+                    {
+                        out << " " << target;
+                    }
+                }
+            }
             out << ")\n";
             for (auto const & variantId : n.variantIds)
             {
@@ -692,7 +731,10 @@ namespace gladius::design
                 {"frozen", n.status == DesignStatus::Frozen},
                 {"addressedRequirements", n.addressedRequirements},
                 {"variantIds", n.variantIds},
-                {"children", n.children}
+                {"children", n.children},
+                {"composition", toString(n.composition)},
+                {"blendRadiusMm", n.blendRadiusMm},
+                {"targets", n.targets}
             };
             if (n.libraryEntry.has_value())
             {
@@ -873,6 +915,9 @@ namespace gladius::design
                 node.addressedRequirements = n.value("addressedRequirements", std::vector<std::string>{});
                 node.variantIds = n.value("variantIds", std::vector<std::string>{});
                 node.children = n.value("children", std::vector<std::string>{});
+                node.composition = compositionModeFromString(n.value("composition", "union"));
+                node.blendRadiusMm = n.value("blendRadiusMm", 0.0);
+                node.targets = n.value("targets", std::vector<std::string>{});
                 if (n.contains("libraryEntry") && n["libraryEntry"].is_object())
                 {
                     auto const & lib = n["libraryEntry"];

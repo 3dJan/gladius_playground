@@ -37,6 +37,13 @@ namespace gladius::agent
     /// @brief Maximum redesign attempts per leaf node before escalating to failure
     inline constexpr std::size_t kMaxRedesignsPerNode = 3;
 
+    /// @brief Order nodes so a modifier is integrated after every node it targets
+    /// @details Unrelated nodes keep their input order; a target cycle falls back to input order
+    ///          for the remaining nodes instead of dropping them.
+    [[nodiscard]] std::vector<std::string>
+    orderNodesForIntegration(design::DesignGraph const & graph,
+                             std::vector<std::string> const & nodeIds);
+
     /// @brief Actions the review/orchestrator step can decide on after a component run
     enum class OrchestratorAction
     {
