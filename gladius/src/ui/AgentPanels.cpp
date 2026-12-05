@@ -325,6 +325,7 @@ namespace gladius::ui
         m_toolCtx->validateModel = design::ManufacturingValidator::makeValidationCallback(
           m_toolCtx->document, m_catalogue, std::nullopt, &m_manufacturingRules);
         m_toolCtx->onDesignStateChanged = [this]() { publishUiSnapshot(); };
+        m_toolCtx->libraryIndex = &m_libraryIndex;
         design::registerDesignTools(m_registry, *m_toolCtx);
     }
 
@@ -565,6 +566,7 @@ namespace gladius::ui
           [this]() { return m_requirementEdits.mergedView(uiGraph()); });
         loadSettings();
         loadSessionState();
+        loadPromptHistory();
         applyDemoSession();
     }
 

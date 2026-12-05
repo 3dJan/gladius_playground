@@ -451,6 +451,22 @@ namespace gladius::ui
                 saveSettings();
                 ImGui::CloseCurrentPopup();
             }
+#ifndef __EMSCRIPTEN__
+            ImGui::Separator();
+            if (ImGui::Selectable("Hierarchical design session",
+                                  m_useHierarchicalSession,
+                                  ImGuiSelectableFlags_DontClosePopups))
+            {
+                m_useHierarchicalSession = !m_useHierarchicalSession;
+                saveSettings();
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Requirements, decomposition, one scoped agent per component, "
+                                  "review gate and library export.\nOff runs the single "
+                                  "monolithic agent loop.");
+            }
+#endif
             ImGui::EndPopup();
         }
         if (chipClicked)
@@ -632,6 +648,7 @@ namespace gladius::ui
         {
             m_promptHistory.resize(PROMPT_HISTORY_LIMIT);
         }
+        savePromptHistory();
     }
 
     void AgentPanels::renderPromptHistoryButton()

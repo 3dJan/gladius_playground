@@ -968,6 +968,50 @@ namespace gladius::agent::tests
         EXPECT_FALSE(local.hasModel(""));
     }
 
+    TEST(ProviderProfile, MakeUniqueProfileName_DuplicateExistingName_AppendsNumericSuffix)
+    {
+        // Arrange
+        std::vector<ProviderProfile> const profiles{
+          {"p1", "OpenRouter", ApiType::OpenAiCompatible, "", {}},
+          {"p2", "OpenRouter 2", ApiType::OpenAiCompatible, "", {}}};
+
+        // Act & Assert
+        EXPECT_EQ(makeUniqueProfileName(profiles, "OpenRouter"), "OpenRouter 3");
+        EXPECT_EQ(makeUniqueProfileName(profiles, "Anthropic"), "Anthropic");
+    }
+
+    TEST(ProviderProfile, MakeUniqueProfileName_OwnNameWhileRenaming_IsKept)
+    {
+        // Arrange
+        std::vector<ProviderProfile> const profiles{
+          {"p1", "OpenRouter", ApiType::OpenAiCompatible, "", {}}};
+
+        // Act & Assert: the profile being renamed must not be pushed to "OpenRouter 2".
+        EXPECT_EQ(makeUniqueProfileName(profiles, "OpenRouter", "p1"), "OpenRouter");
+    }
+
+    TEST(ProviderProfile, MakeUniqueProfileName_EmptyName_FallsBackToProvider)
+    {
+        // Arrange
+        std::vector<ProviderProfile> const profiles{
+          {"p1", "Provider", ApiType::OpenAiCompatible, "", {}}};
+
+        // Act & Assert
+        EXPECT_EQ(makeUniqueProfileName(profiles, ""), "Provider 2");
+    }
+
+    TEST(ProviderProfile, MakeUniqueProfileId_IdTaken_UsesUnderscoreSuffix)
+    {
+        // Arrange
+        std::vector<ProviderProfile> const profiles{
+          {"openrouter", "A", ApiType::OpenAiCompatible, "", {}},
+          {"openrouter_2", "B", ApiType::OpenAiCompatible, "", {}}};
+
+        // Act & Assert
+        EXPECT_EQ(makeUniqueProfileId(profiles, "openrouter"), "openrouter_3");
+        EXPECT_EQ(makeUniqueProfileId(profiles, "anthropic"), "anthropic");
+    }
+
     TEST(OsCredentialStore, StoreLoadDelete_RoundTripsSecret)
     {
         // Arrange

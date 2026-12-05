@@ -348,6 +348,17 @@ namespace gladius::design
         return true;
     }
 
+    bool DesignGraph::setNodeLibraryEntry(std::string const & nodeId, LibraryRef entry)
+    {
+        auto const it = m_nodes.find(nodeId);
+        if (it == m_nodes.end())
+        {
+            return false;
+        }
+        it->second.libraryEntry = std::move(entry);
+        return true;
+    }
+
     DesignNode const * DesignGraph::findNode(std::string const & nodeId) const
     {
         auto it = m_nodes.find(nodeId);
@@ -673,7 +684,7 @@ namespace gladius::design
         nlohmann::json nodesArr = nlohmann::json::array();
         for (auto const & [id, n] : m_nodes)
         {
-            nodesArr.push_back({
+            nlohmann::json item = {
                 {"id", n.id},
                 {"type", toString(n.type)},
                 {"name", n.name},
@@ -682,7 +693,16 @@ namespace gladius::design
                 {"addressedRequirements", n.addressedRequirements},
                 {"variantIds", n.variantIds},
                 {"children", n.children}
-            });
+            };
+            if (n.libraryEntry.has_value())
+            {
+                item["libraryEntry"] = {{"category", n.libraryEntry->category},
+                                        {"name", n.libraryEntry->name},
+                                        {"description", n.libraryEntry->description},
+                                        {"tags", n.libraryEntry->tags},
+                                        {"functionId", n.libraryEntry->functionId}};
+            }
+            nodesArr.push_back(std::move(item));
         }
 
         nlohmann::json varsArr = nlohmann::json::array();
@@ -853,6 +873,20 @@ namespace gladius::design
                 node.addressedRequirements = n.value("addressedRequirements", std::vector<std::string>{});
                 node.variantIds = n.value("variantIds", std::vector<std::string>{});
                 node.children = n.value("children", std::vector<std::string>{});
+                if (n.contains("libraryEntry") && n["libraryEntry"].is_object())
+                {
+                    auto const & lib = n["libraryEntry"];
+                    LibraryRef ref;
+                    ref.category = lib.value("category", "");
+                    ref.name = lib.value("name", "");
+                    ref.description = lib.value("description", "");
+                    ref.tags = lib.value("tags", std::vector<std::string>{});
+                    ref.functionId = lib.value("functionId", 0u);
+                    if (!ref.category.empty() && !ref.name.empty())
+                    {
+                        node.libraryEntry = std::move(ref);
+                    }
+                }
                 if (!node.id.empty())
                 {
                     m_nodes.emplace(node.id, std::move(node));

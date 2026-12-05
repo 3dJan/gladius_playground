@@ -16,6 +16,7 @@
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
+#include "design/LibraryIndex.h"
 #include "design/TodoStore.h"
 #include "io/CancellationToken.h"
 #include "tools/CheckpointManager.h"
@@ -251,7 +252,6 @@ namespace gladius::agent::bench
           tools::ToolExecutor const & executor,
           ContextBuilder const & contextBuilder,
           AgentLimits const & limits,
-          std::string const & userPrompt,
           std::string const & scopeNodeId,
           AgentLoop::CompletionPredicate completionPredicate,
           bool allowSteering);
@@ -296,6 +296,7 @@ namespace gladius::agent::bench
         agent::SkillLoader m_skills;
         design::TodoStore m_todos;
         agent::KnowledgeStore m_knowledge;
+        design::LibraryIndex m_libraryIndex;
         std::unique_ptr<design::DesignToolContext> m_toolCtx;
         /// @brief Decisions resolved by the scripted callback of the current task
         std::vector<agent::ScriptedDecision> m_decisions;

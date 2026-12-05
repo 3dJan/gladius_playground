@@ -1188,7 +1188,7 @@ namespace gladius::design::detail
         registry.registerSyncTool(
           {"list_manufacturing_rule_sets",
            "List available manufacturing rule sets (shipped presets and user overrides) with their ids, families, and enabled rules.",
-           {{"type", "object"}, {"properties", {}}},
+           {{"type", "object"}, {"properties", nlohmann::json::object()}},
            tools::ToolPolicy::ReadOnly},
           [&ctx](nlohmann::json const &) -> nlohmann::json
           {

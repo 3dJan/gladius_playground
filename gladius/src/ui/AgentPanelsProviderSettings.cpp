@@ -98,11 +98,15 @@ namespace gladius::ui
                     for (int i = 0; i < static_cast<int>(m_providerProfiles.size()); ++i)
                     {
                         bool const sel = (i == m_editingProfileIndex);
+                        // Names are meant to be unique, but stale settings may still hold
+                        // duplicates; the index keeps their item ids distinct meanwhile.
+                        ImGui::PushID(i);
                         if (ImGui::Selectable(m_providerProfiles[static_cast<std::size_t>(i)].name.c_str(),
                                               sel))
                         {
                             m_editingProfileIndex = i;
                         }
+                        ImGui::PopID();
                     }
                     ImGui::EndCombo();
                 }
@@ -130,6 +134,10 @@ namespace gladius::ui
                 }
                 if (ImGui::IsItemDeactivatedAfterEdit())
                 {
+                    // The name is the user-facing identity (and an ImGui id), so it has to stay
+                    // unique even after a manual edit.
+                    prof.name =
+                      agent::makeUniqueProfileName(m_providerProfiles, prof.name, prof.id);
                     saveSettings();
                 }
 

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -255,6 +256,16 @@ namespace gladius::design
         std::vector<std::byte> pngBytes;
     };
 
+    /// @brief Library entry a design node was imported from or exported to
+    struct LibraryRef
+    {
+        std::string category;
+        std::string name;
+        std::string description;
+        std::vector<std::string> tags;
+        std::uint32_t functionId = 0;
+    };
+
     struct DesignNode
     {
         std::string id;
@@ -264,6 +275,8 @@ namespace gladius::design
         std::vector<std::string> children;
         std::vector<std::string> variantIds;
         DesignStatus status = DesignStatus::Proposed;
+        /// @brief Where this component lives in the reusable library, once known
+        std::optional<LibraryRef> libraryEntry;
     };
 
     struct Configuration

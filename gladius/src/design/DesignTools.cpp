@@ -21,9 +21,10 @@ namespace gladius::design
                                                               "finish_design",
                                                               "get_model_summary",
                                                               "get_program_snippet",
+                                                              "get_library_item",
                                                               "import_library_item",
                                                               "inspect_plane_intersection",
-                                                              "list_library_items",
+                                                              "search_library_items",
                                                               "set_program_snippet",
                                                               "set_program_snippets"};
 
@@ -36,6 +37,9 @@ namespace gladius::design
                                                                "list_todos",
                                                                "get_design_summary",
                                                                "get_model_summary",
+                                                               "report_subtask",
+                                                               "search_knowledge",
+                                                               "get_knowledge",
                                                                "set_manufacturing_process"};
 
         /// @brief Decomposer: builds the tree and its contracts, never touches geometry
@@ -49,7 +53,10 @@ namespace gladius::design
                                                                 "get_children",
                                                                 "get_design_summary",
                                                                 "get_model_summary",
-                                                                "get_node"};
+                                                                "get_node",
+                                                                "report_subtask",
+                                                                "search_knowledge",
+                                                                "get_knowledge"};
 
         /// @brief Component designer: models one scoped node, cannot complete the design
         constexpr char const * const kComponentSurface[] = {"ask_user",
@@ -59,13 +66,16 @@ namespace gladius::design
                                                             "ensure_output_chain",
                                                             "get_bounding_box",
                                                             "get_children",
+                                                            "get_library_item",
                                                             "get_model_summary",
                                                             "get_node",
                                                             "get_program_snippet",
                                                             "import_library_item",
                                                             "inspect_plane_intersection",
-                                                            "list_library_items",
                                                             "measure_thickness",
+                                                            "search_knowledge",
+                                                            "get_knowledge",
+                                                            "search_library_items",
                                                             "report_component",
                                                             "set_program_snippet",
                                                             "set_program_snippets",

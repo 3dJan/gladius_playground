@@ -27,6 +27,8 @@
 
 #ifndef __EMSCRIPTEN__
 #include <sago/platform_folders.h>
+#else
+#include <emscripten.h>
 #endif
 
 #include <IconsFontAwesome5.h>
@@ -48,7 +50,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-
+#include <iterator>
 
 namespace gladius::ui
 {
@@ -120,6 +122,83 @@ namespace gladius::ui
                 }
             }
         }
+
+#ifndef __EMSCRIPTEN__
+        std::filesystem::path promptHistoryPath()
+        {
+            return std::filesystem::path{sago::getConfigHome()} / "gladius" / "prompt_history.json";
+        }
+#else
+        // The web build's filesystem is not persisted between page loads, so the prompt history
+        // lives in the browser's local storage instead.
+        EM_JS(char *, gladiusReadPromptHistory, (), {
+            try {
+                const value = window.localStorage.getItem('gladius.promptHistory');
+                if (!value) return 0;
+                const bytes = new TextEncoder().encode(value);
+                const buffer = _malloc(bytes.length + 1);
+                HEAPU8.set(bytes, buffer);
+                HEAPU8[buffer + bytes.length] = 0;
+                return buffer;
+            } catch (e) {
+                return 0;
+            }
+        });
+
+        EM_JS(void, gladiusWritePromptHistory, (const char * value, int length), {
+            try {
+                if (value && length > 0) {
+                    const text = new TextDecoder('utf-8').decode(HEAPU8.subarray(value, value + length));
+                    window.localStorage.setItem('gladius.promptHistory', text);
+                } else {
+                    window.localStorage.removeItem('gladius.promptHistory');
+                }
+            } catch (e) {
+            }
+        });
+#endif
+
+        /// @brief Reads the stored prompt history JSON, empty when nothing was stored
+        std::string readPromptHistoryStorage()
+        {
+#ifdef __EMSCRIPTEN__
+            char * stored = gladiusReadPromptHistory();
+            if (stored == nullptr)
+            {
+                return {};
+            }
+            std::string const text = stored;
+            std::free(stored);
+            return text;
+#else
+            std::ifstream in(promptHistoryPath());
+            if (!in)
+            {
+                return {};
+            }
+            return std::string((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+#endif
+        }
+
+        void writePromptHistoryStorage(std::string const & text)
+        {
+#ifdef __EMSCRIPTEN__
+            gladiusWritePromptHistory(text.c_str(), static_cast<int>(text.size()));
+#else
+            auto const path = promptHistoryPath();
+            std::error_code ec;
+            if (!path.parent_path().empty())
+            {
+                std::filesystem::create_directories(path.parent_path(), ec);
+            }
+            std::ofstream out(path, std::ios::trunc);
+            if (out)
+            {
+                out << text;
+            }
+#endif
+        }
     } // namespace
 
     bool AgentPanels::attachImageFile(std::filesystem::path const & path)
@@ -188,16 +267,9 @@ namespace gladius::ui
                                     {"designGraph", std::move(designGraphJson)},
                                     {"conversation", std::move(conversationJson)},
                                     {"todos", uiTodos().toJson()},
-                                    {"promptHistory", promptHistoryToJson(m_promptHistory)},
                                     {"traceHistory", std::move(traceHistoryJson)}};
             constexpr std::size_t kMaxEmbeddedMetadataBytes = 2u * 1024u * 1024u;
             std::string dumped = state.dump();
-            if (dumped.size() > kMaxEmbeddedMetadataBytes)
-            {
-                // Prompt history is a convenience; the conversation is the session. Drop it first.
-                state.erase("promptHistory");
-                dumped = state.dump();
-            }
             if (dumped.size() > kMaxEmbeddedMetadataBytes)
             {
                 if (state["designGraph"].is_object())
@@ -243,7 +315,6 @@ namespace gladius::ui
             state["designGraph"] = uiGraph().toJson();
             state["conversation"] = m_conversation.toJson();
             state["todos"] = uiTodos().toJson();
-            state["promptHistory"] = promptHistoryToJson(m_promptHistory);
             {
                 std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
                 state["traceHistory"] = m_sessionTraceHistory.toJson();
@@ -275,7 +346,6 @@ namespace gladius::ui
         m_todos.clear();
         m_checkpoints.clear();
         m_activityLog.clear();
-        m_promptHistory.clear();
         m_lastError.clear();
         m_lastProviderError = {};
         m_pendingLimitKind.reset();
@@ -350,10 +420,39 @@ namespace gladius::ui
                 std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
                 m_sessionTraceHistory.fromJson(state["traceHistory"]);
             }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    void AgentPanels::loadPromptHistory()
+    {
+        try
+        {
+            std::string const stored = readPromptHistoryStorage();
+            if (stored.empty())
+            {
+                return;
+            }
+            nlohmann::json const state = nlohmann::json::parse(stored);
             if (state.contains("promptHistory"))
             {
                 promptHistoryFromJson(state["promptHistory"], m_promptHistory);
             }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    void AgentPanels::savePromptHistory() const
+    {
+        try
+        {
+            nlohmann::json const state = {{"version", 1},
+                                          {"promptHistory", promptHistoryToJson(m_promptHistory)}};
+            writePromptHistoryStorage(state.dump());
         }
         catch (...)
         {
@@ -402,10 +501,6 @@ namespace gladius::ui
             {
                 std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
                 m_sessionTraceHistory.fromJson(state["traceHistory"]);
-            }
-            if (state.contains("promptHistory"))
-            {
-                promptHistoryFromJson(state["promptHistory"], m_promptHistory);
             }
             m_uiGraph = m_graph;
             m_uiTodos = m_todos;

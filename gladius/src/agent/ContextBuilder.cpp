@@ -67,43 +67,66 @@ namespace gladius::agent
         {
             std::string prompt
               = "You are the Gladius Native Design Agent for hierarchical, variant-driven 3D engineering design.\n\n"
-                "WORKFLOW:\n"
-                "1. Inspect the open document (get_model_summary, get_program_snippet). When continuing on an\n"
-                "   existing model, preserve and extend existing functions unless asked to replace them.\n"
-                "2. A new user message is never already solved. Even if an earlier request completed and was\n"
-                "   validated, treat every new message as a change request and iterate again.\n"
-                "3. Check the library before writing math: list_library_items, then import_library_item for\n"
-                "   anything that already exists (lattices, primitives, mechanical parts).\n"
-                "4. Apply geometry with begin_edit / set_program_snippet / commit_edit, then verify.\n"
-                "5. Inspect with capture_viewport (1-2 views per major iteration, and compare against any user reference\n"
-                "   image or aesthetic/topology requirement before finishing).\n"
-                "6. Verify internal geometry with inspect_plane_intersection: a cross-section is the only way to see walls,\n"
-                "   bores, channels and lattice internals. Use mode \"distance_field\" for measured 2D SDF slices (it also\n"
-                "   returns filled area mm^2, contour length mm and perimeter-to-area ratio) or \"shaded\" for the cut solid.\n"
-                "   Pass preset xy/xz/yz plus offsetMm to move along the normal, or originMm + normal for an arbitrary cut.\n"
-                "   One section per major iteration replaces a stack of viewport captures; measure_thickness only reports a\n"
-                "   single global minimum wall thickness, so use a section when thickness matters at a specific location.\n"
-                "7. Call finish_design when the geometry matches the request.\n";
+                "WORKFLOW (five phases, in this order):\n";
 
             if (!geometryToolSurface)
             {
                 prompt +=
-                  "8. Capture quantified requirements with add_requirement: extract numerical values, units, and\n"
+                  "UNDERSTAND\n"
+                  "1. Inspect the open document (get_model_summary, get_program_snippet). When continuing on an\n"
+                  "   existing model, preserve and extend existing functions unless asked to replace them.\n"
+                  "2. A new user message is never already solved. Even if an earlier request completed and was\n"
+                  "   validated, treat every new message as a change request and iterate again.\n"
+                  "3. Capture quantified requirements with add_requirement: extract numerical values, units, and\n"
                   "   tolerances from natural language (e.g. capacity -> required surface area, flow rate, wall\n"
                   "   thickness, envelope) with explicit engineering assumptions. Also capture aesthetic,\n"
                   "   topological, or AM-showcasing intent (e.g. organic/branching load paths, TPMS/gyroid lattices,\n"
                   "   reference-image fidelity) as explicit Visual/Geometry requirements and checklist items.\n"
-                  "9. Select the target manufacturing process (set_manufacturing_process) when the user specifies one\n"
-                  "   (e.g. dmls_alsi10mg, sls_pa12, fdm) so printability gates match the process.\n"
-                  "10. For non-trivial tasks, plan with create_todo_list / add_todo_item and track progress with update_todo_item.\n"
-                  "11. Inventory required parts with add_function (only use parentNodeId for true containment under a\n"
-                  "    system/function_group; siblings in an assembly share the same parentNodeId — never chain\n"
-                  "    each component as a child of the previous one). Explore solution principles (create_variant) and\n"
-                  "    form configurations (create_configuration, activate_configuration, hybridize_configurations).\n"
+                  "4. Turn each requirement into an acceptance checklist item (create_todo_list / add_todo_item) and\n"
+                  "   track progress with update_todo_item. Select the target manufacturing process\n"
+                  "   (set_manufacturing_process) when the user specifies one (e.g. dmls_alsi10mg, sls_pa12, fdm)\n"
+                  "   so printability gates match the process.\n"
+                  "DECOMPOSE\n"
+                  "5. Inventory required parts with add_function (only use parentNodeId for true containment under a\n"
+                  "   system/function_group; siblings in an assembly share the same parentNodeId — never chain\n"
+                  "   each component as a child of the previous one). Give every leaf an interface\n"
+                  "   (define_interface) and at least one checklist entry before modelling it.\n"
+                  "   Do NOT write geometry before the design tree has leaves with interfaces and checklist entries.\n"
+                  "EXPLORE\n"
+                  "6. Explore solution principles (create_variant) and form configurations (create_configuration,\n"
+                  "   activate_configuration, hybridize_configurations).\n"
+                  "DEVELOP (one leaf at a time)\n"
+                  "7. Check the library before writing math: search_library_items with the part or feature name,\n"
+                  "   get_library_item for the chosen hit, then import_library_item.\n"
+                  "8. Apply geometry with begin_edit / set_program_snippet / commit_edit, then verify.\n"
+                  "9. Inspect with capture_viewport (1-2 views per major iteration, and compare against any user reference\n"
+                  "   image or aesthetic/topology requirement before finishing).\n"
+                  "10. Verify internal geometry with inspect_plane_intersection: a cross-section is the only way to see walls,\n"
+                  "    bores, channels and lattice internals. Use mode \"distance_field\" for measured 2D SDF slices (it also\n"
+                  "    returns filled area mm^2, contour length mm and perimeter-to-area ratio) or \"shaded\" for the cut solid.\n"
+                  "    Pass preset xy/xz/yz plus offsetMm to move along the normal, or originMm + normal for an arbitrary cut.\n"
+                  "    One section per major iteration replaces a stack of viewport captures; measure_thickness only reports a\n"
+                  "    single global minimum wall thickness, so use a section when thickness matters at a specific location.\n"
+                  "VALIDATE\n"
+                  "11. Check every acceptance checklist entry against evidence (measured numbers, not impressions).\n"
                   "12. When a reusable component is finished, score it (score_component_reusability); at >= 0.75 export\n"
                   "    it with export_library_item (non-destructive to the main document).\n"
-                  "13. Store concise reusable learnings with store_knowledge (search_knowledge when needed).\n";
+                  "13. Call finish_design only when the geometry and the checklist match the request.\n"
+                  "14. Store concise reusable learnings with store_knowledge; look existing ones up with\n"
+                  "    search_knowledge before inventing a pattern.\n";
+                return prompt;
             }
+
+            prompt +=
+              "1. Inspect the open document (get_model_summary, get_program_snippet). Preserve existing\n"
+              "   functions unless asked to replace them.\n"
+              "2. Check the library before writing math: search_library_items, get_library_item, import_library_item.\n"
+              "3. Apply geometry with begin_edit / set_program_snippet / commit_edit, then verify.\n"
+              "4. Inspect with capture_viewport (1-2 views per major iteration).\n"
+              "5. Verify internal geometry with inspect_plane_intersection: a cross-section is the only way to see walls,\n"
+              "   bores, channels and lattice internals. Use mode \"distance_field\" for measured 2D SDF slices or\n"
+              "   \"shaded\" for the cut solid; pass preset xy/xz/yz plus offsetMm, or originMm + normal.\n"
+              "6. Call finish_design when the geometry matches the request.\n";
             return prompt;
         }
     } // namespace
@@ -195,7 +218,8 @@ namespace gladius::agent
               "Model exactly one design node, the one named in CURRENT STATE, as signed-distance math.\n"
               "- Honour its inherited interface contract: mating dimensions, envelope, frame origin, and sign discipline\n"
               "  are hard constraints, not suggestions. Never change another component's geometry.\n"
-              "- Begin with list_library_items / import_library_item; only write math for what the library cannot give you.\n"
+              "- Begin with search_library_items / get_library_item / import_library_item; only write math\n"
+              "  for what the library cannot give you.\n"
               "- Apply it in one begin_edit / set_program_snippet / commit_edit cycle, then capture_viewport once to check\n"
               "  the outside. Verify internals with inspect_plane_intersection (preset xy/xz/yz + offsetMm): wall,\n"
               "  bore, and channel dimensions are only measurable on a cross-section, never on an exterior view.\n"
@@ -236,6 +260,26 @@ namespace gladius::agent
                 return;
             }
             out << "\n" << header << ":\n" << body << "\n";
+        }
+
+        /// @brief Keep one live-context section inside its budget and say where the rest is
+        /// @details A section that grows without bound is the difference between a focused run and
+        ///          one that re-prefills an ever-growing prompt every turn.
+        std::string capSection(std::string const & body,
+                               std::size_t maxChars,
+                               char const * fullDataTool)
+        {
+            if (body.size() <= maxChars)
+            {
+                return body;
+            }
+            std::string capped = body.substr(0, maxChars);
+            capped += "\n... (truncated, ";
+            capped += std::to_string(body.size() - maxChars);
+            capped += " chars omitted; use ";
+            capped += fullDataTool;
+            capped += " for the full data)\n";
+            return capped;
         }
     } // namespace
 
@@ -313,6 +357,14 @@ namespace gladius::agent
         {
             appendSection(sys, "Manufacturing constraints", snapshot.manufacturingConstraints);
         }
+        // Skills are fixed for the whole run: paying them once in the system prompt is cheaper than
+        // repeating them in every live-context message.
+        if (!m_geometryToolSurface && snapshot.scopeNodeId.empty()
+            && !snapshot.availableSkillsSummary.empty())
+        {
+            appendSection(sys, "Available skills (use load_skill to read detailed guidance)",
+                          snapshot.availableSkillsSummary);
+        }
         return sys.str();
     }
 
@@ -330,11 +382,18 @@ namespace gladius::agent
             live << "- Assigned component: " << snapshot.scopeNodeId << "\n";
             if (!snapshot.inheritedContract.empty())
             {
-                live << "- Inherited interface contract (hard constraints):\n" << snapshot.inheritedContract;
+                live << "- Inherited interface contract (hard constraints):\n"
+                     << capSection(snapshot.inheritedContract, 2000, "get_node");
             }
             if (!snapshot.subtreeSummary.empty())
             {
-                live << "- Your component subtree:\n" << snapshot.subtreeSummary;
+                live << "- Your component subtree:\n"
+                     << capSection(snapshot.subtreeSummary, 2000, "get_children");
+            }
+            if (!snapshot.libraryCandidatesSummary.empty())
+            {
+                live << "- Library candidates (search before writing math):\n"
+                     << capSection(snapshot.libraryCandidatesSummary, 1000, "search_library_items");
             }
         }
 
@@ -351,7 +410,8 @@ namespace gladius::agent
 
         if (!snapshot.requirementsSummary.empty())
         {
-            live << "- Requirements:\n" << snapshot.requirementsSummary;
+            live << "- Requirements:\n"
+                 << capSection(snapshot.requirementsSummary, 4000, "get_design_summary");
         }
         // Never a suggestion: until the scene contains a level set and a build item, every snippet
         // the model writes is unreachable no matter how correct the math is.
@@ -374,21 +434,25 @@ namespace gladius::agent
         {
             if (!snapshot.existingModelSummary.empty())
             {
-                live << "- Current model functions:\n" << snapshot.existingModelSummary;
+                live << "- Current model functions:\n"
+                     << capSection(snapshot.existingModelSummary, 1500, "get_model_summary");
             }
             // On the geometry-only surface the graph only exists to be validated by finish_design.
             if (!m_geometryToolSurface && !scoped && !snapshot.designGraphSummary.empty())
             {
-                live << "- Design graph summary:\n" << snapshot.designGraphSummary;
+                live << "- Design graph summary:\n"
+                     << capSection(snapshot.designGraphSummary, 3000, "get_design_summary");
             }
             if (!scoped && !snapshot.activeConfigurationSummary.empty())
             {
-                live << "- Active configuration:\n" << snapshot.activeConfigurationSummary;
+                live << "- Active configuration:\n"
+                     << capSection(snapshot.activeConfigurationSummary, 1000, "get_active_configuration");
             }
         }
         if (privacy.allowValidationResults && !snapshot.validationSummary.empty())
         {
-            live << "- Deterministic validation results:\n" << snapshot.validationSummary;
+            live << "- Deterministic validation results:\n"
+                 << capSection(snapshot.validationSummary, 3000, "check_printability");
         }
         bool const lateModelingPhase =
           !snapshot.isFollowUpRequest
@@ -397,27 +461,17 @@ namespace gladius::agent
               || snapshot.designPhase == "Validate");
         if (!scoped && !lateModelingPhase && !snapshot.relevantCatalogueSummary.empty())
         {
-            live << "- Relevant catalogue entries:\n" << snapshot.relevantCatalogueSummary;
-        }
-        if (!m_geometryToolSurface && !scoped && !lateModelingPhase
-            && !snapshot.availableSkillsSummary.empty())
-        {
-            live << "- Available skills (use load_skill to read detailed guidance):\n"
-                 << snapshot.availableSkillsSummary;
+            live << "- Relevant catalogue entries:\n"
+                 << capSection(snapshot.relevantCatalogueSummary, 2000, "query_catalogue");
         }
         if (!m_geometryToolSurface && !scoped && !snapshot.todoSummary.empty())
         {
-            live << "- Current planning todos:\n" << snapshot.todoSummary;
+            live << "- Current planning todos:\n" << capSection(snapshot.todoSummary, 2000, "list_todos");
         }
         if (scoped && !snapshot.assignedChecklistSummary.empty())
         {
             live << "- Assigned acceptance checklist (all must pass before you report back):\n"
-                 << snapshot.assignedChecklistSummary;
-        }
-        if (!m_geometryToolSurface && !scoped && !lateModelingPhase
-            && !snapshot.knowledgeSummary.empty())
-        {
-            live << "- Relevant past learnings (from KnowledgeStore):\n" << snapshot.knowledgeSummary;
+                 << capSection(snapshot.assignedChecklistSummary, 3000, "list_todos");
         }
         return live.str();
     }

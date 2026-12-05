@@ -20,6 +20,7 @@
 #include "../agent/trace/AgentTraceProfile.h"
 #include "../design/DesignCatalogue.h"
 #include "../design/DesignGraph.h"
+#include "../design/LibraryIndex.h"
 #include "../design/ManufacturingRules.h"
 #include "../design/DesignTools.h"
 #include "../design/RequirementEditQueue.h"
@@ -125,6 +126,10 @@ namespace gladius::ui
         /// @brief Save/load agent state associated with the given .3mf document (sidecar/session)
         void saveSessionState();
         void loadSessionState();
+        /// @brief Loads the prompt history shared by every Design Agent session
+        void loadPromptHistory();
+        /// @brief Writes the prompt history to its cross-session storage
+        void savePromptHistory() const;
         /// @brief Serializes the current Design Agent session into the bound Document for .3mf saving
         void syncSessionToDocument();
         /// @brief Fills an empty design graph and transcript with the demo session when requested
@@ -237,8 +242,7 @@ namespace gladius::ui
         /// @brief False when the selected primary model is known not to accept images
         [[nodiscard]] bool primaryModelSupportsVision() const;
         void stopRun();
-        [[nodiscard]] agent::DesignContextSnapshot buildContextSnapshot(
-          std::string const & knowledgeQuery);
+        [[nodiscard]] agent::DesignContextSnapshot buildContextSnapshot();
         /// @brief Authoritative graph when idle, or the UI's published snapshot while a run is active
         [[nodiscard]] design::DesignGraph const & uiGraph() const noexcept;
         /// @brief Authoritative todo store when idle, or the UI's published snapshot while running
@@ -501,6 +505,8 @@ namespace gladius::ui
         agent::Conversation m_conversation;
         agent::ContextBuilder m_contextBuilder;
         agent::PermissionPolicy m_policy;
+        /// @brief Run the hierarchical DesignSession instead of one monolithic loop (desktop)
+        bool m_useHierarchicalSession = true;
         agent::AgentEventQueue m_eventQueue;
         agent::AgentLimits m_limits;
         std::unique_ptr<agent::ICredentialStore> m_credentialStore;
@@ -509,6 +515,8 @@ namespace gladius::ui
         std::unordered_set<std::string> m_profilesWithCredential;
         agent::KnowledgeStore m_knowledge;
         agent::SkillLoader m_skills;
+        /// @brief Cached library metadata shared by the library tools of this panel
+        design::LibraryIndex m_libraryIndex;
         io::CancellationToken m_cancellation;
         agent::AgentRunControl m_runControl;
         /// @brief Composer messages submitted while a run is in progress

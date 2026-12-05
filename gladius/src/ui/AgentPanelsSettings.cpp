@@ -81,6 +81,8 @@ namespace gladius::ui
           0,
           2);
         m_policy.setAutonomy(static_cast<agent::AutonomyLevel>(autonomyInt));
+        m_useHierarchicalSession =
+          m_configManager->getValue<bool>("Agent", "hierarchicalSession", true);
         std::string const ep =
           m_configManager->getValue<std::string>("Agent", "endpoint", "");
         std::string const mdl = m_configManager->getValue<std::string>("Agent", "model", "");
@@ -333,6 +335,28 @@ namespace gladius::ui
                 }
             }
         }
+
+        // Profile names are how the user tells providers apart, and they double as ImGui ids.
+        // Older settings may contain duplicates (the wizard used to append a profile on every
+        // visit), so keep the first occurrence and suffix the rest. Run at the end so the save
+        // below persists the selections loaded above instead of their defaults.
+        bool namesChanged = false;
+        std::vector<std::string> usedProfileNames;
+        usedProfileNames.reserve(m_providerProfiles.size());
+        for (auto & prof : m_providerProfiles)
+        {
+            std::string const uniqueName = agent::makeUniqueName(usedProfileNames, prof.name);
+            usedProfileNames.push_back(uniqueName);
+            if (uniqueName != prof.name)
+            {
+                prof.name = uniqueName;
+                namesChanged = true;
+            }
+        }
+        if (namesChanged)
+        {
+            saveSettings();
+        }
     }
 
     void AgentPanels::saveSettings()
@@ -342,6 +366,8 @@ namespace gladius::ui
             m_configManager->setValue<int>("Agent", "providerIndex", m_providerIndex);
             m_configManager->setValue<int>(
               "Agent", "autonomy", static_cast<int>(m_policy.autonomy()));
+            m_configManager->setValue<bool>(
+              "Agent", "hierarchicalSession", m_useHierarchicalSession);
             m_configManager->setValue<std::string>("Agent", "endpoint", m_endpointBuf);
             m_configManager->setValue<std::string>("Agent", "model", m_modelBuf);
             m_configManager->setValue<int>(

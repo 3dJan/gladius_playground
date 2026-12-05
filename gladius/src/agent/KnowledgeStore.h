@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -55,8 +56,9 @@ namespace gladius::agent
                                                          std::size_t limit = 8);
 
         [[nodiscard]] std::vector<KnowledgeEntry> listAll() const;
-        [[nodiscard]] std::string summarizeForPrompt(std::string const & query = "",
-                                                     std::size_t limit = 5);
+
+        /// @brief One entry by id, for reading a full summary after a capped search hit
+        [[nodiscard]] std::optional<KnowledgeEntry> get(std::string const & id) const;
 
         void clear();
 

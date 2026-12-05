@@ -1,11 +1,14 @@
 #include "KnowledgeStore.h"
 
+#include "../SearchText.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
+#include <set>
 #include <sstream>
 
 #ifndef __EMSCRIPTEN__
@@ -24,31 +27,6 @@ namespace gladius::agent
             return s;
         }
 
-        std::vector<std::string> tokenizeLower(std::string const & text)
-        {
-            std::vector<std::string> tokens;
-            std::string cur;
-            for (unsigned char c : text)
-            {
-                if (std::isalnum(c))
-                {
-                    cur.push_back(static_cast<char>(std::tolower(c)));
-                }
-                else if (!cur.empty())
-                {
-                    if (cur.size() >= 2)
-                    {
-                        tokens.push_back(cur);
-                    }
-                    cur.clear();
-                }
-            }
-            if (cur.size() >= 2)
-            {
-                tokens.push_back(std::move(cur));
-            }
-            return tokens;
-        }
     } // namespace
 
     KnowledgeStore::KnowledgeStore(std::filesystem::path storagePath)
@@ -275,7 +253,12 @@ namespace gladius::agent
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         std::string const catLower = toLowerCopy(category);
-        auto const queryTokens = tokenizeLower(query);
+        auto const queryTokens = gladius::search::queryTokens(query);
+        // A query made only of filler words ("design a part") would otherwise match everything.
+        if (!query.empty() && queryTokens.empty())
+        {
+            return {};
+        }
 
         struct Scored
         {
@@ -348,19 +331,16 @@ namespace gladius::agent
         return m_entries;
     }
 
-    std::string KnowledgeStore::summarizeForPrompt(std::string const & query, std::size_t limit)
+    std::optional<KnowledgeEntry> KnowledgeStore::get(std::string const & id) const
     {
-        auto const hits = search(query, "", limit);
-        if (hits.empty())
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto const it = std::find_if(m_entries.begin(), m_entries.end(), [&](KnowledgeEntry const & e)
+                                    { return e.id == id; });
+        if (it == m_entries.end())
         {
-            return "";
+            return std::nullopt;
         }
-        std::ostringstream out;
-        for (auto const & e : hits)
-        {
-            out << "- [" << e.category << "] " << e.title << ": " << e.summary << "\n";
-        }
-        return out.str();
+        return *it;
     }
 
     void KnowledgeStore::clear()

@@ -48,6 +48,43 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+
+
+namespace
+{
+    /// @brief Index of the profile the wizard edits for @p desiredName, or npos
+    /// @details The name is the identity the user sees, so a matching profile is reused instead
+    ///          of creating a duplicate. @p ownedId keeps the profile already opened by this
+    ///          wizard session as the target even after it was renamed.
+    [[nodiscard]] std::size_t findWizardTargetProfile(
+      std::vector<gladius::agent::ProviderProfile> const & profiles,
+      std::string const & desiredName,
+      std::string const & ownedId)
+    {
+        if (!desiredName.empty())
+        {
+            for (std::size_t i = 0; i < profiles.size(); ++i)
+            {
+                if (profiles[i].name == desiredName)
+                {
+                    return i;
+                }
+            }
+        }
+        if (!ownedId.empty())
+        {
+            for (std::size_t i = 0; i < profiles.size(); ++i)
+            {
+                if (profiles[i].id == ownedId)
+                {
+                    return i;
+                }
+            }
+        }
+        return std::numeric_limits<std::size_t>::max();
+    }
+} // namespace
 
 
 namespace gladius::ui
@@ -114,17 +151,12 @@ namespace gladius::ui
                 m_wizardApiType = static_cast<int>(p.apiType);
                 m_wizardApiKeyBuf[0] = '\0';
                 // Reserve the id the wizard will use, so the browser credential form can be
-                // opened for a profile that does not exist yet.
-                std::string const idPrefix(p.idPrefix);
-                m_wizardDraftProfileId = idPrefix;
-                int suffix = 2;
-                while (std::any_of(m_providerProfiles.begin(),
-                                   m_providerProfiles.end(),
-                                   [&](agent::ProviderProfile const & prof) {
-                                       return prof.id == m_wizardDraftProfileId;
-                                   }))
+                // opened for a profile that does not exist yet. Once reserved it is kept across
+                // back/forward navigation: a key saved for it must stay reachable.
+                if (m_wizardDraftProfileId.empty())
                 {
-                    m_wizardDraftProfileId = idPrefix + "_" + std::to_string(suffix++);
+                    m_wizardDraftProfileId =
+                      agent::makeUniqueProfileId(m_providerProfiles, p.idPrefix);
                 }
                 m_wizardStep = 1;
             }
@@ -133,6 +165,15 @@ namespace gladius::ui
         {
             auto const & p = kPresets[m_wizardPresetIndex];
             ImGui::InputText("Profile Name", m_wizardNameBuf, sizeof(m_wizardNameBuf));
+            std::string const effectiveName =
+              m_wizardNameBuf[0] != '\0' ? std::string{m_wizardNameBuf} : std::string{p.name};
+            std::size_t const existingTarget =
+              findWizardTargetProfile(m_providerProfiles, effectiveName, m_wizardProfileId);
+            if (existingTarget != std::numeric_limits<std::size_t>::max())
+            {
+                ImGui::SameLine();
+                ImGui::TextColored(colorWarn(), "Modifying existing profile");
+            }
             ImGui::InputText("Endpoint URL", m_wizardEndpointBuf, sizeof(m_wizardEndpointBuf));
             char const * apiTypes[] = {"OpenAI-compatible", "Anthropic Messages"};
             ImGui::Combo("API Type", &m_wizardApiType, apiTypes, 2);
@@ -162,37 +203,42 @@ namespace gladius::ui
             }
             if (proceed)
             {
-                std::string const prefix = p.idPrefix;
-                std::string newId = prefix;
-                int suffix = 2;
-                while (std::any_of(m_providerProfiles.begin(),
-                                   m_providerProfiles.end(),
-                                   [&](agent::ProviderProfile const & prof) {
-                                       return prof.id == newId;
-                                   }))
+                std::size_t target = existingTarget;
+                if (target == std::numeric_limits<std::size_t>::max())
                 {
-                    newId = prefix + "_" + std::to_string(suffix++);
+                    agent::ProviderProfile prof;
+                    prof.id = agent::makeUniqueProfileId(m_providerProfiles, p.idPrefix);
+                    prof.name = agent::makeUniqueProfileName(m_providerProfiles, effectiveName);
+                    prof.apiType = static_cast<agent::ApiType>(m_wizardApiType);
+                    prof.endpoint = m_wizardEndpointBuf;
+                    m_providerProfiles.push_back(std::move(prof));
+                    target = m_providerProfiles.size() - 1;
                 }
-                agent::ProviderProfile prof;
-                prof.id = newId;
-                prof.name = m_wizardNameBuf[0] != '\0' ? m_wizardNameBuf : p.name;
-                prof.apiType = static_cast<agent::ApiType>(m_wizardApiType);
-                prof.endpoint = m_wizardEndpointBuf;
-                m_providerProfiles.push_back(std::move(prof));
-                m_editingProfileIndex = static_cast<int>(m_providerProfiles.size()) - 1;
-                m_wizardProfileId = newId;
-                m_wizardDraftProfileId = newId;
+                else
+                {
+                    // Back/forward navigation must keep tuning the same profile instead of
+                    // appending another copy of it.
+                    auto & prof = m_providerProfiles[target];
+                    prof.name =
+                      agent::makeUniqueProfileName(m_providerProfiles, effectiveName, prof.id);
+                    prof.apiType = static_cast<agent::ApiType>(m_wizardApiType);
+                    prof.endpoint = m_wizardEndpointBuf;
+                }
+                std::string const targetId = m_providerProfiles[target].id;
+                m_editingProfileIndex = static_cast<int>(target);
+                m_wizardProfileId = targetId;
+                m_wizardDraftProfileId = targetId;
                 saveSettings();
 #ifndef __EMSCRIPTEN__
                 if (m_wizardApiKeyBuf[0] != '\0')
                 {
-                    setProfileCredential(newId, m_wizardApiKeyBuf);
+                    setProfileCredential(targetId, m_wizardApiKeyBuf);
                     m_wizardApiKeyBuf[0] = '\0';
                 }
 #endif
                 bool const freeOnly =
-                  (m_wizardPresetIndex == 0 && !hasProfileCredential(newId));
-                startModelFetch(m_wizardProfileId, freeOnly, false);
+                  (m_wizardPresetIndex == 0 && !hasProfileCredential(targetId));
+                startModelFetch(targetId, freeOnly, false);
                 m_wizardStep = 2;
             }
         }

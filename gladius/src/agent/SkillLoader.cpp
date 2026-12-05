@@ -21,9 +21,11 @@ namespace gladius::agent
            "How to inventory required parts/functions, search the Gladius library, and import reusable items.",
            "# Library Reuse Workflow\n"
            "1. Call `add_function` to list every required part/feature before writing geometry.\n"
-           "2. For each item in your list, call `list_library_items` with a relevant `query` or `category` (e.g. `primitives`, `lattices`, `mechanical`, `operations`, `patterns`).\n"
-           "3. Decide explicitly: REUSE from library (`import_library_item`) or CREATE new.\n"
-           "4. Call `import_library_item(category, name)` to merge reusable functions into the active document, then inspect the returned function signature and call it from `main` in `set_program_snippet`.\n"});
+           "2. For each item, call `search_library_items` with one keyword at a time (the part or feature name). It returns ranked, compact, paged hits.\n"
+           "3. Call `get_library_item(category, name)` only for a hit you are considering; it returns the full description, tags and function names.\n"
+           "4. Decide explicitly: REUSE from library (`import_library_item`) or CREATE new.\n"
+           "5. Call `import_library_item(category, name)` to merge reusable functions into the active document, then inspect the returned function signature and call it from `main` in `set_program_snippet`.\n"
+           "6. Never page through the whole library: search, inspect one candidate, import or move on.\n"});
 
         registerSkill(
           {"morphological-design",

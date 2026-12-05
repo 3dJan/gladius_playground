@@ -124,6 +124,9 @@ namespace gladius::design
 
         bool removeReferenceImage(std::string const & id);
 
+        /// @brief Record where a node's component lives in the reusable library
+        bool setNodeLibraryEntry(std::string const & nodeId, LibraryRef entry);
+
         [[nodiscard]] std::vector<ReferenceImage> const & referenceImages() const noexcept
         {
             return m_referenceImages;

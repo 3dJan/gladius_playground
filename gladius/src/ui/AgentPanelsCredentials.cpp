@@ -233,13 +233,12 @@ namespace gladius::ui
 
     void AgentPanels::addProviderProfile()
     {
-        std::size_t const next = m_providerProfiles.size() + 1;
-        m_providerProfiles.push_back(agent::ProviderProfile{
-          "custom_" + std::to_string(next),
-          "Local / Custom " + std::to_string(next),
-          agent::ApiType::OpenAiCompatible,
-          "http://localhost:11434/v1",
-          {}});
+        m_providerProfiles.push_back(
+          agent::ProviderProfile{agent::makeUniqueProfileId(m_providerProfiles, "custom"),
+                                 agent::makeUniqueProfileName(m_providerProfiles, "Local / Custom"),
+                                 agent::ApiType::OpenAiCompatible,
+                                 "http://localhost:11434/v1",
+                                 {}});
         m_editingProfileIndex = static_cast<int>(m_providerProfiles.size()) - 1;
     }
 

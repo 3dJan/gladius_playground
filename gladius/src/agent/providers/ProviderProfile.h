@@ -267,6 +267,64 @@ namespace gladius::agent
     };
 
     /**
+     * @brief Id not used by any profile yet, derived from @p prefix
+     * @details Profile ids key the credential store, so a new profile must never reuse an id an
+     *          existing profile (or a reserved wizard draft) still owns.
+     */
+    [[nodiscard]] inline std::string makeUniqueProfileId(
+      std::vector<ProviderProfile> const & profiles, std::string const & prefix)
+    {
+        std::string candidate = prefix;
+        int suffix = 2;
+        while (std::any_of(profiles.begin(),
+                           profiles.end(),
+                           [&](ProviderProfile const & profile) { return profile.id == candidate; }))
+        {
+            candidate = prefix + "_" + std::to_string(suffix++);
+        }
+        return candidate;
+    }
+
+    /**
+     * @brief First free name in a sequence: @p desired, else "desired 2", "desired 3", ...
+     */
+    [[nodiscard]] inline std::string makeUniqueName(std::vector<std::string> const & takenNames,
+                                                    std::string const & desired)
+    {
+        std::string const base = desired.empty() ? std::string{"Provider"} : desired;
+        std::string candidate = base;
+        int suffix = 2;
+        while (std::find(takenNames.begin(), takenNames.end(), candidate) != takenNames.end())
+        {
+            candidate = base + " " + std::to_string(suffix++);
+        }
+        return candidate;
+    }
+
+    /**
+     * @brief Display name not used by any profile yet, derived from @p desired
+     * @details Names are shown in pickers and are also ImGui item ids; duplicates therefore
+     *          assert in debug builds and make a profile impossible to tell apart from another.
+     *          @p ignoreId lets a profile keep its own name while it is being renamed.
+     */
+    [[nodiscard]] inline std::string makeUniqueProfileName(
+      std::vector<ProviderProfile> const & profiles,
+      std::string const & desired,
+      std::string const & ignoreId = {})
+    {
+        std::vector<std::string> takenNames;
+        takenNames.reserve(profiles.size());
+        for (auto const & profile : profiles)
+        {
+            if (profile.id != ignoreId)
+            {
+                takenNames.push_back(profile.name);
+            }
+        }
+        return makeUniqueName(takenNames, desired);
+    }
+
+    /**
      * @brief Whether images may be sent to a model
      * @details Unknown capability means "assume yes": most endpoints publish no modality
      *          metadata, and dropping images from them would silently lose vision. OpenRouter

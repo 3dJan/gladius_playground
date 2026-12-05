@@ -30,6 +30,8 @@ namespace gladius
 
 namespace gladius::design
 {
+    class LibraryIndex;
+
     /// @brief Captured image and the framing information needed to interpret its scale
     struct ViewportCaptureResult
     {
@@ -187,6 +189,12 @@ namespace gladius::design
         bool supportsVision = true;
         /// @brief Intermediate result cache invalidated on model mutations
         DesignToolCache cache{};
+        /// @brief Cached library metadata for search/detail tools; null disables the library tools
+        LibraryIndex * libraryIndex = nullptr;
+        /// @brief Sub-task reports in the current phase; the session resets this per phase
+        std::size_t subtaskReports = 0;
+        /// @brief Summary of the most recent `report_subtask` call
+        std::string lastSubtaskSummary;
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

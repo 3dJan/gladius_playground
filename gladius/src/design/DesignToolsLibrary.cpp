@@ -1,4 +1,6 @@
 #include "DesignToolsInternal.h"
+#include "LibraryExport.h"
+#include "LibraryIndex.h"
 
 #include "../Document.h"
 #include "../ExpressionToGraphConverter.h"
@@ -64,135 +66,114 @@ namespace gladius::design::detail
           });
 
         registry.registerSyncTool(
-          {"list_library_items",
-           "Search the Gladius 3MF component/function library by optional category or query keyword.",
+          {"search_library_items",
+           "Search the Gladius 3MF library by keyword, category, and page. Returns compact ranked "
+           "hits; use get_library_item for details and import_library_item to use one.",
            {{"type", "object"},
             {"properties",
-             {{"category", {{"type", "string"}}}, {"query", {{"type", "string"}}}}}},
+             {{"query", {{"type", "string"}}},
+              {"category", {{"type", "string"}}},
+              {"page", {{"type", "integer"}}},
+              {"pageSize", {{"type", "integer"}}}}}},
            tools::ToolPolicy::ReadOnly},
-          [](nlohmann::json const & args) -> nlohmann::json
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
           {
-              std::string const catFilter = args.value("category", "");
-              std::string query = args.value("query", "");
-              std::transform(query.begin(),
-                             query.end(),
-                             query.begin(),
-                             [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-              auto toLower = [](std::string s)
+              if (ctx.libraryIndex == nullptr)
               {
-                  std::transform(s.begin(),
-                                 s.end(),
-                                 s.begin(),
-                                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                  return s;
-              };
-
-              std::set<std::string> categories;
-              std::error_code ec;
-              for (auto const & root : {getUserLibraryDir(), getShippedLibraryDir()})
-              {
-                  if (!std::filesystem::exists(root, ec)
-                      || !std::filesystem::is_directory(root, ec))
-                  {
-                      continue;
-                  }
-                  for (auto const & dir : std::filesystem::directory_iterator(root, ec))
-                  {
-                      if (dir.is_directory(ec))
-                      {
-                          std::string const name = dir.path().filename().string();
-                          if (!name.empty() && name[0] != '.'
-                              && (catFilter.empty() || catFilter == name))
-                          {
-                              categories.insert(name);
-                          }
-                      }
-                  }
+                  return {{"success", false}, {"error", "Library index unavailable"}};
               }
+              std::string const query = args.value("query", "");
+              std::string const category = args.value("category", "");
+              std::size_t const page =
+                static_cast<std::size_t>(std::max(0, args.value("page", 0)));
+              std::size_t const pageSize =
+                static_cast<std::size_t>(std::max(1, args.value("pageSize", 10)));
+              auto const hits = ctx.libraryIndex->search(query, category, page, pageSize);
 
               nlohmann::json items = nlohmann::json::array();
-              std::set<std::string> seen;
-              for (auto const & cat : categories)
+              for (auto const & hit : hits.items)
               {
-                  for (auto const & root : {getUserLibraryDir(), getShippedLibraryDir()})
+                  nlohmann::json tags = nlohmann::json::array();
+                  for (std::size_t i = 0; i < std::min<std::size_t>(hit.entry.tags.size(), 6); ++i)
                   {
-                      auto const catDir = root / cat;
-                      if (!std::filesystem::exists(catDir, ec)
-                          || !std::filesystem::is_directory(catDir, ec))
-                      {
-                          continue;
-                      }
-                      for (auto const & file : std::filesystem::directory_iterator(catDir, ec))
-                      {
-                          if (!file.is_regular_file(ec) || file.path().extension() != ".3mf")
-                          {
-                              continue;
-                          }
-                          std::string const entryName = file.path().stem().string();
-                          std::string const key = cat + "/" + entryName;
-                          if (!seen.insert(key).second)
-                          {
-                              continue;
-                          }
-
-                          std::string desc;
-                          std::string tags;
-                          try
-                          {
-                              auto wrapper = io::loadLib3mfScoped();
-                              auto model = wrapper->CreateModel();
-                              auto reader = model->QueryReader("3mf");
-                              reader->ReadFromFile(file.path().string());
-                              if (auto meta = io::readLibraryMetadata(model))
-                              {
-                                  desc = meta->libraryDescription;
-                                  tags = meta->libraryTags;
-                              }
-                          }
-                          catch (...)
-                          {
-                          }
-
-                          if (!query.empty())
-                          {
-                              std::string const haystack =
-                                toLower(cat + " " + entryName + " " + desc + " " + tags);
-                              if (!anyTokenMatches(haystack, query))
-                              {
-                                  continue;
-                              }
-                          }
-
-                          items.push_back({{"category", cat},
-                                           {"name", entryName},
-                                           {"description", desc},
-                                           {"tags", tags}});
-                      }
+                      tags.push_back(hit.entry.tags[i]);
                   }
+                  nlohmann::json functions = nlohmann::json::array();
+                  for (std::size_t i = 0;
+                       i < std::min<std::size_t>(hit.entry.functionNames.size(), 6);
+                       ++i)
+                  {
+                      functions.push_back(hit.entry.functionNames[i]);
+                  }
+                  items.push_back({{"category", hit.entry.category},
+                                   {"name", hit.entry.name},
+                                   {"description", hit.shortDescription},
+                                   {"tags", std::move(tags)},
+                                   {"functions", std::move(functions)},
+                                   {"score", hit.score}});
               }
 
-              nlohmann::json result{{"success", true}, {"count", items.size()}, {"items", std::move(items)}};
-              if (items.empty() && !query.empty())
+              nlohmann::json result{{"success", true},
+                                    {"total", hits.total},
+                                    {"page", hits.page},
+                                    {"pageSize", hits.pageSize},
+                                    {"hasMore", hits.hasMore},
+                                    {"items", std::move(items)}};
+              if (query.empty() && category.empty())
               {
-                  // A phrase like "lego brick" never occurs in a name or tag. Say so and offer the
-                  // categories, otherwise the caller has no way to recover except by guessing again.
-                  std::string categoryList;
-                  for (auto const & cat : categories)
+                  nlohmann::json cats = nlohmann::json::array();
+                  for (auto const & c : ctx.libraryIndex->categories())
                   {
-                      if (!categoryList.empty())
-                      {
-                          categoryList += ", ";
-                      }
-                      categoryList += cat;
+                      cats.push_back({{"name", c.name}, {"count", c.count}});
                   }
+                  result["categories"] = std::move(cats);
                   result["note"] =
-                    "No library item matches every word of the query. Search one keyword "
-                    "at a time (names, tags and descriptions are matched individually) or "
-                    "omit the query to list everything. Categories: "
-                    + categoryList;
+                    "No query: categories are listed instead of every item. Search with a keyword "
+                    "or pass a category to page through its entries.";
+              }
+              else if (hits.total == 0)
+              {
+                  result["note"] =
+                    "No match. Search one keyword at a time (names, tags, functions and "
+                    "descriptions are ranked individually) or call without a query to see the "
+                    "categories.";
               }
               return result;
+          });
+
+        registry.registerSyncTool(
+          {"get_library_item",
+           "Read one library entry in detail before importing it: description, tags, function "
+           "names, category and origin.",
+           {{"type", "object"},
+            {"required", {"category", "name"}},
+            {"properties",
+             {{"category", {{"type", "string"}}}, {"name", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (ctx.libraryIndex == nullptr)
+              {
+                  return {{"success", false}, {"error", "Library index unavailable"}};
+              }
+              std::string const category = args.value("category", "");
+              std::string const name = args.value("name", "");
+              auto const entry = ctx.libraryIndex->find(category, name);
+              if (!entry.has_value())
+              {
+                  return {{"success", false},
+                          {"error", "Library item not found: " + category + "/" + name}};
+              }
+              return {{"success", true},
+                      {"category", entry->category},
+                      {"name", entry->name},
+                      {"description", entry->description},
+                      {"tags", entry->tags},
+                      {"functions", entry->functionNames},
+                      {"shipped", entry->shipped},
+                      {"hint",
+                       "Import with import_library_item(category, name); it returns the function "
+                       "signature and snippet to call."}};
           });
 
         registry.registerSyncTool(
@@ -334,117 +315,36 @@ namespace gladius::design::detail
               {
                   co_return {{"success", false}, {"error", "No active document"}};
               }
-              uint32_t const functionId = args.value("functionId", 0u);
-              std::string const category = args.value("category", "");
-              std::string const name = args.value("name", "");
-              std::string const description = args.value("description", "");
-              bool const overwrite = args.value("overwrite", false);
-              if (functionId == 0 || category.empty() || name.empty())
+              LibraryExportRequest request;
+              request.functionId = args.value("functionId", 0u);
+              request.category = args.value("category", "");
+              request.name = args.value("name", "");
+              request.description = args.value("description", "");
+              request.tags = readStringArray(args, "tags");
+              request.overwrite = args.value("overwrite", false);
+              if (request.functionId == 0 || request.category.empty() || request.name.empty())
               {
                   co_return {{"success", false},
                           {"error", "functionId, category, and name are required"}};
               }
 
-              auto const assembly = ctx.document->getAssembly();
-              bool functionExists = false;
+              std::vector<std::byte> thumbnail;
+              if (ctx.captureViewport)
               {
-                  // Token: the lookup must not race with function-map mutations.
-                  auto const assemblyToken = ctx.document->waitForAssemblyToken();
-                  functionExists =
-                    assembly->getFunctions().find(functionId) != assembly->getFunctions().end();
+                  auto capture =
+                    co_await ctx.captureViewport(256, 256, "iso", compute::ProjectionMode::Orthographic);
+                  thumbnail = std::move(capture.png);
               }
-              if (!functionExists)
+              auto const result = exportFunctionToLibrary(*ctx.document, request, thumbnail);
+              if (!result.success)
               {
-                  co_return {{"success", false}, {"error", "Function ID not found in active document"}};
+                  co_return {{"success", false}, {"error", result.error}};
               }
-
-              std::filesystem::path const targetDir = getUserLibraryDir() / category;
-              std::filesystem::path const targetPath = targetDir / (name + ".3mf");
-              std::error_code ec;
-              if (std::filesystem::exists(targetPath, ec) && !overwrite)
-              {
-                  // Naming the existing entry tells the model the goal is already met, so it moves on
-                  // instead of retrying the export for several more turns.
-                  co_return {{"success", false},
-                          {"error",
-                           "Library item already exists at " + targetPath.string()
-                             + ". The component is already reusable: import_library_item to use "
-                               "it, or call export_library_item again with overwrite=true only "
-                               "if the geometry actually changed."}};
-              }
-
-              try
-              {
-                  std::filesystem::create_directories(targetDir, ec);
-                  std::filesystem::path const tempPath =
-                    std::filesystem::temp_directory_path()
-                    / ("gladius_lib_export_" + std::to_string(functionId) + ".3mf");
-
-                  ctx.document->update3mfModel();
-                  {
-                      auto writer = ctx.document->get3mfModel()->QueryWriter("3mf");
-                      writer->WriteToFile(tempPath.string());
-                  }
-
-                  auto wrapper = io::loadLib3mfScoped();
-                  auto exportedModel = wrapper->CreateModel();
-                  {
-                      auto reader = exportedModel->QueryReader("3mf");
-                      reader->ReadFromFile(tempPath.string());
-                  }
-
-                  io::LibraryMetadata meta;
-                  meta.libraryFunctions =
-                    io::serializeResourceIds({static_cast<Lib3MF_uint32>(functionId)});
-                  meta.libraryDescription = description;
-                  auto const tagsVec = readStringArray(args, "tags");
-                  for (std::size_t i = 0; i < tagsVec.size(); ++i)
-                  {
-                      if (i > 0)
-                      {
-                          meta.libraryTags += ",";
-                      }
-                      meta.libraryTags += tagsVec[i];
-                  }
-                  io::writeLibraryMetadata(exportedModel, meta);
-
-                  if (ctx.captureViewport)
-                  {
-                      auto capture = co_await ctx.captureViewport(
-                        256, 256, "iso", compute::ProjectionMode::Orthographic);
-                      auto & pngBytes = capture.png;
-                      if (!pngBytes.empty())
-                      {
-                          std::vector<Lib3MF_uint8> buf(pngBytes.size());
-                          std::transform(pngBytes.begin(),
-                                         pngBytes.end(),
-                                         buf.begin(),
-                                         [](std::byte b) { return static_cast<Lib3MF_uint8>(b); });
-                          if (exportedModel->HasPackageThumbnailAttachment())
-                          {
-                              exportedModel->RemovePackageThumbnailAttachment();
-                          }
-                          auto thumb = exportedModel->CreatePackageThumbnailAttachment();
-                          thumb->ReadFromBuffer(buf);
-                      }
-                  }
-
-                  {
-                      auto writer = exportedModel->QueryWriter("3mf");
-                      writer->WriteToFile(targetPath.string());
-                  }
-                  std::filesystem::remove(tempPath, ec);
-
-                  co_return {{"success", true},
-                          {"category", category},
-                          {"name", name},
-                          {"path", targetPath.string()},
-                          {"functionId", functionId}};
-              }
-              catch (std::exception const & ex)
-              {
-                  co_return {{"success", false}, {"error", ex.what()}};
-              }
+              co_return {{"success", true},
+                      {"category", request.category},
+                      {"name", request.name},
+                      {"path", result.path.string()},
+                      {"functionId", request.functionId}};
           });
 
         registry.registerSyncTool(

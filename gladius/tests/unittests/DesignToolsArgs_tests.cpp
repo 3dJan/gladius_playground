@@ -2,6 +2,7 @@
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
+#include "design/LibraryIndex.h"
 #include "design/TodoStore.h"
 #include "tools/CheckpointManager.h"
 #include "tools/ToolExecutor.h"
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace gladius::design::tests
 {
@@ -30,6 +32,7 @@ namespace gladius::design::tests
             tools::CheckpointManager checkpoints;
             TodoStore todos;
             agent::KnowledgeStore knowledge;
+            LibraryIndex libraryIndex;
             /// @brief Must outlive the registered tool lambdas, therefore a member
             DesignToolContext ctx;
             tools::ToolRegistry registry;
@@ -54,10 +57,56 @@ namespace gladius::design::tests
                       &knowledge}
                 , executor(registry)
             {
+                ctx.libraryIndex = &libraryIndex;
                 registerDesignTools(registry, ctx);
             }
         };
+
+        /// @brief Collects every `properties` keyword whose value is not a JSON object
+        /// @details llama-server rejects such a tool schema with "properties must be an object"
+        void collectNonObjectProperties(nlohmann::json const & schema,
+                                        std::string const & path,
+                                        std::vector<std::string> & offenders)
+        {
+            if (schema.is_array())
+            {
+                for (std::size_t i = 0; i < schema.size(); ++i)
+                {
+                    collectNonObjectProperties(schema[i], path + "/" + std::to_string(i), offenders);
+                }
+                return;
+            }
+            if (!schema.is_object())
+            {
+                return;
+            }
+            for (auto const & [key, value] : schema.items())
+            {
+                std::string const childPath = path + "/" + key;
+                if (key == "properties" && !value.is_object())
+                {
+                    offenders.push_back(childPath);
+                }
+                collectNonObjectProperties(value, childPath, offenders);
+            }
+        }
     } // namespace
+
+    TEST(DesignToolSchemas, RegisteredTools_DeclareObjectProperties)
+    {
+        // Arrange
+        ToolHarness harness;
+
+        // Act
+        std::vector<std::string> offenders;
+        for (auto const & definition : harness.registry.definitions())
+        {
+            collectNonObjectProperties(definition.inputSchema, definition.name, offenders);
+        }
+
+        // Assert
+        EXPECT_TRUE(offenders.empty()) << nlohmann::json(offenders).dump();
+    }
 
     TEST(StoreKnowledge_SingleStringTags, ToolCall_SucceedsWithOneTag)
     {
@@ -316,8 +365,8 @@ namespace gladius::design::tests
                                [name](tools::ToolDefinition const & def) { return def.name == name; });
         };
         for (auto const * const kept : {"set_program_snippet", "get_program_snippet", "get_model_summary",
-                                        "capture_viewport", "finish_design", "list_library_items",
-                                        "import_library_item"})
+                                        "capture_viewport", "finish_design", "search_library_items",
+                                        "get_library_item", "import_library_item"})
         {
             EXPECT_TRUE(has(kept)) << kept << " missing from the geometry surface";
         }
@@ -361,7 +410,7 @@ namespace gladius::design::tests
             // Assert: leaf and review roles cannot complete or inspect project knowledge
             EXPECT_FALSE(has(registry, "finish_design"));
             EXPECT_FALSE(has(registry, "store_knowledge"));
-            EXPECT_LT(registry.definitions().size(), 20u) << "a role surface must stay cheap per turn";
+            EXPECT_LT(registry.definitions().size(), 23u) << "a role surface must stay cheap per turn";
         };
 
         expectOrchestratorOnly(requirements.registry);
@@ -400,7 +449,7 @@ namespace gladius::design::tests
         auto const names = geometry.registry.definitions();
 
         // Assert
-        EXPECT_EQ(names.size(), 13u);
+        EXPECT_EQ(names.size(), 14u);
         EXPECT_TRUE(geometry.registry.hasTool("inspect_plane_intersection"));
         EXPECT_TRUE(geometry.registry.hasTool("set_program_snippets"));
         EXPECT_TRUE(geometry.registry.hasTool("finish_design"));
@@ -821,32 +870,41 @@ namespace gladius::design::tests
         EXPECT_TRUE(harness.todos.items()[0].checklist[1].checked);
     }
 
-    TEST(ListLibraryItems_MultiWordQuery, ToolCall_MatchesAnyWordAndNotesEmptyResult)
+    TEST(SearchLibraryItems_PagedQuery, ToolCall_RanksMatchesAndNeverListsEverything)
     {
-        // Arrange: a sandbox library whose item is named for one word of a natural phrase
+        // Arrange: a sandbox library with one real 3MF item
         auto const root = std::filesystem::temp_directory_path() / "gladius_lib_query_test";
         std::filesystem::remove_all(root);
         std::filesystem::create_directories(root / "widgets");
-        std::ofstream(root / "widgets" / "widget_alpha.3mf");
+        std::filesystem::copy_file(std::filesystem::path("testdata") / "SimpleGyroid.3mf",
+                                   root / "widgets" / "gyroid_widget.3mf",
+                                   std::filesystem::copy_options::overwrite_existing);
         ::setenv("GLADIUS_USER_LIBRARY_DIR", root.string().c_str(), 1);
 
         ToolHarness harness;
 
         // Act
         auto const phrase = harness.executor.executeSync(
-          "list_library_items", {{"query", "alpha widget"}}, harness.cancellation);
+          "search_library_items", {{"query", "gyroid widget"}}, harness.cancellation);
         auto const miss = harness.executor.executeSync(
-          "list_library_items", {{"query", "zzz-no-such-part"}}, harness.cancellation);
+          "search_library_items", {{"query", "zzz-no-such-part"}}, harness.cancellation);
+        auto const orientation = harness.executor.executeSync(
+          "search_library_items", nlohmann::json::object(), harness.cancellation);
         ::unsetenv("GLADIUS_USER_LIBRARY_DIR");
         std::filesystem::remove_all(root);
 
-        // Assert: requiring the whole phrase would return nothing and push the agent into
-        // hand writing math for parts the library already provides
+        // Assert: ranked hits stay compact, an empty result says how to recover, and a query-less
+        // call returns categories instead of the complete library
         EXPECT_TRUE(phrase.value("success", false)) << phrase.dump();
-        EXPECT_GE(phrase.value("count", 0u), 1u) << phrase.dump();
+        EXPECT_GE(phrase.value("total", 0u), 1u) << phrase.dump();
+        ASSERT_FALSE(phrase["items"].empty());
+        EXPECT_EQ(phrase["items"][0]["name"], "gyroid_widget");
+        EXPECT_EQ(phrase["items"][0]["category"], "widgets");
         EXPECT_TRUE(miss.value("success", false)) << miss.dump();
-        EXPECT_EQ(miss.value("count", 999u), 0u);
+        EXPECT_EQ(miss.value("total", 999u), 0u);
         EXPECT_FALSE(miss.value("note", "").empty()) << "Empty result must say how to search";
+        EXPECT_TRUE(orientation["items"].empty()) << "A query-less call must not list the library";
+        EXPECT_GT(orientation["categories"].size(), 0u);
     }
 
     TEST(FinishDesign_ReferenceImagesWithoutVisualChecklist, ForwardsReferenceImagesAndBlocksOnRejection)

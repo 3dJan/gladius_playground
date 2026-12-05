@@ -142,7 +142,7 @@ namespace gladius::agent::bench::tests
               {ToolCall{"t1", "set_program_snippet", {{"snippet", kSphereSnippet}}},
                ToolCall{"t2", "add_function", {{"name", "Body"}, {"type", "component"}}},
                ToolCall{"t3", "create_variant", {{"nodeId", "node_1"}, {"name", "Sphere"}}},
-               ToolCall{"t4", "list_library_items", {{"query", "sphere"}}},
+               ToolCall{"t4", "search_library_items", {{"query", "sphere"}}},
                ToolCall{"t5", "import_library_item", {{"category", "primitives"}, {"name", "sphere"}}},
                ToolCall{"t6", "capture_viewport", {{"width", 128}, {"height", 128}}},
                ToolCall{"t7", "totally_missing_tool", nlohmann::json::object()},

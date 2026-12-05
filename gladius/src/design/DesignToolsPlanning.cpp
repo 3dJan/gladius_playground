@@ -303,21 +303,69 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "KnowledgeStore unavailable"}};
               }
-              auto const hits = ctx.knowledge->search(
-                args.value("query", ""),
-                args.value("category", ""),
-                static_cast<std::size_t>(std::max(1, args.value("limit", 8))));
+              std::string const query = args.value("query", "");
+              std::string const category = args.value("category", "");
+              if (query.empty() && category.empty())
+              {
+                  return {{"success", false},
+                          {"error",
+                           "search_knowledge needs a query or a category. Entries are never listed "
+                           "in full: search for the topic you are working on."}};
+              }
+              std::size_t const limit =
+                std::min<std::size_t>(10, static_cast<std::size_t>(std::max(1, args.value("limit", 5))));
+              auto const hits = ctx.knowledge->search(query, category, limit);
+              constexpr std::size_t kMaxExcerptChars = 400;
               nlohmann::json arr = nlohmann::json::array();
               for (auto const & e : hits)
               {
+                  bool const truncated = e.summary.size() > kMaxExcerptChars;
                   arr.push_back({{"id", e.id},
                                  {"title", e.title},
                                  {"category", e.category},
                                  {"tags", e.tags},
-                                 {"summary", e.summary},
+                                 {"summary", e.summary.substr(0, kMaxExcerptChars)},
+                                 {"truncated", truncated},
+                                 {"summaryLength", e.summary.size()},
                                  {"useCount", e.useCount}});
               }
-              return {{"success", true}, {"count", arr.size()}, {"entries", std::move(arr)}};
+              nlohmann::json result{
+                {"success", true}, {"count", arr.size()}, {"entries", std::move(arr)}};
+              if (hits.size() == limit)
+              {
+                  result["note"] = "Result capped at the requested limit; refine the query if needed.";
+              }
+              result["hint"] = "Use get_knowledge with an entry id to read a truncated summary in full.";
+              return result;
+          });
+
+        registry.registerSyncTool(
+          {"get_knowledge",
+           "Read one persistent knowledge entry in full by id.",
+           {{"type", "object"},
+            {"required", {"id"}},
+            {"properties", {{"id", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.knowledge)
+              {
+                  return {{"success", false}, {"error", "KnowledgeStore unavailable"}};
+              }
+              auto const entry = ctx.knowledge->get(args.value("id", ""));
+              if (!entry.has_value())
+              {
+                  return {{"success", false}, {"error", "Unknown knowledge id"}};
+              }
+              return {{"success", true},
+                      {"id", entry->id},
+                      {"title", entry->title},
+                      {"category", entry->category},
+                      {"tags", entry->tags},
+                      {"summary", entry->summary},
+                      {"createdAt", entry->createdAt},
+                      {"updatedAt", entry->updatedAt},
+                      {"useCount", entry->useCount}};
           });
 
         registry.registerSyncTool(

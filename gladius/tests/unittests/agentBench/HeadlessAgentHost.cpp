@@ -290,6 +290,7 @@ namespace gladius::agent::bench
           /*generateImage=*/nullptr,
           agent::makeScriptedAskUserCallback(m_config.decisionScript, m_decisions),
           /*userQuestionsAsked=*/0});
+        m_toolCtx->libraryIndex = &m_libraryIndex;
         design::registerDesignTools(m_registry, *m_toolCtx, m_toolSurface);
         m_policy.setAutonomy(agent::AutonomyLevel::WorkAutonomously);
         return {true, {}};
@@ -493,7 +494,6 @@ namespace gladius::agent::bench
                                   m_executor,
                                   m_contextBuilder,
                                   limits,
-                                  task.prompt,
                                   m_config.scopeNodeId,
                                   [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
                                   true);
@@ -556,7 +556,6 @@ namespace gladius::agent::bench
       tools::ToolExecutor const & executor,
       ContextBuilder const & contextBuilder,
       AgentLimits const & limits,
-      std::string const & userPrompt,
       std::string const & scopeNodeId,
       AgentLoop::CompletionPredicate completionPredicate,
       bool allowSteering)
@@ -575,7 +574,7 @@ namespace gladius::agent::bench
           agent::AgentRunOptions{
             .isDesignComplete = std::move(completionPredicate),
             .snapshotProvider =
-              [this, userPrompt, scopeNodeId, allowSteering]() {
+              [this, scopeNodeId, allowSteering]() {
               // Scripted steering: queued while this turn's context is built, so the loop drains it
               // at the start of the next turn, exactly where a live user submit would arrive.
               ++m_snapshotTurns;
@@ -607,7 +606,6 @@ namespace gladius::agent::bench
               snap.designGraphSummary = m_graph.summarize();
               snap.availableSkillsSummary = m_skills.summarizeForPrompt();
               snap.todoSummary = m_todos.summarize();
-              snap.knowledgeSummary = m_knowledge.summarizeForPrompt(userPrompt, 5);
               snap.scopeNodeId = scopeNodeId;
               if (!snap.scopeNodeId.empty())
               {
@@ -680,7 +678,6 @@ namespace gladius::agent::bench
                        decompositionExecutor,
                        decompositionContext,
                        decompositionLimits,
-                       task.prompt,
                        {},
                        nullptr,
                        true);

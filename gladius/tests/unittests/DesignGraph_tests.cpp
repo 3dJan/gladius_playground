@@ -170,6 +170,36 @@ namespace gladius::design::tests
         EXPECT_EQ(legacy.summarize().find("Goal:"), std::string::npos);
     }
 
+    TEST(DesignGraph, NodeLibraryEntry_JsonRoundTrip_PreservesReference)
+    {
+        // Arrange
+        DesignGraph graph;
+        auto const nodeId = graph.addNode(DesignNodeType::Component, "Wheel hub");
+        LibraryRef ref;
+        ref.category = "agent";
+        ref.name = "wheel_hub";
+        ref.description = "Auto-exported component 'Wheel hub'";
+        ref.tags = {"agent", "component"};
+        ref.functionId = 42;
+
+        // Act
+        ASSERT_TRUE(graph.setNodeLibraryEntry(nodeId, ref));
+        DesignGraph restored;
+        ASSERT_TRUE(restored.fromJson(graph.toJson()));
+
+        // Assert
+        auto const * node = restored.findNode(nodeId);
+        ASSERT_NE(node, nullptr);
+        ASSERT_TRUE(node->libraryEntry.has_value());
+        EXPECT_EQ(node->libraryEntry->category, "agent");
+        EXPECT_EQ(node->libraryEntry->name, "wheel_hub");
+        EXPECT_EQ(node->libraryEntry->functionId, 42u);
+        EXPECT_EQ(node->libraryEntry->tags, (std::vector<std::string>{"agent", "component"}));
+
+        // Unknown nodes are rejected instead of silently creating an entry
+        EXPECT_FALSE(graph.setNodeLibraryEntry("no-such-node", ref));
+    }
+
     TEST(TodoStore, AddUpdateAndJson_RoundTripsChecklistState)
     {
         // Arrange

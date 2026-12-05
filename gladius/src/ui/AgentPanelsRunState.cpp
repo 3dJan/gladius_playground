@@ -47,6 +47,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 
 
 namespace gladius::ui
@@ -272,7 +273,8 @@ namespace gladius::ui
                || agent::modelSupportsVision(*it, m_primarySelection.model);
     }
 
-    agent::DesignContextSnapshot AgentPanels::buildContextSnapshot(std::string const & knowledgeQuery)    {
+    agent::DesignContextSnapshot AgentPanels::buildContextSnapshot()
+    {
         // Requirement and goal edits from the UI wait here: this lambda runs on the run thread, at
         // the point where the loop is about to build its request, so the graph stays single-writer
         // and the edits land in this turn's live context as user requirement changes.
@@ -280,20 +282,50 @@ namespace gladius::ui
         m_requirementEdits.applyTo(m_graph);
         agent::DesignContextSnapshot snap;
         snap.autonomy = m_policy.autonomy();
-        snap.isIncremental = (m_conversation.size() > 1)
-                             || (m_document && m_document->getAssembly()
-                                 && m_document->getAssembly()->getFunctions().size() > 1);
+        // Continuing a conversation is the only signal that earlier turns are relevant. The
+        // presence of template functions is not: every document has them.
+        snap.isIncremental = m_conversation.size() > 1;
         snap.isFollowUpRequest = m_followUpRequest && m_graph.phase() != design::DesignPhase::Complete;
-        if (snap.isIncremental && m_document && m_document->getAssembly())
+        if (m_document && m_document->getAssembly())
         {
+            // Only what the build item can reach is the current model. Leftover functions from an
+            // earlier design are noise and are summarized as a count instead of being listed.
+            std::set<Lib3MF_uint32> reachable;
+            if (auto const * depGraph = m_document->getResourceDependencyGraph())
+            {
+                reachable = depGraph->getAllRequiredResourceIdsForBuildItems();
+            }
+            constexpr std::size_t kMaxListedFunctions = 12;
             std::string funcList;
+            std::size_t listed = 0;
+            std::size_t hidden = 0;
             for (auto const & [fid, model] : m_document->getAssembly()->getFunctions())
             {
-                if (model)
+                if (!model)
+                {
+                    continue;
+                }
+                bool const isReachable = reachable.empty() || reachable.count(fid) != 0;
+                if (isReachable && listed < kMaxListedFunctions)
                 {
                     funcList += "- " + model->getDisplayName().value_or(std::to_string(fid))
                                 + " (id=" + std::to_string(fid) + ")\n";
+                    ++listed;
                 }
+                else
+                {
+                    ++hidden;
+                }
+            }
+            if (hidden > 0)
+            {
+                funcList += "- " + std::to_string(hidden)
+                            + " further functions are not part of the current model (use "
+                              "get_model_summary if you need them)\n";
+            }
+            if (!funcList.empty())
+            {
+                funcList += "- Preserve the existing model unless the user asks to replace it.\n";
             }
             snap.existingModelSummary = std::move(funcList);
         }
@@ -353,7 +385,6 @@ namespace gladius::ui
         snap.manufacturingConstraints += "\nAdjust via set_manufacturing_rules (per graph) or the Manufacturing Rules panel.\n";
         snap.availableSkillsSummary = m_skills.summarizeForPrompt();
         snap.todoSummary = m_todos.summarize();
-        snap.knowledgeSummary = m_knowledge.summarizeForPrompt(knowledgeQuery, 5);
         publishUiSnapshot();
         return snap;
     }

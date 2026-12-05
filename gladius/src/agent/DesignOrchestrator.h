@@ -10,6 +10,7 @@
 #include "../design/CadGates.h"
 #include "../design/DesignGraph.h"
 #include "../design/DesignTools.h"
+#include "../design/LibraryIndex.h"
 #include "../design/ScratchDocument.h"
 #include "../design/TodoStore.h"
 #include "../io/CancellationToken.h"
@@ -54,6 +55,8 @@ namespace gladius::agent
         std::string nodeId;
         std::vector<std::string> dependsOn;
         std::size_t maxFlatNodes = design::kDefaultFlatNodeBudget;
+        /// @brief Library entries that may already implement this node (filled before dispatch)
+        std::vector<design::LibraryRef> libraryCandidates;
     };
 
     /// @brief Deterministic review verdict for one component after its scoped run
@@ -116,6 +119,8 @@ namespace gladius::agent
         std::vector<std::string> executionOrder;
         std::vector<std::string> frozenNodes;
         std::vector<std::string> importedFunctions;
+        /// @brief Library entries written while freezing reusable components
+        std::vector<std::string> exportedLibraryEntries;
         std::map<std::string, ComponentReviewVerdict> verdicts;
     };
 
@@ -195,6 +200,8 @@ namespace gladius::agent
         design::TodoStore & m_todos;
         Document * m_targetDocument = nullptr;
         compute::IBackendRuntime * m_runtime = nullptr;
+        /// @brief Shared library metadata for candidate lookup and automatic export
+        design::LibraryIndex m_libraryIndex;
         LeafRunner m_leafRunner;
         std::function<std::unique_ptr<IAiProvider>()> m_providerFactory;
         std::function<std::unique_ptr<IAiProvider>()> m_orchestratorProviderFactory;

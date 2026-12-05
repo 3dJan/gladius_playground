@@ -3,6 +3,7 @@
 #include "../Document.h"
 #include "../compute/ApplicationComputeRuntime.h"
 #include "../design/InterfaceCompliance.h"
+#include "../design/LibraryExport.h"
 #include "../design/Renderability.h"
 #include "../tools/CheckpointManager.h"
 #include "../tools/ToolExecutor.h"
@@ -12,6 +13,7 @@
 #include "SkillLoader.h"
 
 #include <algorithm>
+#include <cctype>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -26,6 +28,52 @@ namespace gladius::agent
             dst.outputTokens += src.outputTokens;
             dst.cacheReadTokens += src.cacheReadTokens;
             dst.cacheWriteTokens += src.cacheWriteTokens;
+        }
+
+        /// @brief Stable library name for a node ("Wheel hub" -> "wheel_hub")
+        std::string slugify(std::string const & text)
+        {
+            std::string out;
+            bool lastWasSeparator = true;
+            for (unsigned char c : text)
+            {
+                if (std::isalnum(c))
+                {
+                    out.push_back(static_cast<char>(std::tolower(c)));
+                    lastWasSeparator = false;
+                }
+                else if (!lastWasSeparator && !out.empty())
+                {
+                    out.push_back('_');
+                    lastWasSeparator = true;
+                }
+            }
+            while (!out.empty() && out.back() == '_')
+            {
+                out.pop_back();
+            }
+            return out.empty() ? "component" : out;
+        }
+
+        std::string libraryCandidatesAsText(std::vector<design::LibraryRef> const & candidates)
+        {
+            if (candidates.empty())
+            {
+                return {};
+            }
+            std::ostringstream out;
+            for (auto const & candidate : candidates)
+            {
+                out << "- " << candidate.category << "/" << candidate.name;
+                if (!candidate.description.empty())
+                {
+                    out << ": " << candidate.description;
+                }
+                out << "\n";
+            }
+            out << "If one of these already implements the node, import it and adapt it to the "
+                   "interface contract instead of writing new math.\n";
+            return out.str();
         }
     } // namespace
 
@@ -271,6 +319,7 @@ namespace gladius::agent
           &knowledge,
           /*autoCompleteDesignGraphOnFinish=*/false,
           /*maxViewportReviews=*/config.componentLimits.maxViewportReviews};
+        ctx.libraryIndex = &m_libraryIndex;
 
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, ctx, design::DesignToolSurface::Component);
@@ -335,6 +384,7 @@ namespace gladius::agent
                   snap.scopeNodeId = task.nodeId;
                   snap.subtreeSummary = m_graph.describeSubtree(task.nodeId);
                   snap.inheritedContract = m_graph.describeInheritedContract(task.nodeId);
+                  snap.libraryCandidatesSummary = libraryCandidatesAsText(task.libraryCandidates);
                   if (scratch.document() != nullptr)
                   {
                       auto const facts = design::collectRenderabilityFacts(scratch.document());
@@ -390,6 +440,8 @@ namespace gladius::agent
         std::map<std::string, std::size_t> attempts;
         std::map<std::string, std::size_t> bestGatesPassed;
         std::map<std::string, std::string> retryFeedback;
+        /// @brief Frozen leaf function per node, in freeze order
+        std::map<std::string, std::string> functionByNode;
 
         for (auto const & task : tasks)
         {
@@ -449,7 +501,25 @@ namespace gladius::agent
                 continue;
             }
 
-            ComponentTask const & task = taskById.at(nodeId);
+            ComponentTask & task = taskById.at(nodeId);
+            if (task.libraryCandidates.empty())
+            {
+                if (auto const * node = m_graph.findNode(nodeId))
+                {
+                    // Attach the best existing matches before the leaf writes any math, so a
+                    // component that already exists in the library becomes import-and-adapt.
+                    auto const hits = m_libraryIndex.search(node->name, "", 0, 3);
+                    for (auto const & hit : hits.items)
+                    {
+                        task.libraryCandidates.push_back(design::LibraryRef{
+                          hit.entry.category,
+                          hit.entry.name,
+                          hit.shortDescription,
+                          {},
+                          0});
+                    }
+                }
+            }
             std::size_t const attempt = attempts[nodeId]++;
             ++result.subAgentRuns;
             result.executionOrder.push_back(nodeId);
@@ -520,6 +590,60 @@ namespace gladius::agent
                 if (!verdict.importedFunctionName.empty())
                 {
                     result.importedFunctions.push_back(verdict.importedFunctionName);
+                    functionByNode[nodeId] = verdict.importedFunctionName;
+                }
+                // A frozen component is reusable by definition: store it so the next design can
+                // search and import it instead of re-deriving the math.
+                if (m_targetDocument != nullptr && !verdict.importedFunctionName.empty())
+                {
+                    if (auto const * node = m_graph.findNode(nodeId);
+                        node != nullptr && !node->libraryEntry.has_value()
+                        && (node->type == design::DesignNodeType::Component
+                            || node->type == design::DesignNodeType::Feature))
+                    {
+                        std::uint32_t functionId = 0;
+                        if (m_targetDocument->getAssembly())
+                        {
+                            auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+                            for (auto const & [fid, model] :
+                                 m_targetDocument->getAssembly()->getFunctions())
+                            {
+                                if (model
+                                    && model->getDisplayName().value_or("")
+                                         == verdict.importedFunctionName)
+                                {
+                                    functionId = fid;
+                                    break;
+                                }
+                            }
+                        }
+                        if (functionId != 0)
+                        {
+                            design::LibraryExportRequest request;
+                            request.functionId = functionId;
+                            request.category = "agent";
+                            request.name = slugify(node->name);
+                            request.description =
+                              "Auto-exported " + std::string(design::toString(node->type)) + " '"
+                              + node->name + "'";
+                            request.tags = {"agent", std::string(design::toString(node->type))};
+                            request.overwrite = true;
+                            auto const exported =
+                              design::exportFunctionToLibrary(*m_targetDocument, request);
+                            if (exported.success)
+                            {
+                                m_graph.setNodeLibraryEntry(
+                                  nodeId,
+                                  design::LibraryRef{request.category,
+                                                     request.name,
+                                                     request.description,
+                                                     request.tags,
+                                                     functionId});
+                                result.exportedLibraryEntries.push_back(request.category + "/"
+                                                                        + request.name);
+                            }
+                        }
+                    }
                 }
                 continue;
             }
@@ -548,10 +672,41 @@ namespace gladius::agent
         }
 
         if (config.composeIntoTargetDocument && m_targetDocument != nullptr
-            && !result.importedFunctions.empty())
+            && !functionByNode.empty())
         {
+            std::vector<design::ComposedComponent> components;
+            components.reserve(functionByNode.size());
+            for (auto const & [nodeId, functionName] : functionByNode)
+            {
+                design::ComposedComponent component;
+                component.functionName = functionName;
+                if (auto const active = m_graph.activeConfiguration())
+                {
+                    if (auto const selected = active->selectedVariants.find(nodeId);
+                        selected != active->selectedVariants.end())
+                    {
+                        if (auto const * variant = m_graph.findVariant(selected->second))
+                        {
+                            for (auto const & interfaceSpec : variant->interfaces)
+                            {
+                                auto const & spec = interfaceSpec.specification;
+                                if (!spec.contains("composition") || !spec["composition"].is_object())
+                                {
+                                    continue;
+                                }
+                                auto const & composition = spec["composition"];
+                                component.composition = composition.value("mode", "union");
+                                component.blendRadiusMm =
+                                  composition.value("blendRadiusMm", 0.0);
+                                break;
+                            }
+                        }
+                    }
+                }
+                components.push_back(std::move(component));
+            }
             std::string composeError;
-            if (!design::composeMain3Union(*m_targetDocument, result.importedFunctions, composeError))
+            if (!design::composeMain3FromInterfaces(*m_targetDocument, components, composeError))
             {
                 result.error = "Integration composition failed: " + composeError;
                 return result;

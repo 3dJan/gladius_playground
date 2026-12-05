@@ -177,47 +177,33 @@ namespace gladius::design
         return true;
     }
 
-    bool composeMain3Union(Document & targetDoc,
-                           std::vector<std::string> const & functionNames,
-                           std::string & errorOut)
+    namespace
     {
-        if (functionNames.empty())
+        nodes::ResourceId findMainFunctionId(nodes::Assembly & assembly)
         {
-            errorOut = "No component functions to compose";
-            return false;
-        }
-        auto assembly = targetDoc.getAssembly();
-        if (!assembly)
-        {
-            errorOut = "Target document has no assembly";
-            return false;
-        }
-
-        nodes::ResourceId mainId = 0;
-        for (auto const & [fid, model] : assembly->getFunctions())
-        {
-            if (!model)
+            nodes::ResourceId mainId = 0;
+            for (auto const & [fid, model] : assembly.getFunctions())
             {
-                continue;
-            }
-            auto const name = model->getDisplayName().value_or("");
-            if (name == "main" || name == "main_3" || fid == 3)
-            {
-                mainId = fid;
-                if (name == "main" || name == "main_3")
+                if (!model)
                 {
-                    break;
+                    continue;
+                }
+                auto const name = model->getDisplayName().value_or("");
+                if (name == "main" || name == "main_3" || fid == 3)
+                {
+                    mainId = fid;
+                    if (name == "main" || name == "main_3")
+                    {
+                        break;
+                    }
                 }
             }
-        }
-        if (mainId == 0)
-        {
-            errorOut = "Target document has no root function";
-            return false;
+            return mainId;
         }
 
-        auto hasShapePort = [&](std::string const & fnName) -> bool {
-            for (auto const & [fid, model] : assembly->getFunctions())
+        bool hasShapePort(nodes::Assembly & assembly, std::string const & fnName)
+        {
+            for (auto const & [fid, model] : assembly.getFunctions())
             {
                 if (!model)
                 {
@@ -235,40 +221,107 @@ namespace gladius::design
                 }
             }
             return false;
-        };
-
-        std::ostringstream snippet;
-        snippet << "// Function: main (ID: " << mainId << ") [root]\n";
-        snippet << "(vec3 color, float shape) main_" << mainId << "(vec3 pos) {\n";
-        snippet << "    color = vec3(0.5, 0.5, 0.5);\n";
-        for (std::size_t i = 0; i < functionNames.size(); ++i)
-        {
-            snippet << "    float d" << i << " = " << functionNames[i] << "(pos)"
-                    << (hasShapePort(functionNames[i]) ? ".shape" : "") << ";\n";
         }
-        snippet << "    float combined = d0;\n";
-        for (std::size_t i = 1; i < functionNames.size(); ++i)
-        {
-            snippet << "    combined = min(combined, d" << i << ");\n";
-        }
-        snippet << "    shape = combined;\n}\n";
 
+        bool writeMain3(Document & targetDoc,
+                        std::vector<ComposedComponent> const & components,
+                        std::string & errorOut)
         {
-            auto const token = targetDoc.waitForAssemblyToken();
-            ExpressionParser parser;
-            auto const report = ProgramSnippetApplier::apply(snippet.str(), *assembly, parser);
-            if (!report.failed.empty())
+            if (components.empty())
             {
-                errorOut = report.failed.front().message;
+                errorOut = "No component functions to compose";
                 return false;
             }
-        }
+            auto assembly = targetDoc.getAssembly();
+            if (!assembly)
+            {
+                errorOut = "Target document has no assembly";
+                return false;
+            }
 
-        targetDoc.update3mfModel();
-        targetDoc.rebuildResourceDependencyGraph();
-        targetDoc.refreshModelBlocking();
-        targetDoc.markFileAsChanged();
-        targetDoc.signalStructuralEdit();
-        return true;
+            nodes::ResourceId const mainId = findMainFunctionId(*assembly);
+            if (mainId == 0)
+            {
+                errorOut = "Target document has no root function";
+                return false;
+            }
+
+            std::ostringstream snippet;
+            snippet << "// Function: main (ID: " << mainId << ") [root]\n";
+            snippet << "(vec3 color, float shape) main_" << mainId << "(vec3 pos) {\n";
+            snippet << "    color = vec3(0.5, 0.5, 0.5);\n";
+            for (std::size_t i = 0; i < components.size(); ++i)
+            {
+                snippet << "    float d" << i << " = " << components[i].functionName << "(pos)"
+                        << (hasShapePort(*assembly, components[i].functionName) ? ".shape" : "")
+                        << ";\n";
+            }
+            snippet << "    float combined = d0;\n";
+            for (std::size_t i = 1; i < components.size(); ++i)
+            {
+                auto const & component = components[i];
+                if (component.composition == "difference")
+                {
+                    snippet << "    combined = max(combined, -d" << i << ");\n";
+                }
+                else if (component.composition == "intersection")
+                {
+                    snippet << "    combined = max(combined, d" << i << ");\n";
+                }
+                else if (component.composition == "smooth_union" && component.blendRadiusMm > 0.0)
+                {
+                    snippet << "    float k" << i << " = " << component.blendRadiusMm << ";\n";
+                    snippet << "    float h" << i << " = clamp(0.5 + 0.5 * (d" << i
+                            << " - combined) / k" << i << ", 0.0, 1.0);\n";
+                    snippet << "    combined = d" << i << " + (combined - d" << i << ") * h" << i
+                            << " - k" << i << " * h" << i << " * (1.0 - h" << i << ");\n";
+                }
+                else
+                {
+                    snippet << "    combined = min(combined, d" << i << ");\n";
+                }
+            }
+            snippet << "    shape = combined;\n}\n";
+
+            {
+                auto const token = targetDoc.waitForAssemblyToken();
+                ExpressionParser parser;
+                auto const report = ProgramSnippetApplier::apply(snippet.str(), *assembly, parser);
+                if (!report.failed.empty())
+                {
+                    errorOut = report.failed.front().message;
+                    return false;
+                }
+            }
+
+            targetDoc.update3mfModel();
+            targetDoc.rebuildResourceDependencyGraph();
+            targetDoc.refreshModelBlocking();
+            targetDoc.markFileAsChanged();
+            targetDoc.signalStructuralEdit();
+            return true;
+        }
+    } // namespace
+
+    bool composeMain3Union(Document & targetDoc,
+                           std::vector<std::string> const & functionNames,
+                           std::string & errorOut)
+    {
+        std::vector<ComposedComponent> components;
+        components.reserve(functionNames.size());
+        for (auto const & name : functionNames)
+        {
+            ComposedComponent component;
+            component.functionName = name;
+            components.push_back(std::move(component));
+        }
+        return writeMain3(targetDoc, components, errorOut);
+    }
+
+    bool composeMain3FromInterfaces(Document & targetDoc,
+                                    std::vector<ComposedComponent> const & components,
+                                    std::string & errorOut)
+    {
+        return writeMain3(targetDoc, components, errorOut);
     }
 } // namespace gladius::design

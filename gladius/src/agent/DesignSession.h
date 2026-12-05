@@ -1,0 +1,136 @@
+#pragma once
+
+#include "AgentEvent.h"
+#include "AgentLoop.h"
+#include "ContextBuilder.h"
+#include "DesignOrchestrator.h"
+#include "PermissionPolicy.h"
+#include "providers/IAiProvider.h"
+#include "trace/AgentTrace.h"
+#include "../design/DesignGraph.h"
+#include "../design/DesignTools.h"
+#include "../design/LibraryIndex.h"
+#include "../design/TodoStore.h"
+#include "../io/CancellationToken.h"
+
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace gladius
+{
+    class Document;
+
+    namespace compute
+    {
+        class IBackendRuntime;
+    }
+}
+
+namespace gladius::agent
+{
+    /// @brief Outcome of one role phase (requirements or decomposition)
+    struct SessionPhaseOutcome
+    {
+        bool completed = false;
+        std::string error;
+        std::size_t modelTurns = 0;
+        std::size_t toolCalls = 0;
+        TokenUsage usage;
+    };
+
+    struct DesignSessionConfig
+    {
+        AgentLimits requirementsLimits{
+          .maxModelTurns = 12,
+          .maxToolCalls = 32,
+          .maxWallTime = std::chrono::minutes(3)};
+        AgentLimits decompositionLimits{
+          .maxModelTurns = 16,
+          .maxToolCalls = 48,
+          .maxWallTime = std::chrono::minutes(4)};
+        OrchestratorConfig orchestrator;
+        AutonomyLevel autonomy = AutonomyLevel::WorkAutonomously;
+        bool runRequirements = true;
+        bool runDecomposition = true;
+        bool runComponents = true;
+        /// @brief Mark the design complete once every checklist entry is checked
+        bool finishAtEnd = true;
+    };
+
+    struct DesignSessionResult
+    {
+        bool completed = false;
+        std::string error;
+        std::size_t requirementsTurns = 0;
+        std::size_t decompositionTurns = 0;
+        OrchestratorResult orchestration;
+        std::vector<ComponentTask> componentTasks;
+    };
+
+    /**
+     * @brief Runs the hierarchical design session: requirements, decomposition, components
+     * @details Each phase is a separate `AgentLoop` run with its own role prompt, tool surface and
+     *          budget. Phases report completion through `report_subtask`; the session owns the
+     *          phase transitions and never lets the model skip a phase by writing geometry early.
+     *          Leaf components run through `DesignOrchestrator`, which freezes, validates and
+     *          exports them.
+     */
+    class DesignSession
+    {
+      public:
+        DesignSession(design::DesignToolContext & toolContext,
+                      design::DesignGraph & graph,
+                      design::TodoStore & todos,
+                      Document * targetDocument,
+                      compute::IBackendRuntime * runtime = nullptr);
+
+        void setProviderFactory(std::function<std::unique_ptr<IAiProvider>()> factory)
+        {
+            m_providerFactory = std::move(factory);
+        }
+
+        void setEventQueue(AgentEventQueue * eventQueue) noexcept
+        {
+            m_eventQueue = eventQueue;
+        }
+
+        /// @brief Test seam: replace the LLM phase with a deterministic runner
+        using PhaseRunner = std::function<SessionPhaseOutcome(
+          AgentRole role, std::string const & prompt, AgentLimits const & limits)>;
+        void setPhaseRunner(PhaseRunner runner)
+        {
+            m_phaseRunner = std::move(runner);
+        }
+
+        [[nodiscard]] DesignSessionResult run(std::string const & userRequest,
+                                              DesignSessionConfig const & config,
+                                              io::CancellationToken const & cancellation,
+                                              trace::AgentTraceRecorder * trace = nullptr);
+
+        /// @brief Leaf component tasks of a design graph, in dependency-free tree order
+        [[nodiscard]] static std::vector<ComponentTask>
+        deriveComponentTasks(design::DesignGraph const & graph);
+
+      private:
+        [[nodiscard]] SessionPhaseOutcome runRolePhase(AgentRole role,
+                                                       design::DesignToolSurface surface,
+                                                       std::string const & prompt,
+                                                       AgentLimits const & limits,
+                                                       AutonomyLevel autonomy,
+                                                       io::CancellationToken const & cancellation,
+                                                       trace::AgentTraceRecorder * trace);
+
+        design::DesignToolContext & m_ctx;
+        design::DesignGraph & m_graph;
+        design::TodoStore & m_todos;
+        Document * m_targetDocument = nullptr;
+        compute::IBackendRuntime * m_runtime = nullptr;
+        design::LibraryIndex m_libraryIndex;
+        std::function<std::unique_ptr<IAiProvider>()> m_providerFactory;
+        AgentEventQueue * m_eventQueue = nullptr;
+        PhaseRunner m_phaseRunner;
+    };
+} // namespace gladius::agent

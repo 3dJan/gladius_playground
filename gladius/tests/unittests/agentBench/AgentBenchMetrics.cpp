@@ -194,7 +194,7 @@ namespace gladius::agent::bench
         {
             ++m_metrics.viewportCaptures;
         }
-        else if (name == "list_library_items" && success)
+        else if (name == "search_library_items" && success)
         {
             ++m_metrics.librarySearches;
         }

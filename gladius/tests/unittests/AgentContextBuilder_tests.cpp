@@ -27,7 +27,6 @@ namespace agent::tests
             snap.requirementsSummary = "- r1 [geometry, mandatory] \"sphere r=5mm\"\n";
             snap.designGraphSummary = "functions: helper_sphere_9\n";
             snap.todoSummary = todoState;
-            snap.knowledgeSummary = "remember: root is main_3\n";
             return snap;
         }
 
@@ -604,7 +603,6 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(live.find("bore diameter 4.8mm"), std::string::npos);
         EXPECT_EQ(live.find("helper_sphere_9"), std::string::npos) << "design graph summary must be withheld";
         EXPECT_EQ(live.find("2/5 done"), std::string::npos) << "orchestrator todos must be withheld";
-        EXPECT_EQ(live.find("remember: root is main_3"), std::string::npos);
     }
 
     TEST(ContextBuilder, ScopedAndUnscopedSnapshots_ShareOneSystemPrompt)
@@ -733,5 +731,72 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
             EXPECT_EQ(partsSignature(req6.messages[i]), partsSignature(req5.messages[i]))
               << "prefix message " << i << " must stay byte-identical between compaction chunks";
         }
+    }
+
+    TEST(ContextBuilder, DefaultSystemPrompt_WorkflowIsPhaseOrdered)
+    {
+        // Arrange / Act
+        auto const prompt = ContextBuilder::defaultSystemPrompt(false);
+
+        // Assert: the five phases appear in order and geometry is taught only after decomposition
+        auto const understand = prompt.find("UNDERSTAND");
+        auto const decompose = prompt.find("DECOMPOSE");
+        auto const explore = prompt.find("EXPLORE");
+        auto const develop = prompt.find("DEVELOP");
+        auto const validate = prompt.find("VALIDATE");
+        ASSERT_NE(understand, std::string::npos);
+        ASSERT_NE(decompose, std::string::npos);
+        ASSERT_NE(explore, std::string::npos);
+        ASSERT_NE(develop, std::string::npos);
+        ASSERT_NE(validate, std::string::npos);
+        EXPECT_LT(understand, decompose);
+        EXPECT_LT(decompose, explore);
+        EXPECT_LT(explore, develop);
+        EXPECT_LT(develop, validate);
+        EXPECT_LT(decompose, prompt.find("set_program_snippet"))
+          << "geometry must not be taught before decomposition";
+        EXPECT_LT(prompt.find("search_library_items"), prompt.find("import_library_item"));
+        EXPECT_EQ(prompt.find("list_library_items"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, LiveContext_OversizedSection_IsTruncatedAndNamesTheTool)
+    {
+        // Arrange
+        ContextBuilder builder;
+        Conversation conversation;
+        conversation.appendUserText("Design a bracket.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        DesignContextSnapshot snap;
+        snap.requirementsSummary = std::string(5000, 'x');
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, snap);
+        auto const live = liveContextText(request, request.messages.size() - 1);
+
+        // Assert: the budget is enforced and the model is told how to get the rest
+        EXPECT_NE(live.find("truncated"), std::string::npos);
+        EXPECT_NE(live.find("get_design_summary"), std::string::npos);
+        EXPECT_LT(live.size(), 5000u);
+    }
+
+    TEST(ContextBuilder, SystemPrompt_CarriesRunConstantSkills)
+    {
+        // Arrange
+        ContextBuilder builder;
+        Conversation conversation;
+        conversation.appendUserText("Design a bracket.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        DesignContextSnapshot snap;
+        snap.availableSkillsSummary = "- sdf-modeling: snippet syntax\n";
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, snap);
+        auto const live = liveContextText(request, request.messages.size() - 1);
+
+        // Assert: skills are paid once in the cached system prompt, not in every live message
+        EXPECT_NE(request.systemPrompt.find("sdf-modeling"), std::string::npos);
+        EXPECT_EQ(live.find("sdf-modeling"), std::string::npos);
     }
 } // namespace agent::tests

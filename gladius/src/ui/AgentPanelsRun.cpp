@@ -13,6 +13,7 @@
 #include "../ExpressionParser.h"
 #include "../ExpressionToGraphConverter.h"
 #include "../ProgramSnippetApplier.h"
+#include "../agent/DesignSession.h"
 #include "../agent/VisionJudge.h"
 #include "../agent/providers/AnthropicProvider.h"
 #include "../agent/providers/FallbackProvider.h"
@@ -63,6 +64,32 @@ namespace gladius::ui
             }
             return std::make_unique<agent::OpenAiProvider>(std::move(config));
         }
+
+        /// @brief Non-owning provider adapter so sequential session phases share one connection
+        class SharedProvider final : public agent::IAiProvider
+        {
+          public:
+            explicit SharedProvider(agent::IAiProvider & inner)
+                : m_inner(inner)
+            {
+            }
+
+            [[nodiscard]] std::string name() const override
+            {
+                return m_inner.name();
+            }
+
+            [[nodiscard]] coro::task<agent::CompletionResponse>
+            complete(agent::CompletionRequest const & request,
+                     agent::TextDeltaCallback onDelta,
+                     io::CancellationToken const & cancellation) override
+            {
+                co_return co_await m_inner.complete(request, onDelta, cancellation);
+            }
+
+          private:
+            agent::IAiProvider & m_inner;
+        };
 
         /// @brief Creates an always-on run recorder, with optional JSONL sink when `GLADIUS_AGENT_TRACE` is set
         std::unique_ptr<agent::trace::AgentTraceRecorder> makeSessionTraceRecorder()
@@ -441,51 +468,107 @@ namespace gladius::ui
                   }
               }
               auto * trace = m_liveTraceRecorder.get();
-              agent::AgentRunResult const runResult = coro::sync_wait(loop.run(
-                m_conversation,
-                provider,
-                m_registry,
-                m_executor,
-                m_contextBuilder,
-                m_policy,
-                m_eventQueue,
-                runLimits,
-                m_cancellation,
-                agent::AgentRunOptions{
-                  .isDesignComplete =
-                    [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
-                  .confirmCallback =
-                    [this](tools::ToolDefinition const &,
-                           nlohmann::json const &) -> coro::task<bool> {
-                      std::unique_lock<std::mutex> lock(m_confirmMutex);
-                      m_confirmCv.wait(lock, [this]() {
-                          return m_confirmationResolved || m_cancellation.isCancelled();
-                      });
-                      bool const ok = m_confirmationApproved && !m_cancellation.isCancelled();
-                      m_awaitingConfirmation = false;
-                      m_confirmationResolved = false;
-                      co_return ok;
-                  },
-                  .snapshotProvider =
-                    [this, promptForKnowledge, supportsVision = runLimits.supportsVision]() {
-                        auto snapshot = buildContextSnapshot(promptForKnowledge);
-                        snapshot.supportsVision = supportsVision;
-                        return snapshot;
-                    },
-                  .traceRecorder = trace,
-                  .runControl = &m_runControl,
-                  .secondaryLimitProbe =
-                    [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
-                      if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
-                          && m_toolCtx->viewportReviewsUsed >= m_toolCtx->maxViewportReviews)
-                      {
-                          return std::make_pair(agent::AgentLimitKind::ViewportReviews,
-                                                m_toolCtx->viewportReviewsUsed);
-                      }
-                      return std::nullopt;
-                  },
-                  .steering = &m_steering,
-                  .problemSolverProvider = orchestratorProvider.get()}));
+              agent::AgentRunResult runResult;
+#ifndef __EMSCRIPTEN__
+              if (m_useHierarchicalSession && m_toolCtx != nullptr && m_document != nullptr)
+              {
+                  agent::DesignSession session(*m_toolCtx,
+                                               m_graph,
+                                               m_todos,
+                                               m_document);
+                  session.setProviderFactory(
+                    [&provider]() -> std::unique_ptr<agent::IAiProvider> {
+                        return std::make_unique<SharedProvider>(provider);
+                    });
+                  session.setEventQueue(&m_eventQueue);
+
+                  agent::DesignSessionConfig sessionConfig;
+                  sessionConfig.autonomy = m_policy.autonomy();
+                  sessionConfig.requirementsLimits = runLimits;
+                  sessionConfig.decompositionLimits = runLimits;
+                  if (runLimits.maxModelTurns > 0)
+                  {
+                      sessionConfig.requirementsLimits.maxModelTurns =
+                        std::max(4, runLimits.maxModelTurns / 6);
+                      sessionConfig.decompositionLimits.maxModelTurns =
+                        std::max(4, runLimits.maxModelTurns / 5);
+                  }
+                  sessionConfig.orchestrator.componentLimits = runLimits;
+                  sessionConfig.orchestrator.maxTotalModelTurns =
+                    runLimits.maxModelTurns > 0
+                      ? static_cast<std::size_t>(runLimits.maxModelTurns)
+                      : 0;
+                  sessionConfig.orchestrator.maxTotalToolCalls = runLimits.maxToolCalls;
+                  sessionConfig.orchestrator.maxTotalWallTime = runLimits.maxWallTime;
+
+                  auto const sessionResult =
+                    session.run(promptForKnowledge, sessionConfig, m_cancellation, trace);
+                  runResult.completed = sessionResult.completed;
+                  runResult.error = sessionResult.error;
+                  runResult.modelTurns = sessionResult.requirementsTurns
+                                         + sessionResult.decompositionTurns
+                                         + sessionResult.orchestration.totalModelTurns;
+                  runResult.toolCalls = sessionResult.orchestration.totalToolCalls;
+                  runResult.usage = sessionResult.orchestration.totalUsage;
+                  runResult.emptyTurns = sessionResult.orchestration.emptyTurns;
+                  runResult.truncatedTurns = sessionResult.orchestration.truncatedTurns;
+                  runResult.subAgentRuns = sessionResult.orchestration.subAgentRuns;
+                  runResult.redesigns = sessionResult.orchestration.redesigns;
+                  for (auto const & [role, turns] : sessionResult.orchestration.perRoleTurns)
+                  {
+                      runResult.perRoleTurns[role] += turns;
+                  }
+                  runResult.effectiveTopology = "hierarchical";
+              }
+              else
+#endif
+              {
+    coro::sync_wait(loop.run(
+                    m_conversation,
+                    provider,
+                    m_registry,
+                    m_executor,
+                    m_contextBuilder,
+                    m_policy,
+                    m_eventQueue,
+                    runLimits,
+                    m_cancellation,
+                    agent::AgentRunOptions{
+                      .isDesignComplete =
+                        [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+                      .confirmCallback =
+                        [this](tools::ToolDefinition const &,
+                               nlohmann::json const &) -> coro::task<bool> {
+                          std::unique_lock<std::mutex> lock(m_confirmMutex);
+                          m_confirmCv.wait(lock, [this]() {
+                              return m_confirmationResolved || m_cancellation.isCancelled();
+                          });
+                          bool const ok = m_confirmationApproved && !m_cancellation.isCancelled();
+                          m_awaitingConfirmation = false;
+                          m_confirmationResolved = false;
+                          co_return ok;
+                      },
+                      .snapshotProvider =
+                        [this, supportsVision = runLimits.supportsVision]() {
+                            auto snapshot = buildContextSnapshot();
+                            snapshot.supportsVision = supportsVision;
+                            return snapshot;
+                        },
+                      .traceRecorder = trace,
+                      .runControl = &m_runControl,
+                      .secondaryLimitProbe =
+                        [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
+                          if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
+                              && m_toolCtx->viewportReviewsUsed >= m_toolCtx->maxViewportReviews)
+                          {
+                              return std::make_pair(agent::AgentLimitKind::ViewportReviews,
+                                                    m_toolCtx->viewportReviewsUsed);
+                          }
+                          return std::nullopt;
+                      },
+                      .steering = &m_steering,
+                      .problemSolverProvider = orchestratorProvider.get()}));
+              }
               if (m_toolCtx != nullptr)
               {
                   m_toolCtx->visualJudge = {};
@@ -667,8 +750,8 @@ namespace gladius::ui
                 co_return co_await WebConfirmAwaitable{this};
             },
             .snapshotProvider =
-              [this, promptForKnowledge, supportsVision = runLimits.supportsVision]() {
-                  auto snapshot = buildContextSnapshot(promptForKnowledge);
+              [this, supportsVision = runLimits.supportsVision]() {
+                  auto snapshot = buildContextSnapshot();
                   snapshot.supportsVision = supportsVision;
                   return snapshot;
               },

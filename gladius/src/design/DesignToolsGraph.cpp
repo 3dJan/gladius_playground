@@ -210,6 +210,27 @@ namespace gladius::design::detail
           });
 
         registry.registerSyncTool(
+          {"report_subtask",
+           "Report that the current sub-task (requirements or decomposition) is complete and why. "
+           "The orchestrator treats a run without this report as failed work.",
+           {{"type", "object"},
+            {"required", {"summary"}},
+            {"properties",
+             {{"summary", {{"type", "string"}}},
+              {"completed", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+              {"blocked", {{"type", "array"}, {"items", {{"type", "string"}}}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              ctx.lastSubtaskSummary = args.value("summary", "");
+              ++ctx.subtaskReports;
+              return {{"success", true},
+                      {"reported", true},
+                      {"summary", ctx.lastSubtaskSummary},
+                      {"hint", "Stop now: the orchestrator owns the next phase."}};
+          });
+
+        registry.registerSyncTool(
           {"freeze_component",
            "Freeze a design node so configuration switches or hybridizations do not alter it.",
            {{"type", "object"},

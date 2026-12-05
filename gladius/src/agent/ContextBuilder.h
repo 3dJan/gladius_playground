@@ -31,7 +31,6 @@ namespace gladius::agent
         std::string availableSkillsSummary;
         std::string validationSummary;
         std::string todoSummary;
-        std::string knowledgeSummary;
         /// @brief Checklist entries owned by the scoped node only (acceptance criteria for it)
         std::string assignedChecklistSummary;
         /// @brief Design-graph node this run is scoped to; empty for whole-design runs.
@@ -42,6 +41,8 @@ namespace gladius::agent
         std::string subtreeSummary;
         /// @brief Pre-formatted interface contract the scoped node must obey
         std::string inheritedContract;
+        /// @brief Library entries that may already implement the scoped node
+        std::string libraryCandidatesSummary;
         /// @brief False when the active model cannot see images, so prompts must not ask it to
         /// @details In no-vision mode viewport captures are previews for the user, never evidence
         ///          for the model, and acceptance criteria must be measurable without images.
