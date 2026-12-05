@@ -2,6 +2,10 @@
 
 #include "../Document.h"
 #include "../compute/ApplicationComputeRuntime.h"
+#include "../compute/AsyncTaskBridge.h"
+#if defined(GLADIUS_ENABLE_WEBGPU)
+#include "../webgpu/WebGPUComputeContext.h"
+#endif
 #include "../design/InterfaceCompliance.h"
 #include "../design/LibraryExport.h"
 #include "../design/Renderability.h"
@@ -298,6 +302,19 @@ namespace gladius::agent
                     verdict.action = OrchestratorAction::Redesign;
                     verdict.reason = "Unchecked checklist entry for node '" + task.nodeId
                                      + "': " + entry.label;
+                    if (auto const it = entry.evidence.find("lastGateError");
+                        it != entry.evidence.end() && it->is_string())
+                    {
+                        verdict.reason += " (" + it->get<std::string>() + ")";
+                    }
+                    else if (entry.kind == design::ChecklistKind::Manual)
+                    {
+                        verdict.reason += " (check it with update_todo_item if it holds)";
+                    }
+                    else if (entry.kind == design::ChecklistKind::User)
+                    {
+                        verdict.reason += " (ask the user and record the decision)";
+                    }
                     return verdict;
                 }
             }
@@ -387,6 +404,7 @@ namespace gladius::agent
             ContextPolicy compPolicy = contextBuilder.contextPolicy();
             compPolicy.maxImagesInHistory = 4;
             compPolicy.imagePruneChunk = 2;
+            compPolicy.maxContextTokens = config.componentMaxContextTokens;
             contextBuilder.setContextPolicy(compPolicy);
         }
 
@@ -484,6 +502,92 @@ namespace gladius::agent
         }
 
         outcome.scratchValidation = scratch.validateStandalone(task.maxFlatNodes);
+        if (outcome.scratchValidation.passed && scratch.document() != nullptr)
+        {
+            if (auto const activeConfiguration = m_graph.activeConfiguration();
+                activeConfiguration.has_value())
+            {
+                // The leaf owns its scoped checklist, but a deterministic entry may never be
+                // checked by hand: prove it here with the same gates finish_design uses.
+                auto const facts = design::collectRenderabilityFacts(scratch.document());
+                auto const pumpWebGpu = [&scratch]
+                {
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                    if (auto * runtime = scratch.document()->getBackendRuntime())
+                    {
+                        if (auto context = runtime->getWebGPUContext())
+                        {
+                            context->processEvents();
+                        }
+                    }
+#else
+                    (void) scratch;
+#endif
+                };
+
+                std::vector<std::pair<design::ChecklistEntry const *, design::GateResult>>
+                  planeResults;
+#if defined(GLADIUS_ENABLE_WEBGPU)
+                // This function is not a coroutine, so the async gates are driven by a nested one.
+                coro::sync_wait([&]() -> coro::task<void>
+                {
+                    for (auto const & item : m_todos.items())
+                    {
+                        for (auto const & entry : item.checklist)
+                        {
+                            if (entry.kind == design::ChecklistKind::PlaneIntersection
+                                && !entry.checked && entry.scopeNodeId == task.nodeId)
+                            {
+                                auto gateResult = co_await compute::driveAsyncTask(
+                                  design::checkPlaneIntersectionAsync(
+                                    *scratch.document(), entry, facts),
+                                  pumpWebGpu);
+                                planeResults.emplace_back(&entry, std::move(gateResult));
+                            }
+                        }
+                    }
+                }());
+#endif
+                std::function<design::GateResult(design::ChecklistEntry const &)>
+                  planeIntersectionEvaluator;
+                if (!planeResults.empty())
+                {
+                    planeIntersectionEvaluator =
+                      [&planeResults](design::ChecklistEntry const & entry) -> design::GateResult
+                    {
+                        for (auto const & [ptr, result] : planeResults)
+                        {
+                            if (ptr == &entry)
+                            {
+                                return result;
+                            }
+                        }
+                        return design::GateResult::fail(
+                          "Plane-intersection checklist entry was not pre-evaluated",
+                          {{"measured", false}});
+                    };
+                }
+                std::function<design::GateResult(design::ChecklistEntry const &)>
+                  visualEvaluator
+                  = [](design::ChecklistEntry const &) -> design::GateResult
+                {
+                    return design::GateResult::fail(
+                      "A component run has no vision judge, so visual checklist entries cannot be "
+                      "checked. Reclassify it with reclassify_checklist_entry or let the user sign "
+                      "it off with ask_user.",
+                      {{"available", false}});
+                };
+                (void) m_todos.checkScopedDeterministicEntries(
+                  task.nodeId,
+                  design::buildChecklistGateEvaluator(m_graph,
+                                                      *activeConfiguration,
+                                                      scratch.document(),
+                                                      facts,
+                                                      task.maxFlatNodes,
+                                                      visualEvaluator,
+                                                      planeIntersectionEvaluator));
+            }
+        }
         if (outcome.scratchValidation.passed && m_targetDocument != nullptr)
         {
             // Import the function of the selected variant, never whatever the scratch happens to

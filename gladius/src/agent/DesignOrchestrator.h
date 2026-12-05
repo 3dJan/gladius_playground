@@ -106,6 +106,10 @@ namespace gladius::agent
         std::chrono::milliseconds maxTotalWallTime{std::chrono::minutes(25)};
         std::size_t maxRedesignsPerNode = kMaxRedesignsPerNode;
         std::size_t maxFlatNodesPerComponent = design::kDefaultFlatNodeBudget;
+        /// @brief Prompt-token budget of one leaf conversation; 0 is unlimited
+        /// @details A leaf solves one small task, so a long history is pure prefill cost. Pruning
+        ///          drops whole messages in chunks, which keeps the sent prefix cache-friendly.
+        std::size_t componentMaxContextTokens = 0;
         bool composeIntoTargetDocument = true;
     };
 

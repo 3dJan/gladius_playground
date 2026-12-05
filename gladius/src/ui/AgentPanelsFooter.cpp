@@ -466,6 +466,19 @@ namespace gladius::ui
                                   "review gate and library export.\nOff runs the single "
                                   "monolithic agent loop.");
             }
+            if (ImGui::Selectable("Fast path for simple requests",
+                                  m_simpleRequestFastPath,
+                                  ImGuiSelectableFlags_DontClosePopups))
+            {
+                m_simpleRequestFastPath = !m_simpleRequestFastPath;
+                saveSettings();
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("A request that is one obvious primitive runs in the single agent\n"
+                                  "instead of the three-phase session. Complex requests always\n"
+                                  "use the hierarchical session.");
+            }
 #endif
             ImGui::EndPopup();
         }

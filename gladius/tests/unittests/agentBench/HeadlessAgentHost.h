@@ -96,6 +96,8 @@ namespace gladius::agent::bench
         std::string documentSeed = "template";
         /// @brief Let finish_design derive the design-graph bookkeeping instead of demanding it
         bool autoCompleteDesignGraph = false;
+        /// @brief Prompt-token budget per leaf conversation; 0 is unlimited
+        std::size_t leafContextTokens = 0;
         /// @brief Viewport images the run may request; 0 is unlimited
         /// @details An image costs a fixed share of every following turn, so the budget matters more
         ///          than the image size.
@@ -227,6 +229,7 @@ namespace gladius::agent::bench
         {
             return m_graph;
         }
+
 
         [[nodiscard]] std::string designSummary() const
         {

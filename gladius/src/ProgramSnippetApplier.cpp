@@ -346,6 +346,43 @@ namespace gladius
                                     }),
                      blocks.end());
 
+        // A function is identified by its id, but the agent reasons in names: re-applying a
+        // snippet under a new id used to leave several functions with the same display name,
+        // which inflated every later listing and made calls ambiguous. Refuse the duplicate
+        // instead and point at the existing id.
+        for (auto it = blocks.begin(); it != blocks.end();)
+        {
+            bool duplicate = false;
+            // Only a new function can be a duplicate: editing an existing id is always allowed,
+            // even when another imported function happens to share its display name.
+            if (!it->displayName.empty() && !assembly.findModel(it->resourceId))
+            {
+                for (auto const & [existingId, existingModel] : assembly.getFunctions())
+                {
+                    if (existingId != it->resourceId && existingModel
+                        && existingModel->getDisplayName().value_or("") == it->displayName)
+                    {
+                        report.failed.push_back(
+                          {it->resourceId,
+                           it->displayName,
+                           "A function named '" + it->displayName + "' already exists (ID "
+                             + std::to_string(existingId)
+                             + "). Edit that function by its id instead of creating a duplicate."});
+                        duplicate = true;
+                        break;
+                    }
+                }
+            }
+            if (duplicate)
+            {
+                it = blocks.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+
         // First pass: make sure every function exists so cross-function calls can resolve,
         // and remember the previous graph of every model we are about to touch. Any failure
         // later on restores those graphs, so the assembly is never left half updated.

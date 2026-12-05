@@ -160,6 +160,36 @@ namespace gladius::design::tests
         EXPECT_TRUE(result.value("isRenderable", false)) << result.dump();
     }
 
+    TEST(SetProgramSnippet_DuplicateFunctionName, ToolCall_NamesTheExistingId)
+    {
+        // Arrange
+        DocumentHarness harness;
+        auto const first = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet", "// Function: Part (ID: 60)\nfloat Part_60(vec3 pos) {\n  return length(pos) - 2.0;\n}\n"}},
+          harness.cancellation);
+        ASSERT_TRUE(first.value("success", false)) << first.dump();
+
+        // Act: the same name under a new id would create a second Part
+        auto const duplicate = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet", "// Function: Part (ID: 61)\nfloat Part_61(vec3 pos) {\n  return length(pos) - 3.0;\n}\n"}},
+          harness.cancellation);
+
+        // Assert
+        EXPECT_FALSE(duplicate.value("success", true)) << duplicate.dump();
+        EXPECT_NE(duplicate.value("error", "").find("already exists"), std::string::npos)
+          << duplicate.dump();
+        EXPECT_NE(duplicate.value("error", "").find("60"), std::string::npos) << duplicate.dump();
+
+        // Editing by the existing id is still allowed
+        auto const edited = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet", "// Function: Part (ID: 60)\nfloat Part_60(vec3 pos) {\n  return length(pos) - 3.0;\n}\n"}},
+          harness.cancellation);
+        EXPECT_TRUE(edited.value("success", false)) << edited.dump();
+    }
+
     TEST(EnsureOutputChain_UnknownFunctionId, ToolCall_NamesTheMissingFunction)
     {
         DocumentHarness harness;

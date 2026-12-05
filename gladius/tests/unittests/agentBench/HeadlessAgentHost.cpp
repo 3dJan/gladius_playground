@@ -219,6 +219,8 @@ namespace gladius::agent::bench
         config.autoCompleteDesignGraph =
           envOr("GLADIUS_AGENT_BENCH_AUTO_FINISH_GRAPH", "1") != "0";
         config.maxViewportReviews = std::max(0, envInt("GLADIUS_AGENT_BENCH_MAX_VIEWPORT_REVIEWS", 2));
+        config.leafContextTokens = static_cast<std::size_t>(
+          std::max(0, envInt("GLADIUS_AGENT_BENCH_LEAF_CONTEXT_TOKENS", 0)));
         config.decisionScript = envList("GLADIUS_AGENT_BENCH_DECISIONS");
         // "<afterTurn>:<message>" entries, ';' separated, e.g. "2:make the wall 2mm thick"
         for (auto const & entry : envList("GLADIUS_AGENT_BENCH_STEER"))
@@ -699,6 +701,7 @@ namespace gladius::agent::bench
         config.orchestrator.componentLimits = limits;
         config.orchestrator.componentLimits.maxViewportReviews =
           static_cast<std::size_t>(std::max(0, m_config.maxViewportReviews));
+        config.orchestrator.componentMaxContextTokens = m_config.leafContextTokens;
         config.orchestrator.maxTotalModelTurns =
           limits.maxModelTurns > 0 ? static_cast<std::size_t>(limits.maxModelTurns) : 0;
         config.orchestrator.maxTotalToolCalls = limits.maxToolCalls;

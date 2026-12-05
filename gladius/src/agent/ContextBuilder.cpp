@@ -294,6 +294,8 @@ namespace gladius::agent
                    "inspect_plane_intersection (preset xy/xz/yz + offsetMm): wall,\n"
                    "  bore, and channel dimensions are only measurable on a cross-section, never "
                    "on an exterior view.\n"
+                   "- Run one verification per gate, then report: never re-read a function you just "
+                   "wrote and never repeat an edit that already succeeded.\n"
                    "- Keep the function modifiable: the selected variant's function must stay "
                    "callable as f(pos), because the orchestrator composes it with the position only. "
                    "Bake the interface dimensions in as named constants or keep them in helper "
@@ -306,7 +308,9 @@ namespace gladius::agent
                    "root (main) untouched:\n"
                    "  the orchestrator integrates your node's function, not the root.\n"
                    "- Stop when the scoped checklist gates pass; do not polish beyond the stated "
-                   "tolerance.\n"
+                   "tolerance. Scoped deterministic entries are proved by the orchestrator against "
+                   "your document, so never try to check them by hand.\n"
+                   "- Never write visual checklist entries: a component run has no vision judge.\n"
                    "- If get_model_summary bounds do not contain your interface envelope, call "
                    "ensure_output_chain with\n"
                    "  minPoint/maxPoint from the envelope before editing.\n"
@@ -439,10 +443,6 @@ namespace gladius::agent
                    "entry and close it only through ask_user (explicit sign-off), never by checking it "
                    "yourself.\n";
         }
-        if (privacy.allowModelMetadata && !snapshot.manufacturingConstraints.empty())
-        {
-            appendSection(sys, "Manufacturing constraints", snapshot.manufacturingConstraints);
-        }
         // Skills are fixed for the whole run: paying them once in the system prompt is cheaper than
         // repeating them in every live-context message.
         if (!m_geometryToolSurface && snapshot.scopeNodeId.empty()
@@ -505,6 +505,12 @@ namespace gladius::agent
         {
             live << "- Requirements:\n"
                  << capSection(snapshot.requirementsSummary, 4000, "get_design_summary");
+        }
+        // Live state, not system text: the constraints change when the agent picks a process,
+        // and a mutated system block would invalidate the whole prompt cache.
+        if (privacy.allowModelMetadata && !snapshot.manufacturingConstraints.empty())
+        {
+            live << "- Manufacturing constraints:\n" << snapshot.manufacturingConstraints;
         }
         // Never a suggestion: until the scene contains a level set and a build item, every snippet
         // the model writes is unreachable no matter how correct the math is.

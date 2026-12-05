@@ -42,6 +42,14 @@ namespace gladius::agent
     [[nodiscard]] std::string decompositionPhaseGate(design::DesignGraph const & graph,
                                                      design::TodoStore const & todos);
 
+    /**
+     * @brief True when a request is one obvious primitive, so the hierarchy would only add
+     *        ceremony around a single short agent run.
+     * @details Conservative by design: any sign of multiple parts, features, a lattice or a
+     *          compound request keeps the full divide-and-conquer session.
+     */
+    [[nodiscard]] bool isSimpleDesignRequest(std::string const & request);
+
     /// @brief Outcome of one role phase (requirements or decomposition)
     struct SessionPhaseOutcome
     {

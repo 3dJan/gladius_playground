@@ -438,6 +438,46 @@ namespace gladius::design::tests
         EXPECT_FALSE(store.items()[0].checklist[1].checked);
     }
 
+    TEST(TodoStore_ScopedGateEvaluator, OnlyEntriesScopedToTheNodeAreEvaluated)
+    {
+        TodoStore store;
+        store.addItem("Acceptance", "",
+                      {ChecklistEntry{"scoped", false, ChecklistKind::Geometry, "node_1"},
+                       ChecklistEntry{"other node", false, ChecklistKind::Geometry, "node_2"},
+                       ChecklistEntry{"global", false, ChecklistKind::Geometry}});
+
+        std::vector<std::string> evaluated;
+        auto const gaps = store.checkScopedDeterministicEntries(
+          "node_1",
+          [&evaluated](ChecklistEntry const & entry)
+          {
+              evaluated.push_back(entry.label);
+              return TodoStore::GateVerdict{true, "", {{"measured", true}}};
+          });
+
+        EXPECT_EQ(evaluated, std::vector<std::string>{"scoped"});
+        EXPECT_TRUE(store.items()[0].checklist[0].checked);
+        EXPECT_FALSE(store.items()[0].checklist[1].checked);
+        EXPECT_FALSE(store.items()[0].checklist[2].checked);
+        EXPECT_TRUE(gaps.empty());
+    }
+
+    TEST(TodoStore_ScopedGateEvaluator, FailingVerdict_IsReturnedAsGap)
+    {
+        TodoStore store;
+        store.addItem("Acceptance", "",
+                      {ChecklistEntry{"scoped", false, ChecklistKind::Geometry, "node_1"}});
+
+        auto const gaps = store.checkScopedDeterministicEntries(
+          "node_1",
+          [](ChecklistEntry const &)
+          { return TodoStore::GateVerdict{false, "too thick", {{"measured", true}}}; });
+
+        ASSERT_EQ(gaps.size(), 1u);
+        EXPECT_EQ(gaps[0].label, "scoped");
+        EXPECT_FALSE(store.items()[0].checklist[0].checked);
+    }
+
     // --- Checklist model -----------------------------------------------------
 
     TEST(TodoStore, CheckByGate_StoresEvidenceAndRefusesManualEntries)

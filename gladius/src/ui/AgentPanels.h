@@ -507,6 +507,8 @@ namespace gladius::ui
         agent::PermissionPolicy m_policy;
         /// @brief Run the hierarchical DesignSession instead of one monolithic loop (desktop)
         bool m_useHierarchicalSession = true;
+        /// @brief Route one-obvious-primitive requests to the monolithic agent
+        bool m_simpleRequestFastPath = true;
         agent::AgentEventQueue m_eventQueue;
         agent::AgentLimits m_limits;
         std::unique_ptr<agent::ICredentialStore> m_credentialStore;

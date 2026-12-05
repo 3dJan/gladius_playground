@@ -470,7 +470,12 @@ namespace gladius::ui
               auto * trace = m_liveTraceRecorder.get();
               agent::AgentRunResult runResult;
 #ifndef __EMSCRIPTEN__
-              if (m_useHierarchicalSession && m_toolCtx != nullptr && m_document != nullptr)
+              // One obvious primitive does not need requirements, decomposition and a leaf
+              // round-trip; anything the classifier does not recognise keeps the hierarchy.
+              bool const simpleRequest =
+                m_simpleRequestFastPath && agent::isSimpleDesignRequest(promptForKnowledge);
+              if (m_useHierarchicalSession && !simpleRequest && m_toolCtx != nullptr
+                  && m_document != nullptr)
               {
                   agent::DesignSession session(*m_toolCtx,
                                                m_graph,
@@ -495,6 +500,11 @@ namespace gladius::ui
                         std::max(4, runLimits.maxModelTurns / 5);
                   }
                   sessionConfig.orchestrator.componentLimits = runLimits;
+                  // A leaf needs a fraction of the main conversation's budget: the main policy
+                  // already reserves a share of the model context, and a third of it is ample
+                  // for one component.
+                  sessionConfig.orchestrator.componentMaxContextTokens =
+                    m_contextBuilder.contextPolicy().maxContextTokens / 3;
                   sessionConfig.orchestrator.maxTotalModelTurns =
                     runLimits.maxModelTurns > 0
                       ? static_cast<std::size_t>(runLimits.maxModelTurns)

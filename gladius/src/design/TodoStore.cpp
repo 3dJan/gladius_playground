@@ -300,6 +300,33 @@ namespace gladius::design
         return uncheckedDeterministicEntries();
     }
 
+    std::vector<ChecklistGap> TodoStore::checkScopedDeterministicEntries(
+      std::string const & nodeId, GateEvaluator const & evaluate)
+    {
+        for (auto & item : m_items)
+        {
+            for (std::size_t i = 0; i < item.checklist.size(); ++i)
+            {
+                auto const & entry = item.checklist[i];
+                if (entry.scopeNodeId != nodeId || !isDeterministic(entry.kind) || entry.checked)
+                {
+                    continue;
+                }
+                auto const verdict = evaluate(entry);
+                if (verdict.passed)
+                {
+                    applyGateCheck(item, i, verdict.evidence, nullptr);
+                }
+                else if (!verdict.message.empty())
+                {
+                    // Diagnostics for the redesign feedback: the leaf cannot see the gate itself.
+                    item.checklist[i].evidence["lastGateError"] = verdict.message;
+                }
+            }
+        }
+        return uncheckedDeterministicEntries(nodeId, false);
+    }
+
     std::vector<ChecklistGap> TodoStore::uncheckedDeterministicEntries(std::string const & nodeId,
                                                                        bool includeGlobal) const
     {

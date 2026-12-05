@@ -526,6 +526,26 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_EQ(live.find("2/9 done"), std::string::npos) << "orchestrator todos must be withheld";
     }
 
+    TEST(ContextBuilder, ManufacturingConstraints_StayOutOfTheStaticSystemPrompt)
+    {
+        // Arrange: the constraints change mid-run when the agent picks a process
+        ContextBuilder builder;
+        ToolRegistry registry;
+        Conversation conversation;
+        conversation.appendUserText("Design a bracket.");
+        PrivacySettings privacy;
+        auto snapshot = makeSnapshot("0/5 done");
+        snapshot.manufacturingConstraints = "Active DfAM rule set: fdm-default";
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, snapshot);
+        auto const live = liveContextText(request, request.messages.size() - 1);
+
+        // Assert: the system prompt stays byte-constant, the constraints are live state
+        EXPECT_EQ(request.systemPrompt.find("Active DfAM rule set"), std::string::npos);
+        EXPECT_NE(live.find("Active DfAM rule set"), std::string::npos);
+    }
+
     TEST(ContextBuilder, DefaultRolePrompt_LegacyOverloadIsByteIdentical)
     {
         // Arrange / Act: the monolithic prompt is what the existing cache and bench baselines were

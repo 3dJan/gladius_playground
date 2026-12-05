@@ -434,8 +434,23 @@ namespace gladius::design::detail
                   }
                   return {{"success", true}, {"snippet", filtered}};
               }
-              return {{"success", true},
-                      {"snippet", agent_tool_output::capProgramListing(snippet, kMaxSnippetChars)}};
+              std::string capped =
+                agent_tool_output::capProgramListing(snippet, kMaxReadSnippetChars);
+              if (capped.size() < snippet.size())
+              {
+                  auto const available = agent_tool_output::programFunctionNames(snippet);
+                  std::string names;
+                  for (auto const & name : available)
+                  {
+                      if (!names.empty())
+                      {
+                          names += ", ";
+                      }
+                      names += name;
+                  }
+                  capped += "\nAvailable functions: " + names;
+              }
+              return {{"success", true}, {"snippet", std::move(capped)}};
           });
 
         registry.registerSyncTool(

@@ -57,6 +57,26 @@ namespace gladius::agent::tests
         }
     } // namespace
 
+    TEST(DesignSession_SimpleRequestClassifier, PrimitivesAreSimpleAndCompoundRequestsAreNot)
+    {
+        // One obvious primitive with a dimension: the hierarchy only adds ceremony
+        EXPECT_TRUE(isSimpleDesignRequest("create a sphere with 12.34 mm radius"));
+        EXPECT_TRUE(isSimpleDesignRequest("Make a box 10 x 10 x 10 mm"));
+        EXPECT_TRUE(isSimpleDesignRequest("cylinder diameter 20 mm"));
+
+        // Compound, feature-bearing or open requests keep the full session
+        EXPECT_FALSE(isSimpleDesignRequest(
+          "Design a two-part wheel assembly with a tyre and a rim, 40 mm diameter"));
+        EXPECT_FALSE(isSimpleDesignRequest(
+          "Create a 3x4 LEGO compatible brick with studs and a hollow underside"));
+        EXPECT_FALSE(isSimpleDesignRequest(
+          "Create a sphere with a 5 mm radius intersected with a gyroid lattice"));
+        EXPECT_FALSE(isSimpleDesignRequest(
+          "Design an air-cooled CPU heatsink for dual 120 mm fans with a graded TPMS core"));
+        EXPECT_FALSE(isSimpleDesignRequest("make it nicer"));
+        EXPECT_FALSE(isSimpleDesignRequest("create a sphere"));
+    }
+
     TEST(DesignSession_DeriveComponentTasks, OnlyLeafNodesBecomeTasks)
     {
         // Arrange

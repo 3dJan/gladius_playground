@@ -310,6 +310,15 @@ namespace gladius::design
          */
         [[nodiscard]] std::vector<ChecklistGap> uncheckedDeterministicEntries(GateEvaluator const & evaluate);
 
+        /**
+         * @brief Deterministic entries scoped to `nodeId`, evaluated and checked when they pass
+         * @details A scoped entry belongs to one leaf: only that leaf's document can prove it, and
+         *          the leaf cannot check deterministic entries by hand. Entries the gate rejects stay
+         *          open with no evidence, so the orchestrator's verdict names them for a redesign.
+         */
+        [[nodiscard]] std::vector<ChecklistGap> checkScopedDeterministicEntries(
+          std::string const & nodeId, GateEvaluator const & evaluate);
+
         /// @brief Deterministic entries scoped to `nodeId`, plus unscoped ones when `includeGlobal`
         [[nodiscard]] std::vector<ChecklistGap> uncheckedDeterministicEntries(std::string const & nodeId,
                                                                              bool includeGlobal) const;

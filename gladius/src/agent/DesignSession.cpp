@@ -7,6 +7,9 @@
 #include "KnowledgeStore.h"
 #include "SkillLoader.h"
 
+#include <algorithm>
+#include <cctype>
+#include <iterator>
 #include <sstream>
 
 namespace gladius::agent
@@ -183,6 +186,64 @@ namespace gladius::agent
             tasks.push_back(std::move(task));
         }
         return tasks;
+    }
+
+    bool isSimpleDesignRequest(std::string const & request)
+    {
+        std::string lower;
+        lower.reserve(request.size());
+        for (unsigned char c : request)
+        {
+            lower.push_back(static_cast<char>(std::tolower(c)));
+        }
+        if (lower.size() > 160)
+        {
+            return false;
+        }
+
+        static constexpr char const * kPrimitives[] = {
+          "sphere", "cube", "box", "cylinder", "cone", "torus", "capsule", "ball", "disc", "disk"};
+        static constexpr char const * kComplexMarkers[] = {"assembly",
+                                                           " and ",
+                                                           "lattice",
+                                                           "gyroid",
+                                                           "tpms",
+                                                           "thread",
+                                                           "bore",
+                                                           "hole",
+                                                           "fillet",
+                                                           "chamfer",
+                                                           "pattern",
+                                                           "repetition",
+                                                           "wheel",
+                                                           "heatsink",
+                                                           "cooler",
+                                                           "brick",
+                                                           "fan",
+                                                           "mount",
+                                                           "bracket"};
+
+        bool const hasPrimitive = std::any_of(
+          std::begin(kPrimitives),
+          std::end(kPrimitives),
+          [&lower](char const * word) { return lower.find(word) != std::string::npos; });
+        bool const hasDigit = std::any_of(lower.begin(),
+                                         lower.end(),
+                                         [](unsigned char c) { return std::isdigit(c) != 0; });
+        if (!hasPrimitive || !hasDigit)
+        {
+            return false;
+        }
+        bool const hasComplexMarker = std::any_of(
+          std::begin(kComplexMarkers),
+          std::end(kComplexMarkers),
+          [&lower](char const * word) { return lower.find(word) != std::string::npos; });
+        if (hasComplexMarker)
+        {
+            return false;
+        }
+        return lower.find(',') == std::string::npos && lower.find('+') == std::string::npos
+               && lower.find(';') == std::string::npos;
     }
 
     SessionPhaseOutcome DesignSession::runRolePhase(AgentRole role,

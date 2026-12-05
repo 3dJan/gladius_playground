@@ -25,6 +25,10 @@ namespace gladius::design::detail
 {
     /// @brief Bytes a program listing may occupy; a tool result is re-prefilled every later turn
     inline constexpr std::size_t kMaxSnippetChars = 12000;
+    /// @brief Default cap of a read-only listing; named functions are returned in full
+    /// @details The listing is re-sent on every later turn, so an unbounded default read is a
+    ///          per-turn tax. The model asks for specific functions when it needs more.
+    inline constexpr std::size_t kMaxReadSnippetChars = 4000;
 
     /// @brief Half edge length of the default evaluation domain, in mm
     inline constexpr float kDefaultDomainHalfExtent = static_cast<float>(kDomainHalfExtentMm);

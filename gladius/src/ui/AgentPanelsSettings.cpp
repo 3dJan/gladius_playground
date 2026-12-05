@@ -83,6 +83,8 @@ namespace gladius::ui
         m_policy.setAutonomy(static_cast<agent::AutonomyLevel>(autonomyInt));
         m_useHierarchicalSession =
           m_configManager->getValue<bool>("Agent", "hierarchicalSession", true);
+        m_simpleRequestFastPath =
+          m_configManager->getValue<bool>("Agent", "simpleRequestFastPath", true);
         std::string const ep =
           m_configManager->getValue<std::string>("Agent", "endpoint", "");
         std::string const mdl = m_configManager->getValue<std::string>("Agent", "model", "");
@@ -368,6 +370,8 @@ namespace gladius::ui
               "Agent", "autonomy", static_cast<int>(m_policy.autonomy()));
             m_configManager->setValue<bool>(
               "Agent", "hierarchicalSession", m_useHierarchicalSession);
+            m_configManager->setValue<bool>(
+              "Agent", "simpleRequestFastPath", m_simpleRequestFastPath);
             m_configManager->setValue<std::string>("Agent", "endpoint", m_endpointBuf);
             m_configManager->setValue<std::string>("Agent", "model", m_modelBuf);
             m_configManager->setValue<int>(
