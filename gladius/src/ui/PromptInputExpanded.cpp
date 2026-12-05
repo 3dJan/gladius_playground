@@ -44,16 +44,21 @@ namespace gladius::ui
         }
 
         ImGuiStyle const & style = ImGui::GetStyle();
-        char const * const chordHelp = sendChordHelp();
+        char const * const keyHelp = sendKeyHelp();
         float const footerHeight =
-          ImGui::GetFrameHeight() + ImGui::CalcTextSize(chordHelp).y + style.ItemSpacing.y * 3.f;
-        ImGui::InputTextMultiline("##expandedField", &m_draft, ImVec2(-1.f, -footerHeight));
+          ImGui::GetFrameHeight() + ImGui::CalcTextSize(keyHelp).y + style.ItemSpacing.y * 3.f;
+        PromptSubmitState submitState{sendEnabled, false};
+        ImGui::InputTextMultiline("##expandedField",
+                                  &m_draft,
+                                  ImVec2(-1.f, -footerHeight),
+                                  ImGuiInputTextFlags_CallbackAlways,
+                                  promptEnterCallback,
+                                  &submitState);
         result.focused = ImGui::IsItemFocused();
         if (result.focused)
         {
             m_activeFieldId = ImGui::GetItemID();
         }
-        bool const chordPressed = m_lastExpandedFocused && sendEnabled && isSendChordPressed();
 
         float const innerWidth =
           std::max(1.f, ImGui::GetItemRectSize().x - style.FramePadding.x * 2.f);
@@ -63,7 +68,7 @@ namespace gladius::ui
         ImGui::TextDisabled("%zu chars, ~%zu lines - %s",
                             m_draft.size(),
                             countVisualLines(m_draft, charsPerLine),
-                            chordHelp);
+                            keyHelp);
         ImGui::SameLine();
         ImGui::BeginDisabled(!sendEnabled);
         bool const sendClicked = ImGui::Button("Send");
@@ -77,7 +82,7 @@ namespace gladius::ui
         ImGui::End();
         m_expandedOpen = open;
 
-        result.sendRequested = sendClicked || chordPressed;
+        result.sendRequested = sendClicked || submitState.submitRequested;
         m_lastExpandedFocused = result.focused;
         return result;
     }

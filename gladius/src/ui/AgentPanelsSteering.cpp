@@ -53,6 +53,9 @@ namespace gladius::ui
 {
     void AgentPanels::submitComposer()
     {
+        // Recorded before the draft is consumed: a prompt the user sent is worth recalling even
+        // when a run is already active and the text becomes a steering message.
+        recordPromptHistory(m_prompt.draft());
         if (m_running.load())
         {
             queueSteer();

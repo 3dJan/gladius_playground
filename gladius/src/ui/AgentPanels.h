@@ -71,6 +71,9 @@ namespace gladius
 
 namespace gladius::ui
 {
+    /// @brief How many submitted prompts the composer history keeps
+    constexpr std::size_t PROMPT_HISTORY_LIMIT = 10;
+
     /// @brief Decodes PNG, JPEG, or other supported image bytes into tightly-packed RGBA8 pixels.
     [[nodiscard]] bool decodeImageToRgba(std::vector<std::byte> const & imageBytes,
                                            std::vector<unsigned char> & rgbaOut,
@@ -344,6 +347,10 @@ namespace gladius::ui
         [[nodiscard]] std::vector<float> measureIdleButtonWidths() const;
         void renderStatusLine();
         void renderControlRow();
+        /// @brief Keeps the newest submitted prompts, newest first, capped at PROMPT_HISTORY_LIMIT
+        void recordPromptHistory(std::string const & prompt);
+        /// @brief History icon button of the idle tool row and its prompt popup
+        void renderPromptHistoryButton();
         /// @brief Square icon button that matches the composer toolbar's buttons
         [[nodiscard]] bool iconButton(char const * icon, char const * tooltip);
         void clearSession();
@@ -392,7 +399,6 @@ namespace gladius::ui
         [[nodiscard]] float leadingControlsWidth();
         void renderFooter();
         void attachClipboardImage();
-        void insertClipboardOrFileImageIntoDocument();
         void renderPendingAttachments();
         /// @brief Model and fallback pickers, or the setup action while nothing is selectable
         void renderModelCombos(PromptInput::ToolbarLayout const & layout, int row);
@@ -592,6 +598,8 @@ namespace gladius::ui
         /// @brief Profile id (or kImageCredentialRequest) the open browser credential form belongs to
         std::string m_credentialRequestId;
         PromptInput m_prompt;
+        /// @brief Last submitted prompts, newest first, restored with the session state
+        std::vector<std::string> m_promptHistory;
         std::size_t m_nextAttachmentId = 1;
 
         std::string m_streamingBuffer;

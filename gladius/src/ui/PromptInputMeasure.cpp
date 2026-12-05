@@ -15,7 +15,8 @@ namespace gladius::ui
 {
     float PromptInput::trailingToolbarWidth() const noexcept
     {
-        return m_config.iconButtonSize * 2.f + ImGui::GetStyle().ItemSpacing.x;
+        return m_config.iconButtonSize * 2.f + ImGui::GetStyle().ItemSpacing.x +
+               m_config.trailingMargin;
     }
     float PromptInput::cardOuterWidth() const
     {
@@ -63,7 +64,8 @@ namespace gladius::ui
                                                       m_config.leadingToolbarWidth,
                                                       m_config.minComboWidth,
                                                       ImGui::GetStyle().ItemSpacing.x,
-                                                      m_extraToolbarRows)
+                                                      m_extraToolbarRows,
+                                                      m_config.trailingMargin)
                                    .rowCount,
                                  m_config.cardPadding,
                                  kSeparatorThickness,
@@ -88,13 +90,13 @@ namespace gladius::ui
     {
         CardMetrics metrics;
         float const innerWidth = innerFieldWidth();
-        ToolbarLayout const layout
-          = computeToolbarLayout(innerWidth,
-                                 m_config.iconButtonSize,
-                                 m_config.leadingToolbarWidth,
-                                 m_config.minComboWidth,
-                                 ImGui::GetStyle().ItemSpacing.x,
-                                 m_extraToolbarRows);
+        ToolbarLayout const layout = computeToolbarLayout(innerWidth,
+                                                          m_config.iconButtonSize,
+                                                          m_config.leadingToolbarWidth,
+                                                          m_config.minComboWidth,
+                                                          ImGui::GetStyle().ItemSpacing.x,
+                                                          m_extraToolbarRows,
+                                                          m_config.trailingMargin);
         metrics.toolbarRows = layout.rowCount;
         metrics.attachmentsHeight = attachmentStripHeight(attachmentCount);
 
@@ -136,11 +138,13 @@ namespace gladius::ui
                                                                  float leadingWidth,
                                                                  float minComboWidth,
                                                                  float itemSpacingX,
-                                                                 int extraRows)
+                                                                 int extraRows,
+                                                                 float trailingMargin)
     {
         ToolbarLayout layout;
         layout.innerWidth = innerWidth;
-        layout.hostWidth = std::max(0.f, innerWidth - (iconButtonSize * 2.f + itemSpacingX));
+        layout.hostWidth = std::max(
+          0.f, innerWidth - (iconButtonSize * 2.f + itemSpacingX + std::max(0.f, trailingMargin)));
         layout.leadingWidth = leadingWidth;
         layout.iconButtonWidth = iconButtonSize;
         layout.drawLeading = true;

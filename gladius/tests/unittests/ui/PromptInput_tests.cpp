@@ -269,6 +269,27 @@ namespace gladius::ui::tests
         EXPECT_TRUE(onePointNarrower.wrapped);
     }
 
+    TEST(ComputeToolbarLayout, TrailingMargin_ReservesSpaceForTheSubmitButton)
+    {
+        PromptInput::Config const config;
+
+        auto const withoutMargin = PromptInput::computeToolbarLayout(500.f,
+                                                                     config.iconButtonSize,
+                                                                     config.leadingToolbarWidth,
+                                                                     config.minComboWidth,
+                                                                     kItemSpacingX);
+        auto const withMargin = PromptInput::computeToolbarLayout(500.f,
+                                                                  config.iconButtonSize,
+                                                                  config.leadingToolbarWidth,
+                                                                  config.minComboWidth,
+                                                                  kItemSpacingX,
+                                                                  0,
+                                                                  8.f);
+
+        // The margin comes off the host width so combos can never slide under the shifted pair.
+        EXPECT_FLOAT_EQ(withoutMargin.hostWidth - withMargin.hostWidth, 8.f);
+    }
+
     TEST(ComputeComboWidth, NarrowHostWidth_FallsBackToOnePixel)
     {
         EXPECT_GT(PromptInput::computeComboWidth(10.f, 70.f, 12.f), 0.f);

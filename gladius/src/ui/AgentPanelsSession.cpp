@@ -85,6 +85,41 @@ namespace gladius::ui
             in.read(reinterpret_cast<char *>(bytes.data()), size);
             return bytes;
         }
+
+        nlohmann::json promptHistoryToJson(std::vector<std::string> const & history)
+        {
+            nlohmann::json array = nlohmann::json::array();
+            for (auto const & prompt : history)
+            {
+                array.push_back(prompt);
+            }
+            return array;
+        }
+
+        void promptHistoryFromJson(nlohmann::json const & state, std::vector<std::string> & history)
+        {
+            history.clear();
+            if (!state.is_array())
+            {
+                return;
+            }
+            for (auto const & entry : state)
+            {
+                if (history.size() == PROMPT_HISTORY_LIMIT)
+                {
+                    break;
+                }
+                if (!entry.is_string())
+                {
+                    continue;
+                }
+                std::string prompt = entry.get<std::string>();
+                if (!prompt.empty())
+                {
+                    history.push_back(std::move(prompt));
+                }
+            }
+        }
     } // namespace
 
     bool AgentPanels::attachImageFile(std::filesystem::path const & path)
@@ -149,14 +184,20 @@ namespace gladius::ui
                 }
             }
             nlohmann::json designGraphJson = uiGraph().toJson();
-            nlohmann::json state = {
-              {"version", 1},
-              {"designGraph", std::move(designGraphJson)},
-              {"conversation", std::move(conversationJson)},
-              {"todos", uiTodos().toJson()},
-              {"traceHistory", std::move(traceHistoryJson)}};
+            nlohmann::json state = {{"version", 1},
+                                    {"designGraph", std::move(designGraphJson)},
+                                    {"conversation", std::move(conversationJson)},
+                                    {"todos", uiTodos().toJson()},
+                                    {"promptHistory", promptHistoryToJson(m_promptHistory)},
+                                    {"traceHistory", std::move(traceHistoryJson)}};
             constexpr std::size_t kMaxEmbeddedMetadataBytes = 2u * 1024u * 1024u;
             std::string dumped = state.dump();
+            if (dumped.size() > kMaxEmbeddedMetadataBytes)
+            {
+                // Prompt history is a convenience; the conversation is the session. Drop it first.
+                state.erase("promptHistory");
+                dumped = state.dump();
+            }
             if (dumped.size() > kMaxEmbeddedMetadataBytes)
             {
                 if (state["designGraph"].is_object())
@@ -202,6 +243,7 @@ namespace gladius::ui
             state["designGraph"] = uiGraph().toJson();
             state["conversation"] = m_conversation.toJson();
             state["todos"] = uiTodos().toJson();
+            state["promptHistory"] = promptHistoryToJson(m_promptHistory);
             {
                 std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
                 state["traceHistory"] = m_sessionTraceHistory.toJson();
@@ -233,6 +275,7 @@ namespace gladius::ui
         m_todos.clear();
         m_checkpoints.clear();
         m_activityLog.clear();
+        m_promptHistory.clear();
         m_lastError.clear();
         m_lastProviderError = {};
         m_pendingLimitKind.reset();
@@ -307,6 +350,10 @@ namespace gladius::ui
                 std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
                 m_sessionTraceHistory.fromJson(state["traceHistory"]);
             }
+            if (state.contains("promptHistory"))
+            {
+                promptHistoryFromJson(state["promptHistory"], m_promptHistory);
+            }
         }
         catch (...)
         {
@@ -355,6 +402,10 @@ namespace gladius::ui
             {
                 std::lock_guard<std::mutex> lock(m_traceHistoryMutex);
                 m_sessionTraceHistory.fromJson(state["traceHistory"]);
+            }
+            if (state.contains("promptHistory"))
+            {
+                promptHistoryFromJson(state["promptHistory"], m_promptHistory);
             }
             m_uiGraph = m_graph;
             m_uiTodos = m_todos;

@@ -22,12 +22,20 @@ namespace gladius::ui
             return color;
         }
 
-        /// @brief Soft fill for the submit button; alpha keeps it subordinate to the field
-        ImVec4 accentTint(float alpha = 0.16f)
+        /// @brief Primary-action blue of the submit button
+        ImVec4 submitBlue()
         {
-            ImVec4 color = ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab);
-            color.w = alpha;
-            return color;
+            return {0.16f, 0.42f, 0.82f, 1.f};
+        }
+
+        ImVec4 submitBlueHovered()
+        {
+            return {0.22f, 0.50f, 0.92f, 1.f};
+        }
+
+        ImVec4 submitBlueActive()
+        {
+            return {0.10f, 0.32f, 0.66f, 1.f};
         }
     } // namespace
 
@@ -88,7 +96,6 @@ namespace gladius::ui
     {
         RenderResult result;
         ImGuiStyle const & style = ImGui::GetStyle();
-        bool const chordPressed = m_lastInlineFocused && sendEnabled && isSendChordPressed();
         float const rowHeight = toolbarHeight();
         float const cardHeight = metrics.cardHeight > 0.f
                                    ? metrics.cardHeight
@@ -130,9 +137,13 @@ namespace gladius::ui
                                                     m_config.placeholder);
             }
 
+            PromptSubmitState submitState{sendEnabled, false};
             ImGui::InputTextMultiline("##field",
                                       &m_draft,
-                                      ImVec2(innerWidth, metrics.fieldHeight));
+                                      ImVec2(innerWidth, metrics.fieldHeight),
+                                      ImGuiInputTextFlags_CallbackAlways,
+                                      promptEnterCallback,
+                                      &submitState);
             result.focused = ImGui::IsItemFocused();
             if (result.focused)
             {
@@ -156,7 +167,8 @@ namespace gladius::ui
                                                         m_config.leadingToolbarWidth,
                                                         m_config.minComboWidth,
                                                         style.ItemSpacing.x,
-                                                        m_extraToolbarRows);
+                                                        m_extraToolbarRows,
+                                                        m_config.trailingMargin);
 
             for (int row = 0; row < layout.rowCount; ++row)
             {
@@ -190,6 +202,10 @@ namespace gladius::ui
                 ImGui::SameLine();
                 ImGui::SetCursorPosX(contentMaxX - trailingToolbarWidth());
 
+                // Square icon buttons: the theme's horizontal frame padding would leave the glyph
+                // no room, and ImGui then left-aligns it inside the padded text rect.
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.f, style.FramePadding.y));
+
                 if (ImGui::Button(m_expandedOpen ? ICON_FA_WINDOW_MINIMIZE
                                                  : ICON_FA_WINDOW_MAXIMIZE,
                                   ImVec2(m_config.iconButtonSize, rowHeight)))
@@ -206,19 +222,20 @@ namespace gladius::ui
                 ImGui::BeginDisabled(!sendEnabled);
                 // The submit button is the one accent-coloured control of the footer: it marks the
                 // primary action without needing a text label.
-                ImGui::PushStyleColor(ImGuiCol_Button, transparent(accentTint()));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, accentTint());
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, accentTint(0.95f));
+                ImGui::PushStyleColor(ImGuiCol_Button, submitBlue());
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, submitBlueHovered());
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, submitBlueActive());
                 bool const sendClicked
                   = ImGui::Button(ICON_FA_PAPER_PLANE, ImVec2(m_config.iconButtonSize, rowHeight));
                 ImGui::PopStyleColor(3);
                 if (ImGui::IsItemHovered())
                 {
-                    ImGui::SetTooltip("%s", sendChordHelp());
+                    ImGui::SetTooltip("%s", sendKeyHelp());
                 }
                 ImGui::EndDisabled();
+                ImGui::PopStyleVar();
 
-                result.sendRequested = sendClicked || chordPressed;
+                result.sendRequested = sendClicked || submitState.submitRequested;
             }
         }
 
@@ -232,6 +249,18 @@ namespace gladius::ui
     }
 
     std::string PromptInput::consumeDraft()
+    {
+        clearActiveFieldState();
+        return takeDraft();
+    }
+
+    void PromptInput::replaceDraft(std::string draft)
+    {
+        clearActiveFieldState();
+        m_draft = std::move(draft);
+    }
+
+    void PromptInput::clearActiveFieldState()
     {
         // While focused, InputText owns a private copy of the text and re-applies it to
         // our buffer, so the submitted prompt must be dropped from there as well.
@@ -248,8 +277,6 @@ namespace gladius::ui
         {
             g.InputTextDeactivatedState.ID = 0;
         }
-
-        return takeDraft();
     }
 
 } // namespace gladius::ui

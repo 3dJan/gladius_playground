@@ -105,34 +105,6 @@ namespace gladius::ui
         return true;
     }
 
-    void AgentPanels::insertClipboardOrFileImageIntoDocument()
-    {
-        if (m_document == nullptr)
-        {
-            return;
-        }
-        char const * filters[] = {"*.png", "*.jpg", "*.jpeg"};
-        char const * selected =
-          tinyfd_openFileDialog("Insert Image Into 3MF Document", "", 3, filters, "Image files", 0);
-        if (selected == nullptr)
-        {
-            return;
-        }
-        try
-        {
-            (void) m_document->addImageStackResource(selected);
-            m_document->markFileAsChanged();
-            if (m_onDocumentModified)
-            {
-                m_onDocumentModified();
-            }
-        }
-        catch (std::exception const & ex)
-        {
-            m_lastError = std::string("Failed to insert image: ") + ex.what();
-        }
-    }
-
     void AgentPanels::renderPendingAttachments()
     {
         auto openInViewer = [this](PendingImageAttachment const & attachment)

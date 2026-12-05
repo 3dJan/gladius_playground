@@ -31,6 +31,18 @@ namespace gladius::ui
             return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.f;
         }
 
+        /// @brief Removes leading and trailing whitespace
+        std::string trimmed(std::string const & text)
+        {
+            auto const first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+            {
+                return {};
+            }
+            auto const last = text.find_last_not_of(" \t\r\n");
+            return text.substr(first, last - first + 1);
+        }
+
         /// @brief Banner continue button with its explanation tooltip
         bool limitContinueButton(char const * label, char const * tooltip)
         {
@@ -60,7 +72,7 @@ namespace gladius::ui
     {
         float const size = measureControlRowHeight();
         // Attach-image, image-URL and paste-image come from renderImageControls; the rest of the
-        // idle tool row lives in renderControlRow (clear, insert-image, stats, settings).
+        // idle tool row lives in renderControlRow (clear, history, stats, settings).
         return {size, size, size, size, size, size, size};
     }
 
@@ -123,6 +135,7 @@ namespace gladius::ui
         config.minHeight = fontSize * composerMinHeight;
         config.maxHeight = fontSize * 8.f;
         config.iconButtonSize = fontSize * sendButtonSize;
+        config.trailingMargin = fontSize * 0.60f;
         config.attachmentThumbSize = fontSize * 2.1f;
         config.placeholder = "Ask for a change...";
         config.cardPadding = std::max(4.f, fontSize * 0.30f);
@@ -200,7 +213,12 @@ namespace gladius::ui
     bool AgentPanels::iconButton(char const * icon, char const * tooltip)
     {
         float const size = std::max(measureControlRowHeight(), minTouchTargetHeight());
+        // A square icon button cannot afford the theme's horizontal frame padding: the padded text
+        // rect becomes narrower than the glyph and ImGui left-aligns it instead of centering it.
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                            ImVec2(0.f, ImGui::GetStyle().FramePadding.y));
         bool const clicked = ImGui::Button(icon, ImVec2(size, size));
+        ImGui::PopStyleVar();
         if (ImGui::IsItemHovered())
         {
             ImGui::SetTooltip("%s", tooltip);
@@ -579,11 +597,7 @@ namespace gladius::ui
             clearSession();
         }
         ImGui::SameLine();
-        if (iconButton(ICON_FA_FILE_IMPORT,
-                       "Insert a picked image as a document resource"))
-        {
-            insertClipboardOrFileImageIntoDocument();
-        }
+        renderPromptHistoryButton();
         ImGui::SameLine();
         // Reference images attach to the next prompt. They live on this row so the composer card
         // stays a single chat field, the way the draft has it.
@@ -598,6 +612,60 @@ namespace gladius::ui
         {
             m_showSettings = !m_showSettings;
         }
+    }
+
+    void AgentPanels::recordPromptHistory(std::string const & prompt)
+    {
+        std::string const entry = trimmed(prompt);
+        if (entry.empty())
+        {
+            return;
+        }
+        // Re-sending an older prompt moves it to the front instead of duplicating it.
+        auto const existing = std::find(m_promptHistory.begin(), m_promptHistory.end(), entry);
+        if (existing != m_promptHistory.end())
+        {
+            m_promptHistory.erase(existing);
+        }
+        m_promptHistory.insert(m_promptHistory.begin(), entry);
+        if (m_promptHistory.size() > PROMPT_HISTORY_LIMIT)
+        {
+            m_promptHistory.resize(PROMPT_HISTORY_LIMIT);
+        }
+    }
+
+    void AgentPanels::renderPromptHistoryButton()
+    {
+        if (iconButton(ICON_FA_HISTORY, "Previous prompts"))
+        {
+            ImGui::OpenPopup("##promptHistory");
+        }
+        if (!ImGui::BeginPopup("##promptHistory"))
+        {
+            return;
+        }
+        if (m_promptHistory.empty())
+        {
+            ImGui::TextDisabled("No prompts sent yet");
+        }
+        constexpr std::size_t labelChars = 60;
+        for (std::size_t i = 0; i < m_promptHistory.size(); ++i)
+        {
+            auto const & prompt = m_promptHistory[i];
+            std::string const label = agentText::historyLabel(prompt, labelChars);
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(label.c_str()))
+            {
+                m_prompt.replaceDraft(prompt);
+                ImGui::CloseCurrentPopup();
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("%s", agentText::historyLabel(prompt, 400).c_str());
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndPopup();
     }
 
     void AgentPanels::renderConfirmation()

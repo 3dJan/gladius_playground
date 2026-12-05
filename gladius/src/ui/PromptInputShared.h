@@ -11,13 +11,42 @@
 
 namespace gladius::ui
 {
-    /// @brief True when the prompt send chord (Ctrl/Cmd+Enter) went down this frame
-    inline bool isSendChordPressed()
+    /// @brief Per-field state shared between a prompt field and its InputText callback
+    struct PromptSubmitState
     {
-        ImGuiIO const & io = ImGui::GetIO();
-        return (io.KeyCtrl || io.KeySuper)
-          && (ImGui::IsKeyPressed(ImGuiKey_Enter, false)
-              || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
+        /// @brief False while sending is not allowed; Enter then keeps its newline
+        bool sendEnabled = false;
+        /// @brief Set by the callback when Enter asked for a submit
+        bool submitRequested = false;
+    };
+
+    /**
+     * @brief InputText callback: Enter submits the prompt, Shift+Enter inserts a newline.
+     * @details The multiline field has already inserted the newline when the callback runs, so
+     *          the caret's newline is removed again before the draft is submitted.
+     */
+    inline int promptEnterCallback(ImGuiInputTextCallbackData * data)
+    {
+        if (data->EventFlag != ImGuiInputTextFlags_CallbackAlways)
+        {
+            return 0;
+        }
+        auto & state = *static_cast<PromptSubmitState *>(data->UserData);
+        if (!state.sendEnabled || ImGui::GetIO().KeyShift)
+        {
+            return 0;
+        }
+        if (!ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+            !ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))
+        {
+            return 0;
+        }
+        if (data->CursorPos > 0 && data->Buf[data->CursorPos - 1] == '\n')
+        {
+            data->DeleteChars(data->CursorPos - 1, 1);
+        }
+        state.submitRequested = true;
+        return 0;
     }
 
     /// @brief Mean glyph width of a representative sentence, for soft-wrap estimation
@@ -33,10 +62,10 @@ namespace gladius::ui
         return referenceWidth / static_cast<float>(PromptInput::countUtf8Characters(reference));
     }
 
-    /// @brief Chord hint shown next to the prompt fields
-    inline constexpr char const * sendChordHelp()
+    /// @brief Key hint shown next to the prompt fields
+    inline constexpr char const * sendKeyHelp()
     {
-        return "Ctrl/Cmd+Enter sends";
+        return "Enter sends, Shift+Enter adds a line";
     }
 
     /// @brief Reads a whole file into outContent, capped at maxBytes; returns bytes read

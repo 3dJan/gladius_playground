@@ -40,6 +40,8 @@ namespace gladius::ui
             float cardRounding = 8.f;
             /// @brief Edge of the square icon buttons in the toolbar (expand, submit)
             float iconButtonSize = 30.f;
+            /// @brief Gap between the submit button and the card's inner right edge
+            float trailingMargin = 4.f;
             /// @brief Edge of the attachment thumbnails drawn above the toolbar
             float attachmentThumbSize = 34.f;
             /// @brief Width the host reserves at the toolbar start for its own leading controls
@@ -121,6 +123,13 @@ namespace gladius::ui
 
         /// @brief Replaces the current draft (used by file import and restore)
         void setDraft(std::string draft);
+
+        /**
+         * @brief Replaces the draft and drops the focused field's private text state.
+         * @details Loading a history entry while the field is focused must not let ImGui write
+         *          the old text back over the restored prompt.
+         */
+        void replaceDraft(std::string draft);
         [[nodiscard]] std::string const & draft() const noexcept
         {
             return m_draft;
@@ -230,13 +239,15 @@ namespace gladius::ui
          * @brief Splits a toolbar row into the host's leading controls, its combos and the
          *        expand/submit buttons, wrapping the combos to a second row when they do not fit.
          * @param extraRows Rows the host draws before the combo row and that need their own height
+         * @param trailingMargin Gap reserved between the submit button and the inner right edge
          */
         static ToolbarLayout computeToolbarLayout(float innerWidth,
                                                   float iconButtonSize,
                                                   float leadingWidth,
                                                   float minComboWidth,
                                                   float itemSpacingX,
-                                                  int extraRows = 0);
+                                                  int extraRows = 0,
+                                                  float trailingMargin = 0.f);
 
         /// @brief Card height from the field height plus the card chrome
         static float computeCardHeight(float fieldHeight,
@@ -299,6 +310,9 @@ namespace gladius::ui
 
         /// @brief Width the expand and submit buttons occupy at the toolbar end
         [[nodiscard]] float trailingToolbarWidth() const noexcept;
+
+        /// @brief Drops the focused field's private text copy and its deactivation snapshot
+        void clearActiveFieldState();
 
         /// @brief Width of the remove button drawn beside one attachment thumbnail
         [[nodiscard]] float attachmentRemoveButtonWidth() const;

@@ -28,6 +28,8 @@ namespace gladius::ui::tests
         struct CardFrameFacts
         {
             PromptInput::CardMetrics metrics;
+            PromptInput::RenderResult result;
+            ImVec2 fieldMin;
             ImVec2 fieldSize;
             /// @brief Row index, usable combo width and row host width per submitted combo
             struct ComboFacts
@@ -90,6 +92,24 @@ namespace gladius::ui::tests
                 return m_facts;
             }
 
+            /// @brief Renders a single frame so callers can feed input events between frames
+            CardFrameFacts const & renderFrame(PromptInput & prompt, bool sendEnabled = true)
+            {
+                renderOnce(prompt, sendEnabled);
+                return m_facts;
+            }
+
+            /// @brief Clicks at pos so the item under it becomes active
+            void clickAt(ImVec2 pos, PromptInput & prompt, bool sendEnabled = true)
+            {
+                ImGuiIO & io = ImGui::GetIO();
+                io.AddMousePosEvent(pos.x, pos.y);
+                io.AddMouseButtonEvent(0, true);
+                renderOnce(prompt, sendEnabled);
+                io.AddMouseButtonEvent(0, false);
+                renderOnce(prompt, sendEnabled);
+            }
+
           private:
             void renderOnce(PromptInput & prompt, bool sendEnabled)
             {
@@ -105,6 +125,7 @@ namespace gladius::ui::tests
 
                 PromptInput::SlotRenderer const attachments = [this](float) {
                     // The slot runs directly after the text field, so the item rect is the field.
+                    m_facts.fieldMin = ImGui::GetItemRectMin();
                     m_facts.fieldSize = ImGui::GetItemRectSize();
                 };
 
@@ -175,7 +196,8 @@ namespace gladius::ui::tests
                         }
                     };
 
-                (void) prompt.renderCard(m_facts.metrics, attachments, toolbar, sendEnabled);
+                m_facts.result =
+                  prompt.renderCard(m_facts.metrics, attachments, toolbar, sendEnabled);
                 ImGui::End();
                 ImGui::Render();
 
@@ -352,5 +374,43 @@ namespace gladius::ui::tests
         EXPECT_GT(longFacts.metrics.cardHeight, shortFacts.metrics.cardHeight);
         EXPECT_LE(longFacts.metrics.fieldHeight, longPrompt.config().maxHeight);
         EXPECT_GE(longFacts.fieldSize.x, 40.f);
+    }
+    TEST_F(PromptCardFixture, RenderCard_EnterPressed_SendsWithoutTrailingNewline)
+    {
+        CardFrame frame(420.f);
+        PromptInput prompt;
+        CardFrameFacts const & settled = frame.render(prompt);
+        ImVec2 const fieldCenter(settled.fieldMin.x + settled.fieldSize.x * 0.5f,
+                                 settled.fieldMin.y + settled.fieldSize.y * 0.5f);
+        frame.clickAt(fieldCenter, prompt);
+
+        ImGuiIO & io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        CardFrameFacts const & enterFrame = frame.renderFrame(prompt);
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+
+        EXPECT_TRUE(enterFrame.result.sendRequested);
+        // The newline the field inserted for Enter is removed again before submitting.
+        EXPECT_TRUE(prompt.draft().empty());
+    }
+
+    TEST_F(PromptCardFixture, RenderCard_ShiftEnterPressed_KeepsNewlineAndDoesNotSend)
+    {
+        CardFrame frame(420.f);
+        PromptInput prompt;
+        CardFrameFacts const & settled = frame.render(prompt);
+        ImVec2 const fieldCenter(settled.fieldMin.x + settled.fieldSize.x * 0.5f,
+                                 settled.fieldMin.y + settled.fieldSize.y * 0.5f);
+        frame.clickAt(fieldCenter, prompt);
+
+        ImGuiIO & io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        CardFrameFacts const & enterFrame = frame.renderFrame(prompt);
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        io.AddKeyEvent(ImGuiMod_Shift, false);
+
+        EXPECT_FALSE(enterFrame.result.sendRequested);
+        EXPECT_EQ(prompt.draft(), "\n");
     }
 } // namespace gladius::ui::tests
