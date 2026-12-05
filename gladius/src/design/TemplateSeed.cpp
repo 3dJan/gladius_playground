@@ -2,11 +2,41 @@
 
 #include "../Document.h"
 #include "../FileSystemUtils.h"
+#include "../io/3mf/ResourceIdUtil.h"
+#include "../nodes/BuildItem.h"
 
 #include <thread>
 
 namespace gladius::design
 {
+    namespace
+    {
+        /// @brief Resets every build item transform to identity so seeded geometry is centred on
+        ///        the origin and passes the +/-50mm evaluation-domain gate.
+        void resetBuildItemTransforms(Document * document)
+        {
+            if (!document)
+            {
+                return;
+            }
+            document->update3mfModel();
+            auto const model = document->get3mfModel();
+            if (!model)
+            {
+                return;
+            }
+            auto const buildItems = model->GetBuildItems();
+            while (buildItems->MoveNext())
+            {
+                auto const item = buildItems->GetCurrent();
+                Lib3MF::sTransform identity{};
+                io::setTransformToIdentity(identity);
+                item->SetObjectTransform(identity);
+            }
+            document->updateDocumentFrom3mfModel();
+        }
+    } // namespace
+
     TemplateSeedResult seedVolumetricTemplate(Document * document,
                                               std::chrono::milliseconds timeout)
     {
@@ -42,6 +72,10 @@ namespace gladius::design
 
         result.error = document->getLoadingError();
         result.success = result.error.empty();
+        if (result.success)
+        {
+            resetBuildItemTransforms(document);
+        }
         return result;
     }
 }
