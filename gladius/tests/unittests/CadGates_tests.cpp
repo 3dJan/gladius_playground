@@ -104,6 +104,29 @@ namespace gladius::design::tests
         EXPECT_DOUBLE_EQ(result.evidence.at("headroomMm").get<double>(), 10.0);
     }
 
+    TEST(TemplateSeed_BuildItemTransforms, SeededTemplate_ResetsEveryTransformToIdentity)
+    {
+        // Arrange: a document holding the volumetric template, whose build item carries a
+        // non-identity placement that would push the geometry outside the evaluation domain
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document doc(logger);
+        doc.newModel();
+
+        // Act
+        auto const seed = design::seedVolumetricTemplate(&doc);
+
+        // Assert: every build item sits at the identity transform, centred on the origin
+        ASSERT_TRUE(seed.success) << seed.error;
+        auto const & items = doc.getBuildItems();
+        ASSERT_FALSE(items.empty());
+        for (auto const & item : items)
+        {
+            auto const expected = nodes::Matrix4x4{
+              {{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}}};
+            EXPECT_EQ(item.getTransform(), expected) << "Build item " << item.getName() << " is not identity";
+        }
+    }
+
     // --- Geometry presence ---------------------------------------------------
 
     TEST(CadGates_GeometryPresence, DegenerateBounds_FailsAsNoInteriorVolume)
