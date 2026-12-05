@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ManufacturingRules.h"
 #include "Renderability.h"
 #include "TodoStore.h"
 
@@ -82,6 +83,8 @@ namespace gladius::design
         DesignGraph const * graph = nullptr;
         Configuration const * configuration = nullptr;
         std::size_t maxFlatNodes = kDefaultFlatNodeBudget;
+        /// @brief Shipped + user rule sets; when null, analysis falls back to legacy limits
+        design::ManufacturingRuleCatalog const * ruleCatalogue = nullptr;
     };
 
     /**
@@ -120,7 +123,8 @@ namespace gladius::design
       RenderabilityFacts const & facts,
       std::size_t maxFlatNodes = kDefaultFlatNodeBudget,
       std::function<GateResult(ChecklistEntry const &)> visualEvaluator = {},
-      std::function<GateResult(ChecklistEntry const &)> planeIntersectionEvaluator = {});
+      std::function<GateResult(ChecklistEntry const &)> planeIntersectionEvaluator = {},
+      design::ManufacturingRuleCatalog const * ruleCatalogue = nullptr);
 
 #if defined(GLADIUS_ENABLE_WEBGPU)
     /// @brief Asynchronous plane-intersection checklist gate for WebGPU/browser builds

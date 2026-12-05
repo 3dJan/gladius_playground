@@ -11,6 +11,7 @@
 #include "../nodes/Assembly.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <imgui.h>
 #include <string>
@@ -481,7 +482,7 @@ namespace gladius::ui
 
         int w = 0;
         int h = 0;
-        unsigned int const texId =
+        std::uintptr_t const texId =
           m_previewTexture ? m_previewTexture(key, variant.previewPng, w, h) : 0u;
         ImVec2 const thumbCenter(row.origin.x + radius + fontSize * 0.20f,
                                  row.origin.y + row.size().y * 0.42f);
@@ -601,9 +602,9 @@ namespace gladius::ui
 
         int w = 0;
         int h = 0;
-        unsigned int const texId = m_previewTexture
-                                     ? m_previewTexture(key, configuration.previewPng, w, h)
-                                     : 0u;
+        std::uintptr_t const texId = m_previewTexture
+                                       ? m_previewTexture(key, configuration.previewPng, w, h)
+                                       : 0u;
         float const radius = fontSize * 0.75f;
         ImVec2 const thumbCenter(row.origin.x + radius, row.origin.y + lineHeight * 0.60f);
         agentWidgets::drawCircularThumb(drawList, thumbCenter, radius, texId);
@@ -721,9 +722,9 @@ namespace gladius::ui
 
         int w = 0;
         int h = 0;
-        unsigned int const texId = m_previewTexture
-                                     ? m_previewTexture(key, checkpoint.previewPng, w, h)
-                                     : 0u;
+        std::uintptr_t const texId = m_previewTexture
+                                       ? m_previewTexture(key, checkpoint.previewPng, w, h)
+                                       : 0u;
         float const radius = fontSize * 0.68f;
         ImVec2 const thumbCenter(row.origin.x + radius, row.origin.y + row.size().y * 0.40f);
         agentWidgets::drawCircularThumb(drawList, thumbCenter, radius, texId);

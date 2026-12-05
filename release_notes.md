@@ -116,6 +116,13 @@
 - Removed the "Start fresh" control from the Design Agent. Resetting the design is what New Document
   does, and clearing the conversation is what "Clear session" does, so the extra toggle (and its
   mid-run template reseed) only caused accidental loss of work.
+- **Design without manufacturing constraints**: a new `unconstrained-default` rule set covers
+  concept designs that are not aimed at a machine yet. Every DfAM rule ships disabled, so no rule
+  can block `finish_design`, and the slice-based printability analysis is skipped entirely instead of
+  being measured and then ignored - geometry, bounding box, interface and visual gates still run.
+  Select it from the Manufacturing rules panel or with `set_manufacturing_process` and
+  `process: "unconstrained"`; `check_printability` reports `analysisSkipped` so an unmeasured model is
+  never mistaken for a clean one.
 - Added minimum viewport dimension validation to prevent edge cases with very small window sizes
 - MCP server over HTTP is now documented and wired up for agents: `.mcp.json` exposes a `gladius`
   `type: "http"` entry alongside the `gladius-stdio` fallback, VS Code tasks start the HTTP server

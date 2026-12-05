@@ -54,7 +54,7 @@ namespace gladius::design::tests
         auto const catalogue = buildBaselineRuleCatalogue();
 
         // Assert
-        EXPECT_EQ(catalogue.ruleSets().size(), 4u);
+        EXPECT_EQ(catalogue.ruleSets().size(), 5u);
         ASSERT_NE(catalogue.find("fdm-default"), nullptr);
         ASSERT_NE(catalogue.find("lpbf-default"), nullptr);
         ASSERT_NE(catalogue.find("sls-pa12-default"), nullptr);
@@ -64,12 +64,119 @@ namespace gladius::design::tests
         EXPECT_FALSE(catalogue.find("fdm-default")->isPowderBed());
     }
 
+    TEST(BuildBaselineRuleCatalogue, UnconstrainedSet_DisablesEveryRule)
+    {
+        // Arrange / Act
+        auto const catalogue = buildBaselineRuleCatalogue();
+        auto const * unconstrained = catalogue.find("unconstrained-default");
+
+        // Assert
+        ASSERT_NE(unconstrained, nullptr);
+        EXPECT_TRUE(unconstrained->isUnconstrained());
+        EXPECT_FALSE(unconstrained->isPowderBed());
+        ASSERT_EQ(unconstrained->rules.size(), 6u);
+        for (auto const & rule : unconstrained->rules)
+        {
+            EXPECT_FALSE(rule.enabled) << rule.id;
+        }
+    }
+
+    TEST(ManufacturingRuleCatalog, LoadDefaultCatalogue_ShippedJsonIncludesUnconstrainedSet)
+    {
+        // Arrange: the shipped JSON is the primary source; the embedded catalogue is only a fallback
+        ManufacturingRuleCatalog catalogue;
+
+        // Act
+        auto const shipped = catalogue.loadDefaultCatalogue();
+
+        // Assert
+        ASSERT_TRUE(shipped);
+        auto const * unconstrained = catalogue.find("unconstrained-default");
+        ASSERT_NE(unconstrained, nullptr);
+        EXPECT_TRUE(unconstrained->isUnconstrained());
+        EXPECT_TRUE(std::none_of(unconstrained->rules.begin(),
+                                 unconstrained->rules.end(),
+                                 [](RuleSpec const & r) { return r.enabled; }));
+    }
+
     TEST(RuleSetIdForProcess, KnownProcesses_MapToDefaultRuleSets)
     {
         EXPECT_STREQ(ruleSetIdForProcess(ManufacturingProcess::FDM), "fdm-default");
         EXPECT_STREQ(ruleSetIdForProcess(ManufacturingProcess::DMLS_AlSi10Mg), "lpbf-default");
         EXPECT_STREQ(ruleSetIdForProcess(ManufacturingProcess::SLS_PA12), "sls-pa12-default");
         EXPECT_STREQ(ruleSetIdForProcess(ManufacturingProcess::SLA), "sla-default");
+    }
+
+    TEST(RuleSetIdForProcess, UnconstrainedProcess_MapsToUnconstrainedRuleSet)
+    {
+        EXPECT_STREQ(ruleSetIdForProcess(ManufacturingProcess::None), "unconstrained-default");
+    }
+
+    TEST(ManufacturingProcessFromString, UnconstrainedAliases_ParseToNone)
+    {
+        EXPECT_EQ(manufacturingProcessFromString("unconstrained"), ManufacturingProcess::None);
+        EXPECT_EQ(manufacturingProcessFromString("NONE"), ManufacturingProcess::None);
+        EXPECT_EQ(manufacturingProcessFromString("design_only"), ManufacturingProcess::None);
+        EXPECT_EQ(manufacturingProcessFromString("free_form"), ManufacturingProcess::None);
+        EXPECT_EQ(toString(ManufacturingProcess::None), std::string{"unconstrained"});
+    }
+
+    TEST(DesignGraph, SetManufacturingProcess_Unconstrained_SelectsUnconstrainedRuleSet)
+    {
+        // Arrange
+        DesignGraph graph;
+        graph.setManufacturingProcess(ManufacturingProcess::FDM);
+        ASSERT_EQ(graph.ruleSetId(), "fdm-default");
+
+        // Act
+        graph.setManufacturingProcess(ManufacturingProcess::None);
+
+        // Assert
+        EXPECT_EQ(graph.ruleSetId(), "unconstrained-default");
+        EXPECT_FALSE(graph.ruleSetOverride().has_value());
+    }
+
+    TEST(ManufacturingRuleSet, UnconstrainedJsonRoundTrip_KeepsDisabledRules)
+    {
+        // Arrange
+        auto const catalogue = buildBaselineRuleCatalogue();
+        auto const * shipped = catalogue.find("unconstrained-default");
+        ASSERT_NE(shipped, nullptr);
+
+        // Act
+        ManufacturingRuleSet restored;
+        auto const json = shipped->toJson();
+        ASSERT_TRUE(restored.fromJson(json));
+
+        // Assert
+        EXPECT_TRUE(restored.isUnconstrained());
+        ASSERT_EQ(restored.rules.size(), shipped->rules.size());
+        for (std::size_t i = 0; i < restored.rules.size(); ++i)
+        {
+            EXPECT_FALSE(restored.rules[i].enabled);
+        }
+    }
+
+    TEST(EvaluateRules, UnconstrainedSet_EmitsNoFindingsForAnOversizedThinModel)
+    {
+        // Arrange: a model that would violate every process rule set
+        auto const catalogue = buildBaselineRuleCatalogue();
+        auto const * unconstrained = catalogue.find("unconstrained-default");
+        ASSERT_NE(unconstrained, nullptr);
+        ManufacturingReport report;
+        report.hasBounds = true;
+        report.withinBuildVolume = false;
+        report.hasSdfPlaneMetrics = true;
+        report.minWallThicknessMm = 0.05;
+        report.overhangRatio = 0.9;
+        report.maxBridgeLengthMm = 500.0;
+
+        // Act
+        auto const findings = evaluateRules(report, *unconstrained);
+
+        // Assert
+        EXPECT_TRUE(findings.empty());
+        EXPECT_FALSE(hasBlockingViolations(findings));
     }
 
     TEST(ManufacturingRuleCatalog, SaveUserOverrideThenLoad_RoundTripsLimitsAndSeverities)
@@ -119,7 +226,7 @@ namespace gladius::design::tests
         ASSERT_TRUE(reloaded.loadUserOverrides(file));
 
         // Assert
-        EXPECT_EQ(reloaded.ruleSets().size(), 5u);
+        EXPECT_EQ(reloaded.ruleSets().size(), 6u);
         ASSERT_NE(reloaded.find("my-custom-set"), nullptr);
         EXPECT_TRUE(reloaded.find("my-custom-set")->isPowderBed());
 

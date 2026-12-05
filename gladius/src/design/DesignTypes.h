@@ -335,6 +335,8 @@ namespace gladius::design
     /// @brief Target additive manufacturing process used to select printability defaults
     enum class ManufacturingProcess
     {
+        /// @brief Concept design: no manufacturing constraints are applied at all
+        None,
         FDM,
         DMLS_AlSi10Mg,
         SLS_PA12,
@@ -361,6 +363,8 @@ namespace gladius::design
     {
         switch (process)
         {
+        case ManufacturingProcess::None:
+            return "unconstrained";
         case ManufacturingProcess::FDM:
             return "fdm";
         case ManufacturingProcess::DMLS_AlSi10Mg:
@@ -380,6 +384,11 @@ namespace gladius::design
         for (char const c : str)
         {
             lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        if (lower == "unconstrained" || lower == "none" || lower == "design_only"
+            || lower == "free_form" || lower == "concept" || lower == "no_constraints")
+        {
+            return ManufacturingProcess::None;
         }
         if (lower == "dmls_alsi10mg" || lower == "dmls" || lower == "metal_am" || lower == "lpbf")
         {
@@ -401,6 +410,10 @@ namespace gladius::design
         PrintabilityLimits limits;
         switch (process)
         {
+        case ManufacturingProcess::None:
+            // Concept design never gates on these numbers; the defaults only keep the struct
+            // well-formed for tools that echo the active limits back to the caller.
+            break;
         case ManufacturingProcess::FDM:
             break;
         case ManufacturingProcess::DMLS_AlSi10Mg:

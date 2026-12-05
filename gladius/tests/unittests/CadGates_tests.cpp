@@ -655,4 +655,23 @@ namespace gladius::design::tests
         EXPECT_TRUE(generous.passed) << generous.message;
         EXPECT_EQ(generous.evidence.at("expectedNodeCount").get<std::size_t>(), count);
     }
+
+    TEST(ManufacturingGate, UnconstrainedRuleSet_PassesWithoutMeasuringPrintability)
+    {
+        // Arrange: a scene that would need real slice metrics, judged by a set with no rules
+        GatingHarness harness;
+        harness.seedRenderableScene();
+        auto catalogue = buildBaselineRuleCatalogue();
+        harness.graph.setManufacturingProcess(ManufacturingProcess::None);
+        RenderabilityFacts facts;
+        GateContext const context{facts, harness.document.get(), &harness.graph, nullptr, 0, &catalogue};
+
+        // Act
+        auto const result = evaluateGate(ChecklistKind::Manufacturing, context);
+
+        // Assert: nothing blocked, and the report says the metrics were deliberately not taken
+        EXPECT_TRUE(result.passed) << result.message;
+        EXPECT_FALSE(result.evidence.at("hasSdfPlaneMetrics").get<bool>());
+        EXPECT_TRUE(result.evidence.at("warnings").empty()) << result.evidence.dump();
+    }
 } // namespace gladius::design::tests

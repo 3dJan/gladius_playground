@@ -197,9 +197,15 @@ namespace gladius::design
         }
 
         /// @brief Runs the manufacturing analysis of a live document as a gate
-        GateResult checkManufacturing(Document & document, DesignGraph const & graph)
+        GateResult checkManufacturing(Document & document,
+                                      DesignGraph const & graph,
+                                      design::ManufacturingRuleCatalog const * ruleCatalogue)
         {
-            auto const report = ManufacturingValidator::analyzeDocument(document, graph);
+            // The gate has to judge against the same rule set the graph selected, otherwise a
+            // design with no constraints would still be blocked by the legacy default limits.
+            auto const ruleSet = design::ManufacturingValidator::resolveRuleSet(graph, ruleCatalogue);
+            auto const report =
+              design::ManufacturingValidator::analyzeDocument(document, graph, ruleSet.limits, &ruleSet);
             nlohmann::json evidence = report.toJson();
             if (!report.warnings.empty())
             {
@@ -434,7 +440,11 @@ namespace gladius::design
                   return GateResult::fail("Geometry metrics require a document and design graph",
                                           {{"measured", false}});
               }
-              auto const report = ManufacturingValidator::analyzeDocument(*context.document, *context.graph);
+              // This gate proves that solid volume exists, so it must measure it even for a rule
+              // set that skips the printability analysis entirely.
+              auto const measuringRuleSet = ruleSetFromLimits(PrintabilityLimits{});
+              auto const report =
+                ManufacturingValidator::analyzeDocument(*context.document, *context.graph, {}, &measuringRuleSet);
               if (!report.hasMeshMetrics && !report.hasSdfPlaneMetrics)
               {
                   return GateResult::fail(
@@ -478,7 +488,7 @@ namespace gladius::design
 
           case ChecklistKind::Manufacturing:
               return context.document != nullptr && context.graph != nullptr
-                       ? checkManufacturing(*context.document, *context.graph)
+                       ? checkManufacturing(*context.document, *context.graph, context.ruleCatalogue)
                        : GateResult::fail("No document to analyse for manufacturability", {{"measured", false}});
 
           case ChecklistKind::Interface:
@@ -504,7 +514,8 @@ namespace gladius::design
       RenderabilityFacts const & facts,
       std::size_t maxFlatNodes,
       std::function<GateResult(ChecklistEntry const &)> visualEvaluator,
-      std::function<GateResult(ChecklistEntry const &)> planeIntersectionEvaluator)
+      std::function<GateResult(ChecklistEntry const &)> planeIntersectionEvaluator,
+      design::ManufacturingRuleCatalog const * ruleCatalogue)
     {
         // The caller measured the facts once; every entry reuses them instead of probing the scene again.
         return [&graph,
@@ -513,14 +524,15 @@ namespace gladius::design
                 maxFlatNodes,
                 facts,
                 visualEvaluator,
-                planeIntersectionEvaluator](ChecklistEntry const & entry) {
+                planeIntersectionEvaluator,
+                ruleCatalogue](ChecklistEntry const & entry) {
             if (entry.kind == ChecklistKind::Visual && visualEvaluator)
             {
                 GateResult const result = visualEvaluator(entry);
                 return TodoStore::GateVerdict{
                   result.passed, result.message, std::move(result.evidence)};
             }
-            GateContext context{facts, document, &graph, &configuration, maxFlatNodes};
+            GateContext context{facts, document, &graph, &configuration, maxFlatNodes, ruleCatalogue};
             GateResult result = GateResult::fail("Checklist entry was not evaluated");
             if (entry.kind == ChecklistKind::Interface)
             {

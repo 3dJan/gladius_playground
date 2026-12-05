@@ -906,7 +906,8 @@ namespace gladius::design::detail
                                                 currentFacts,
                                                 kDefaultFlatNodeBudget,
                                                 visualEvaluator,
-                                                planeIntersectionEvaluator));
+                                                planeIntersectionEvaluator,
+                                                ctx.manufacturingRules));
                   if (!gaps.empty())
                   {
                       nlohmann::json json = nlohmann::json::array();
@@ -1129,18 +1130,30 @@ namespace gladius::design::detail
               res["success"] = true;
               res["process"] = toString(ctx.graph.manufacturingProcess());
               res["ruleSetId"] = ruleSet.id;
+              // "Not measured on purpose" must never read as "measured and clean".
+              res["analysisSkipped"] = ruleSet.isUnconstrained();
               res["blockingViolations"] = hasBlockingViolations(evaluateRules(report, ruleSet));
               return res;
           });
 
         registry.registerSyncTool(
           {"set_manufacturing_process",
-           "Set the target manufacturing process preset (fdm, dmls_alsi10mg, sls_pa12, sla) and optional printability limit overrides for validation and finish_design.",
+           "Set the target manufacturing process preset (fdm, dmls_alsi10mg, sls_pa12, sla) or 'unconstrained' for concept design with no DfAM limits, plus optional printability limit overrides for validation and finish_design.",
            {{"type", "object"},
             {"properties",
              {{"process",
                {{"type", "string"},
-                {"enum", {"fdm", "dmls_alsi10mg", "metal_am", "dmls", "sls_pa12", "sls", "sla"}}}},
+                {"enum",
+                 {"unconstrained",
+                  "none",
+                  "design_only",
+                  "fdm",
+                  "dmls_alsi10mg",
+                  "metal_am",
+                  "dmls",
+                  "sls_pa12",
+                  "sls",
+                  "sla"}}}},
               {"minWallThicknessMm", {{"type", "number"}}},
               {"maxOverhangAngleDeg", {{"type", "number"}}},
               {"maxUnsupportedOverhangRatio", {{"type", "number"}}},

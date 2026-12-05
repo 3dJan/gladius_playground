@@ -56,7 +56,7 @@ namespace gladius::design
     {
         std::string id;
         std::string displayName;
-        /// @brief Process family: "extrusion", "powder-bed", "vat"
+        /// @brief Process family: "extrusion", "powder-bed", "vat", "unconstrained"
         std::string family = "extrusion";
         PrintabilityLimits limits;
         std::vector<RuleSpec> rules;
@@ -70,6 +70,11 @@ namespace gladius::design
         [[nodiscard]] bool isPowderBed() const noexcept
         {
             return family == "powder-bed";
+        }
+        /// @brief Concept-design families carry no manufacturing constraints at all
+        [[nodiscard]] bool isUnconstrained() const noexcept
+        {
+            return family == "unconstrained";
         }
     };
 
@@ -130,8 +135,18 @@ namespace gladius::design
     /// @brief Parse a lowercase severity name; false when unknown
     bool ruleSeverityFromString(std::string const & text, RuleSeverity & out) noexcept;
 
+    /// @brief Id of the shipped rule set that applies no manufacturing constraints
+    inline constexpr char const kUnconstrainedRuleSetId[] = "unconstrained-default";
+
     /// @brief Embedded baseline rule sets used when the shipped JSON is unreachable
     [[nodiscard]] ManufacturingRuleCatalog buildBaselineRuleCatalogue();
+
+    /**
+     * @brief The concept-design rule set: every rule disabled, so nothing can block a design
+     * @details Shared by the baseline catalogue and by resolution when no catalogue is reachable, so
+     *          a graph that selected "no constraints" keeps that choice in headless runs too.
+     */
+    [[nodiscard]] ManufacturingRuleSet buildUnconstrainedRuleSet();
 
     /// @brief Map the legacy process enum onto its default rule set id
     [[nodiscard]] char const * ruleSetIdForProcess(ManufacturingProcess process) noexcept;

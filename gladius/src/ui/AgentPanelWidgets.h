@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <imgui.h>
 #include <vector>
 
@@ -109,12 +110,14 @@ namespace gladius::ui
 
         /**
          * @brief Draws a preview inside a circle, or an honest placeholder ring when there is none.
-         * @param textureId 0 when no preview bytes produced a texture
+         * @param textureId 0 when no preview bytes produced a texture. Carries a backend texture
+         *                  handle, so it must stay pointer-sized: narrowing it to 32 bits would
+         *                  hand the renderer a truncated pointer and crash inside the GPU driver.
          */
         void drawCircularThumb(ImDrawList & drawList,
                                ImVec2 center,
                                float radius,
-                               unsigned int textureId);
+                               std::uintptr_t textureId);
 
         /**
          * @brief Draws the quiet outlined pill that frames an inline status label.
