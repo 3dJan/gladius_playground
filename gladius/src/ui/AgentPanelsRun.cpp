@@ -475,7 +475,8 @@ namespace gladius::ui
                   agent::DesignSession session(*m_toolCtx,
                                                m_graph,
                                                m_todos,
-                                               m_document);
+                                               m_document,
+                                               m_document->getBackendRuntime());
                   session.setProviderFactory(
                     [&provider]() -> std::unique_ptr<agent::IAiProvider> {
                         return std::make_unique<SharedProvider>(provider);
