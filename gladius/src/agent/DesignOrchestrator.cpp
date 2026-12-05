@@ -6,6 +6,8 @@
 #if defined(GLADIUS_ENABLE_WEBGPU)
 #include "../webgpu/WebGPUComputeContext.h"
 #endif
+#include "../design/CadGates.h"
+#include "../design/DesignToolsInternal.h"
 #include "../design/InterfaceCompliance.h"
 #include "../design/LibraryExport.h"
 #include "../design/Renderability.h"
@@ -57,6 +59,23 @@ namespace gladius::agent
                 out.pop_back();
             }
             return out.empty() ? "component" : out;
+        }
+
+        /**
+         * @brief Best-effort bounds measurement for the checklist gate.
+         * @details Delegates to the document's blocking probe, which returns no result when no
+         *          backend runtime is attached (e.g. a headless agent session). In that case the
+         *          bounds gate fails closed rather than inventing a box: the placeholder build
+         *          volume is a camera-framing hint, not a measurement, and passing it as one would
+         *          fabricate gate evidence.
+         */
+        std::optional<compute::BoundsResult> measureBounds(Document * document)
+        {
+            if (document == nullptr)
+            {
+                return std::nullopt;
+            }
+            return document->computeModelBoundsBlocking();
         }
 
         std::string libraryCandidatesAsText(std::vector<design::LibraryRef> const & candidates)
@@ -324,6 +343,68 @@ namespace gladius::agent
         verdict.passed = true;
         verdict.action = OrchestratorAction::AcceptAndFreeze;
         return verdict;
+    }
+
+    std::string DesignOrchestrator::runScopedChecklistGate(ComponentTask const & task,
+                                                           std::size_t maxFlatNodes) const
+    {
+        // Deterministic entries can only be checked by the gate evaluator, which the leaf surface
+        // never exposes: without this step gate 4 of `evaluateComponent` fails every node forever
+        // and the scratch document is never merged into the target.
+        std::vector<design::ChecklistGap> const gaps =
+          m_todos.uncheckedDeterministicEntries(task.nodeId, /*includeGlobal=*/false);
+        if (gaps.empty())
+        {
+            return {};
+        }
+
+        // Prefer the target document: once the scratch geometry has been merged, the node's
+        // function lives there, and bounds measured on the scratch document are stale.
+        Document * factsDocument = m_targetDocument;
+        if (factsDocument == nullptr)
+        {
+            return design::detail::gapsAsText(gaps);
+        }
+        design::RenderabilityFacts facts =
+          design::collectRenderabilityFacts(factsDocument, measureBounds(factsDocument));
+
+        std::vector<design::ChecklistGap> failingGaps;
+        auto const configuration = m_graph.activeConfiguration();
+        for (auto const & gap : gaps)
+        {
+            design::GateResult result;
+            if (gap.kind == design::ChecklistKind::Interface)
+            {
+                // Only interface entries need a configuration; everything else evaluates directly.
+                if (configuration.has_value())
+                {
+                    result = design::checkScopedInterfaces(m_graph, *configuration, gap.scopeNodeId);
+                }
+                else
+                {
+                    result = design::GateResult::fail(
+                      "Interface checklist entries require an active configuration", {{"measured", false}});
+                }
+            }
+            else
+            {
+                design::GateContext context{facts, factsDocument, &m_graph,
+                                            configuration.has_value() ? &*configuration : nullptr,
+                                            maxFlatNodes, nullptr};
+                result = design::evaluateGate(gap.kind, context);
+            }
+
+            std::string reason;
+            if (result.passed)
+            {
+                m_todos.checkByGate(gap.todoId, gap.index, result.evidence, &reason);
+            }
+            else
+            {
+                failingGaps.push_back(gap);
+            }
+        }
+        return design::detail::gapsAsText(failingGaps);
     }
 
     LeafExecutionOutcome DesignOrchestrator::runLeafWithAgentLoop(
@@ -846,7 +927,22 @@ namespace gladius::agent
                 return result;
             }
 
+            // Deterministic checklist entries can only be proved by the gate evaluator, which the
+            // leaf surface does not expose. Run it here (post-merge, so facts measure the target
+            // document) so gate 4 of `evaluateComponent` can pass and the freeze/merge can happen.
+            std::string checklistGapText;
+            if (outcome.loopCompleted && outcome.scratchValidation.passed)
+            {
+                checklistGapText = runScopedChecklistGate(task, config.maxFlatNodesPerComponent);
+            }
+
             ComponentReviewVerdict verdict = evaluateComponent(task, outcome);
+            if (!verdict.passed && verdict.reason.find("Unchecked checklist entry") != std::string::npos
+                && !checklistGapText.empty())
+            {
+                // Surface the measured gate failures instead of the bare unchecked-entry message.
+                verdict.reason = "Unchecked checklist entries: " + checklistGapText;
+            }
             result.verdicts[nodeId] = verdict;
 
             if (verdict.passed)

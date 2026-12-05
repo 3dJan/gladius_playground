@@ -301,6 +301,12 @@ namespace gladius::compute
         float errorBound{std::numeric_limits<float>::quiet_NaN()};
         BoundsDiagnostics diagnostics{};
 
+        /// @brief True when the probe's measurement is a usable numeric extent.
+        [[nodiscard]] bool isNumeric() const
+        {
+            return modelBounds.has_value() && modelBounds->isFiniteOrdered();
+        }
+
         [[nodiscard]] bool isUsable() const noexcept
         {
             return status == BoundsResultStatus::Ready && authoritative &&

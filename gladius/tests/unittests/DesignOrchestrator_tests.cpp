@@ -453,4 +453,136 @@ namespace gladius::agent::tests
         // Assert: a cycle falls back to input order instead of dropping nodes
         EXPECT_EQ(ordered.size(), 2u);
     }
+
+    TEST(DesignOrchestrator_ScopedChecklistGate, PassingDeterministicEntry_IsCheckedByGateAndNodeFreezes)
+    {
+        // Arrange: a seeded target document plus one deterministic node-scoped entry that no
+        // leaf tool can check on its own. FlatNodeBudget is measurable without a live backend.
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Sphere");
+        auto const itemId = todos.addItem(
+          "Sphere checklist", "", {design::ChecklistEntry{.label = "Flattens within budget",
+                                                          .checked = false,
+                                                          .kind = design::ChecklistKind::FlatNodeBudget,
+                                                          .scopeNodeId = nodeId}});
+        ASSERT_FALSE(itemId.empty());
+
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(
+          [](ComponentTask const & task,
+             std::size_t,
+             std::string const &,
+             design::DesignGraph &,
+             design::TodoStore &,
+             io::CancellationToken const &)
+          { return makePassingOutcome(task.nodeId); });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, cfg, cancellation);
+
+        // Assert: the gate checked the entry, so review passed and the node froze without redesign.
+        ASSERT_TRUE(result.completed) << result.error;
+        EXPECT_EQ(result.subAgentRuns, 1u);
+        EXPECT_EQ(result.redesigns, 0u);
+        EXPECT_TRUE(graph.isNodeFrozen(nodeId));
+        bool const entryChecked = std::any_of(todos.items().begin(),
+                                              todos.items().end(),
+                                              [&](auto const & item) {
+                                                  return item.id == itemId
+                                                    && !item.checklist.empty() && item.checklist[0].checked;
+                                              });
+        EXPECT_TRUE(entryChecked);
+    }
+
+    TEST(DesignOrchestrator_ScopedChecklistGate, FailingGateBlocksFreezeAndFeedsRetryFeedback)
+    {
+        // Arrange: a checklist entry whose gate cannot pass (geometry gate on an empty document
+        // has no measurable interior volume).
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Sphere");
+        todos.addItem(
+          "Sphere checklist", "", {design::ChecklistEntry{.label = "Has volume",
+                                                          .kind = design::ChecklistKind::Geometry,
+                                                          .scopeNodeId = nodeId}});
+
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(
+          [](ComponentTask const & task,
+             std::size_t,
+             std::string const &,
+             design::DesignGraph &,
+             design::TodoStore &,
+             io::CancellationToken const &)
+          { return makePassingOutcome(task.nodeId); });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, cfg, cancellation);
+
+        // Assert: the node is not frozen and the measured gate failure is reported.
+        EXPECT_FALSE(graph.isNodeFrozen(nodeId));
+        auto const it = result.verdicts.find(nodeId);
+        ASSERT_NE(it, result.verdicts.end());
+        EXPECT_FALSE(it->second.passed);
+        EXPECT_NE(it->second.reason.find("checklist"), std::string::npos) << it->second.reason;
+    }
+
+    TEST(DesignOrchestrator_ScopedChecklistGate, NoTargetDocument_LeavesEntriesUnchecked)
+    {
+        // Arrange
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Sphere");
+        todos.addItem(
+          "Sphere checklist", "", {design::ChecklistEntry{.label = "Fits the domain",
+                                                          .kind = design::ChecklistKind::DomainBounds,
+                                                          .scopeNodeId = nodeId}});
+
+        DesignOrchestrator orchestrator(graph, todos, /*targetDocument=*/nullptr);
+        orchestrator.setLeafRunner(
+          [](ComponentTask const & task,
+             std::size_t,
+             std::string const &,
+             design::DesignGraph &,
+             design::TodoStore &,
+             io::CancellationToken const &)
+          { return makePassingOutcome(task.nodeId); });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, cfg, cancellation);
+
+        // Assert: without a document the gate cannot measure anything, so review fails closed.
+        EXPECT_FALSE(result.completed);
+        EXPECT_FALSE(graph.isNodeFrozen(nodeId));
+        bool anyChecked = false;
+        for (auto const & item : todos.items())
+        {
+            for (auto const & entry : item.checklist)
+            {
+                anyChecked = anyChecked || entry.checked;
+            }
+        }
+        EXPECT_FALSE(anyChecked);
+    }
 } // namespace gladius::agent::tests
