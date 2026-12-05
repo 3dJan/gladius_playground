@@ -13,9 +13,6 @@ namespace gladius::ui
         float radius = 0.f;
     };
 
-    /// @brief Accent colour of the active theme, shared by the rail and its artifacts
-    [[nodiscard]] ImVec4 railAccentColor();
-
     /// @brief Colour of the progress the rail shows: travelled legs, active node and transition glow
     [[nodiscard]] ImVec4 railProgressColor();
 

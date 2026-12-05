@@ -96,7 +96,9 @@ namespace gladius::ui
                                fontSize * cardRounding);
         drawList.AddRect(origin,
                          max,
-                         ImGui::GetColorU32(agentWidgets::accent()),
+                         // The prompt card is quoted content, not a status, so it keeps a neutral
+                         // border instead of the red theme accent.
+                         ImGui::GetColorU32(ImGuiCol_Border),
                          fontSize * cardRounding,
                          ImDrawFlags_None,
                          1.f);

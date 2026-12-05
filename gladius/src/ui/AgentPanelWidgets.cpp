@@ -1,7 +1,7 @@
 #include "AgentPanelWidgets.h"
 
 #include "AgentPanelMetrics.h"
-#include "AgentWorkflowRailDraw.h"
+#include "SignalColors.h"
 
 #include <IconsFontAwesome5.h>
 #include <imgui.h>
@@ -54,11 +54,6 @@ namespace gladius::ui
                 return p;
             }
         } // namespace
-
-        ImVec4 accent()
-        {
-            return railAccentColor();
-        }
 
         std::vector<TextSpan> measureWrappedLines(char const * text,
                                                   float wrapWidth,
@@ -305,8 +300,10 @@ namespace gladius::ui
             float const nudge = fontSize * 0.25f;
             ImVec2 const bandMin(min.x - nudge, min.y - 1.f);
             ImVec2 const bandMax(max.x + nudge, max.y + 1.f);
-            ImVec4 color = selected ? accent() : ImGui::GetStyleColorVec4(ImGuiCol_Text);
-            color.w *= selected ? 0.20f : 0.06f;
+            // Hover is a neutral hint; only a selection may carry colour, and it uses the
+            // selection colour rather than the accent because the accent is red.
+            ImVec4 color = selected ? selectionColor() : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+            color.w *= selected ? 0.14f : 0.06f;
             drawList.AddRectFilled(bandMin,
                                    bandMax,
                                    ImGui::GetColorU32(color),
@@ -315,7 +312,7 @@ namespace gladius::ui
             {
                 drawList.AddRect(bandMin,
                                  bandMax,
-                                 tinted(accent(), 0.55f),
+                                 tinted(selectionColor(), 0.70f),
                                  fontSize * agentMetrics::rowRounding,
                                  0,
                                  1.f);

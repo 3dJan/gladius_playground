@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include "SignalColors.h"
+
 #include <imgui.h>
 #include <vector>
 
@@ -15,9 +17,6 @@ namespace gladius::ui
      */
     namespace agentWidgets
     {
-        /// @brief Accent colour of the active theme, shared with the rail
-        [[nodiscard]] ImVec4 accent();
-
         /// @brief One soft-wrapped line of a string, as a [begin,end) span into the original text
         struct TextSpan
         {
