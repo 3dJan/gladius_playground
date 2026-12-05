@@ -334,13 +334,13 @@ namespace gladius::ui
         void drawCircularThumb(ImDrawList & drawList,
                                ImVec2 center,
                                float radius,
-                               unsigned int textureId)
+                               std::uintptr_t textureId)
         {
             if (textureId != 0u)
             {
                 // AddImageRounded with full rounding gives the circular crop without a clip stack.
                 drawList.AddImageRounded(
-                  static_cast<ImTextureID>(static_cast<std::uintptr_t>(textureId)),
+                  static_cast<ImTextureID>(textureId),
                   ImVec2(center.x - radius, center.y - radius),
                   ImVec2(center.x + radius, center.y + radius),
                   ImVec2(0.f, 0.f),
