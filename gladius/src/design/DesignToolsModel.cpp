@@ -675,6 +675,7 @@ namespace gladius::design::detail
 
                   bool chainWired = false;
                   std::string chainAction;
+                  std::string chainFailure;
                   if (args.value("ensureOutputChain", false))
                   {
                       std::array<float, 3> minPoint{-kDefaultDomainHalfExtent,
@@ -700,6 +701,7 @@ namespace gladius::design::detail
                           auto const model = ctx.document->get3mfModel();
                           if (!model)
                           {
+                              chainFailure = "ensureOutputChain: document has no 3MF model";
                               return;
                           }
                           int functionId = args.value("functionId", 0);
@@ -709,6 +711,9 @@ namespace gladius::design::detail
                           }
                           if (functionId == 0)
                           {
+                              chainFailure =
+                                "ensureOutputChain: no unambiguous root/output function found; "
+                                "pass functionId explicitly";
                               return;
                           }
                           auto function = io::findFunctionResource(
@@ -736,6 +741,15 @@ namespace gladius::design::detail
                                   : (scaffold.action == io::VolumetricOutputChainAction::Rebound
                                        ? "rebound"
                                        : "created");
+                              if (!scaffold.error.empty())
+                              {
+                                  chainFailure = scaffold.error;
+                              }
+                          }
+                          else
+                          {
+                              chainFailure = "ensureOutputChain: function "
+                                + std::to_string(functionId) + " has no geometry output channel";
                           }
                       }();
                       ctx.document->updateDocumentFrom3mfModel();
@@ -787,6 +801,10 @@ namespace gladius::design::detail
                       if (!chainAction.empty())
                       {
                           res["chainAction"] = chainAction;
+                      }
+                      if (!chainFailure.empty())
+                      {
+                          res["chainFailure"] = chainFailure;
                       }
                   }
                   if (args.value("captureViewport", false) && ctx.captureViewport

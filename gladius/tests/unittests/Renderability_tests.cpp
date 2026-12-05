@@ -200,6 +200,47 @@ namespace gladius::design::tests
         }
     }
 
+    TEST(Renderability, ReconciledAlreadyWired_WithExplicitDomain_ResizesTheDomainMesh)
+    {
+        // Arrange: a function already has the full output chain over a large domain
+        auto document = makeDocument();
+        document.newModel();
+        auto const model = document.get3mfModel();
+        ASSERT_NE(model, nullptr);
+        auto function = model->AddImplicitFunction();
+        function->SetDisplayName("main");
+        function->AddOutput("shape", "shape", Lib3MF::eImplicitPortType::Scalar);
+        ASSERT_TRUE(io::createVolumetricOutputChain(
+                      model, function, {-50.0f, -50.0f, -50.0f}, {50.0f, 50.0f, 50.0f})
+                      .success);
+
+        // Act: reconcile the same function again with an explicit, smaller domain
+        auto const reconciliation = io::reconcileVolumetricOutputChain(
+          model, function, {-13.0f, -13.0f, -13.0f}, {13.0f, 13.0f, 13.0f}, nullptr,
+          /*replaceDomain=*/true);
+
+        // Assert: the existing chain is reused, and the domain mesh spans the requested box
+        ASSERT_TRUE(reconciliation.success) << reconciliation.error;
+        EXPECT_EQ(reconciliation.action, io::VolumetricOutputChainAction::AlreadyWired);
+        auto levelSets = model->GetLevelSets();
+        ASSERT_TRUE(levelSets->MoveNext());
+        auto levelSet = std::dynamic_pointer_cast<Lib3MF::CLevelSet>(levelSets->GetCurrent());
+        ASSERT_NE(levelSet, nullptr);
+        auto mesh = levelSet->GetMesh();
+        ASSERT_NE(mesh, nullptr);
+        std::vector<Lib3MF::sPosition> vertices;
+        mesh->GetVertices(vertices);
+        ASSERT_EQ(vertices.size(), 8u);
+        for (auto const & vertex : vertices)
+        {
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                EXPECT_GE(vertex.m_Coordinates[axis], -13.0f);
+                EXPECT_LE(vertex.m_Coordinates[axis], 13.0f);
+            }
+        }
+    }
+
     TEST(ApplyBoundsWarning, DomainClipped_ReportsOutOfBoundsWarning)
     {
         // Arrange
