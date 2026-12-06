@@ -238,6 +238,7 @@ namespace gladius::agent::bench
             config.steeringScript.emplace_back(afterTurn, entry.substr(split + 1));
         }
         config.topology = envOr("GLADIUS_AGENT_BENCH_TOPOLOGY", std::string{"single"});
+        config.promptDump = envOr("GLADIUS_AGENT_BENCH_PROMPT_DUMP", std::string{"0"}) != "0";
         config.taskFilter = envIdList("GLADIUS_AGENT_BENCH_TASKS");
         return config;
     }
@@ -376,21 +377,12 @@ namespace gladius::agent::bench
 
     namespace
     {
-        CacheBreakpointPlacement parseCacheBreakpoints(std::string const & raw)
+        CacheBreakpointPlacement parseCacheBreakpoints(std::string const & raw,
+                                                       std::string const & api)
         {
-            if (raw == "none")
-            {
-                return CacheBreakpointPlacement::None;
-            }
-            if (raw == "all")
-            {
-                return CacheBreakpointPlacement::CacheAll;
-            }
-            if (raw == "conversation")
-            {
-                return CacheBreakpointPlacement::ConversationEnd;
-            }
-            return CacheBreakpointPlacement::Tools;
+            // Same resolution as the UI panel, so a benchmark request has the shape the productive
+            // agent sends.
+            return cacheBreakpointPlacementForMode(raw, apiTypeFromString(api));
         }
     }
 
@@ -405,7 +397,7 @@ namespace gladius::agent::bench
         providerCfg.maxTokens = m_config.providerMaxTokens;
         providerCfg.thinkingBudgetTokens = m_config.providerThinkingTokens;
         providerCfg.reasoningEffort = reasoningEffortFromString(m_config.providerReasoningEffort);
-        providerCfg.cacheBreakpoints = parseCacheBreakpoints(m_config.cacheBreakpoints);
+        providerCfg.cacheBreakpoints = parseCacheBreakpoints(m_config.cacheBreakpoints, m_config.api);
 
         if (m_config.api == "openai")
         {
@@ -429,6 +421,7 @@ namespace gladius::agent::bench
         std::error_code ec;
         std::filesystem::create_directories(m_traceDir, ec);
         m_trace = std::make_unique<agent::trace::AgentTraceRecorder>(m_traceDir / "trace.jsonl");
+        m_trace->setPromptDumpEnabled(m_config.promptDump);
         m_trace->setRunId(task.id);
         m_trace->recordRunMeta({{"taskId", task.id},
                                 {"title", task.title},
@@ -441,6 +434,7 @@ namespace gladius::agent::bench
                                 {"renderSize", m_config.renderWidth},
                                 {"toolSurface", m_config.toolSurface},
                                 {"requestedTopology", m_config.topology},
+                                {"promptDump", m_config.promptDump},
                                 {"role", agentRoleName(m_role)},
                                 {"scopeNodeId", m_config.scopeNodeId},
                                 {"autoCompleteDesignGraph", m_config.autoCompleteDesignGraph},

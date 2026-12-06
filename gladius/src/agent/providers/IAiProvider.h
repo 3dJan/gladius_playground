@@ -2,6 +2,7 @@
 
 #include "../Conversation.h"
 #include "ProviderError.h"
+#include "ProviderProfile.h"
 #include "ReasoningEffort.h"
 #include "../../io/CancellationToken.h"
 #include "../../tools/ToolDefinition.h"
@@ -34,6 +35,38 @@ namespace gladius::agent
          */
         ConversationEnd,
     };
+
+    /**
+     * @brief Maps the persisted cache-mode word onto a breakpoint placement
+     * @param mode "none", "tools", "all", "conversation" or "auto"
+     * @param apiType Wire protocol the placement is meant for
+     * @details The agent and the benchmark must send the same request shape, so both resolve the
+     *          configured word through here instead of keeping their own tables. "auto" marks the
+     *          append-only history, which is the only placement that is ever read back: the request
+     *          tail is regenerated live context, so marking it is a cache write per turn for nothing.
+     */
+    [[nodiscard]] inline CacheBreakpointPlacement
+        cacheBreakpointPlacementForMode(std::string const & mode, ApiType apiType) noexcept
+    {
+        if (mode == "none")
+        {
+            return CacheBreakpointPlacement::None;
+        }
+        if (mode == "all")
+        {
+            return CacheBreakpointPlacement::CacheAll;
+        }
+        if (mode == "tools")
+        {
+            return CacheBreakpointPlacement::Tools;
+        }
+        if (mode == "conversation")
+        {
+            return CacheBreakpointPlacement::ConversationEnd;
+        }
+        return apiType == ApiType::Anthropic ? CacheBreakpointPlacement::ConversationEnd
+                                            : CacheBreakpointPlacement::None;
+    }
 
     /// @brief Configuration for an AI reasoning or image provider
     struct ProviderConfig

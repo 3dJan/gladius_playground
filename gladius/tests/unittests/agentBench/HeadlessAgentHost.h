@@ -72,8 +72,9 @@ namespace gladius::agent::bench
         /// @details Matches the per-role effort of the UI panel; empty sends nothing. On Anthropic a
         ///          positive `providerThinkingTokens` still wins, since that API has no effort word.
         std::string providerReasoningEffort;
-        /// @brief Explicit prompt-cache breakpoints: "none", "tools", "all" or "conversation"
-        std::string cacheBreakpoints = "tools";
+        /// @brief Explicit prompt-cache breakpoints: "auto", "none", "tools", "all" or "conversation"
+        /// @details Resolved exactly like the UI panel, so bench requests match the productive ones.
+        std::string cacheBreakpoints = "auto";
         /**
          * @brief Mid-run steering script: `<afterTurn>:<text>` entries.
          * @details Each entry is queued while the context of model turn `afterTurn` is built, so it
@@ -105,6 +106,10 @@ namespace gladius::agent::bench
         /// @brief Execution topology: "single" (one AgentLoop) or "hierarchical" (DesignSession:
         ///        requirements, decomposition and the component orchestrator, the app's path)
         std::string topology = "single";
+        /// @brief Write the full request payload of every turn into the trace
+        /// @details Without it, prompt-prefix changes are invisible: the cache counters say only
+        ///          whether the endpoint hit, not which byte of the request moved.
+        bool promptDump = false;
         /// @brief Task ids to run; empty runs every task the suite asks for
         /// @details Long-running capability tasks cost minutes of wall time and must be started on
         ///          demand instead of with the whole suite. Both `;` and `,` separate the ids.

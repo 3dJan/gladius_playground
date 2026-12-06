@@ -698,32 +698,48 @@ namespace gladius::agent
         }
 
         bool const imagesAllowed = privacy.allowViewportImages || privacy.allowReferenceImages;
-        std::size_t imagesToCompact = 0;
-        if (imagesAllowed && m_policy.maxImagesInHistory > 0)
+        if (imagesAllowed && m_policy.maxImagesInHistory > 0 && messages.size() > 1)
         {
-            std::size_t totalImages = 0;
-            for (std::size_t i = firstSent; i < messages.size(); ++i)
-            {
-                for (auto const & part : messages[i].parts)
+            auto countImages = [&messages](std::size_t from, std::size_t to) {
+                std::size_t count = 0;
+                for (std::size_t i = from; i < to; ++i)
                 {
-                    if (std::holds_alternative<ImageContent>(part))
+                    for (auto const & part : messages[i].parts)
                     {
-                        ++totalImages;
+                        if (std::holds_alternative<ImageContent>(part))
+                        {
+                            ++count;
+                        }
                     }
                 }
-            }
-            if (totalImages > m_policy.maxImagesInHistory)
+                return count;
+            };
+
+            // Images are the most expensive payload in the window. Dropping them by rewriting an old
+            // message into a placeholder would change bytes that were already sent, so the whole
+            // message goes away instead: the remaining window is a suffix of what was sent before.
+            std::size_t const chunk = std::max<std::size_t>(1, m_policy.imagePruneChunk);
+            std::size_t windowImages = countImages(firstSent, messages.size());
+            while (windowImages > m_policy.maxImagesInHistory && firstSent + 1 < messages.size())
             {
-                std::size_t const excess = totalImages - m_policy.maxImagesInHistory;
-                std::size_t const chunk = std::max<std::size_t>(1, m_policy.imagePruneChunk);
-                imagesToCompact = ((excess + chunk - 1) / chunk) * chunk;
-                imagesToCompact = std::min(imagesToCompact, totalImages);
+                std::size_t nextFirst =
+                  alignToPruneBoundary(messages, std::min(messages.size() - 1, firstSent + chunk));
+                if (nextFirst <= firstSent)
+                {
+                    break;
+                }
+                std::size_t const dropped = countImages(firstSent, nextFirst);
+                windowImages -= dropped;
+                firstSent = nextFirst;
+                if (stats != nullptr)
+                {
+                    stats->imagesDropped += dropped;
+                }
             }
         }
 
         std::vector<Message> filtered;
         filtered.reserve(messages.size() - firstSent);
-        std::size_t compactedSoFar = 0;
         for (std::size_t i = firstSent; i < messages.size(); ++i)
         {
             Message const & msg = messages[i];
@@ -735,20 +751,6 @@ namespace gladius::agent
                 {
                     if (!imagesAllowed)
                     {
-                        continue;
-                    }
-                    if (compactedSoFar < imagesToCompact)
-                    {
-                        ++compactedSoFar;
-                        if (privacy.allowConversationText)
-                        {
-                            out.parts.push_back(
-                              TextContent{"[Earlier viewport image omitted to save context]"});
-                        }
-                        if (stats != nullptr)
-                        {
-                            ++stats->imagesCompacted;
-                        }
                         continue;
                     }
                     out.parts.push_back(part);

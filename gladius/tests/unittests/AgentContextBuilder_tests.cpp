@@ -770,12 +770,12 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_EQ(geometry.find("minFilledAreaMm2"), std::string::npos);
     }
 
-    TEST(ContextBuilder, HistoryPolicy_ChunkedImageCompaction_PreservesPrefixBetweenChunks)
+    TEST(ContextBuilder, HistoryPolicy_ChunkedImageDrop_PreservesPrefixBetweenChunks)
     {
-        // Arrange: max 4 images, compact 2 oldest images per chunk when exceeded
+        // Arrange: keep 2 images, drop 2 whole messages per chunk once the window is over budget
         ContextBuilder builder;
         gladius::agent::ContextPolicy policy;
-        policy.maxImagesInHistory = 4;
+        policy.maxImagesInHistory = 2;
         policy.imagePruneChunk = 2;
         builder.setContextPolicy(policy);
 
@@ -784,28 +784,47 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         PrivacySettings privacy;
         std::vector<std::byte> const img{std::byte{0x10}, std::byte{0x20}};
 
-        for (int i = 0; i < 5; ++i)
+        std::vector<std::string> previousSent;
+        std::size_t previousPruned = 0;
+        for (int turn = 1; turn <= 6; ++turn)
         {
             conversation.appendUserImage(std::vector<std::byte>(img), "image/png");
+            gladius::agent::ContextBuildStats stats;
+            auto const request = builder.build(conversation, registry, privacy, {}, &stats);
+
+            // Assert: the keep window is never exceeded.
+            EXPECT_LE(stats.imagesKept, 2u) << "turn " << turn;
+
+            // What is sent must be what was sent before with whole messages removed from the front and
+            // the new ones appended: dropping is allowed, rewriting a sent message is not.
+            std::vector<std::string> sent;
+            sent.reserve(request.messages.size());
+            for (auto const & msg : request.messages)
+            {
+                sent.push_back(partsSignature(msg));
+            }
+            sent.pop_back(); // the ephemeral live-state block
+
+            auto const removed = stats.messagesPruned - previousPruned;
+            ASSERT_LE(removed, previousSent.size()) << "turn " << turn;
+            ASSERT_GE(sent.size(), previousSent.size() - removed) << "turn " << turn;
+            for (std::size_t i = 0; i + removed < previousSent.size(); ++i)
+            {
+                EXPECT_EQ(sent[i], previousSent[i + removed])
+                  << "sent message " << i << " of turn " << turn << " was rewritten";
+            }
+            previousSent = std::move(sent);
+            previousPruned = stats.messagesPruned;
         }
-        gladius::agent::ContextBuildStats stats5;
-        auto const req5 = builder.build(conversation, registry, privacy, {}, &stats5);
 
-        // Turn with 6 images: excess=2 fits inside the same chunk of 2 compacted images!
-        conversation.appendUserImage(std::vector<std::byte>(img), "image/png");
-        gladius::agent::ContextBuildStats stats6;
-        auto const req6 = builder.build(conversation, registry, privacy, {}, &stats6);
-
-        // Assert: 2 images compacted at 5 and still 2 compacted at 6 -> prefix stays byte-identical
-        EXPECT_EQ(stats5.imagesCompacted, 2u);
-        EXPECT_EQ(stats5.imagesKept, 3u);
-        EXPECT_EQ(stats6.imagesCompacted, 2u);
-        EXPECT_EQ(stats6.imagesKept, 4u);
-        for (std::size_t i = 0; i < req5.conversationMessages; ++i)
+        // Images went away with their whole messages, so no placeholder text is ever sent.
+        bool placeholderSeen = false;
+        for (auto const & signature : previousSent)
         {
-            EXPECT_EQ(partsSignature(req6.messages[i]), partsSignature(req5.messages[i]))
-              << "prefix message " << i << " must stay byte-identical between compaction chunks";
+            placeholderSeen |= signature.find("omitted") != std::string::npos;
         }
+        EXPECT_FALSE(placeholderSeen);
+        EXPECT_GT(previousPruned, 0u);
     }
 
     TEST(ContextBuilder, DefaultSystemPrompt_WorkflowIsPhaseOrdered)

@@ -47,7 +47,7 @@ namespace gladius::agent::detail
           {"systemPromptHash", trace::systemPromptHash(request.systemPrompt)},
           {"context",
            {{"imagesKept", contextStats.imagesKept},
-            {"imagesCompacted", contextStats.imagesCompacted},
+            {"imagesDropped", contextStats.imagesDropped},
             {"messagesSent", contextStats.messagesSent},
             {"messagesPruned", contextStats.messagesPruned}}},
           {"promptBytes", trace::breakdownRequest(request).toJson()},
