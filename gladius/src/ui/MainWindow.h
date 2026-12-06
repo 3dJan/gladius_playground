@@ -102,6 +102,21 @@ namespace gladius::ui
                    events::SharedLogger logger);
         void dragParameter(const std::string & label, float * valuePtr, float minVal, float maxVal);
         void renderSettingsDialog();
+        /// @brief Ray-march budget panel of the settings dialog.
+        /// @return true when the user changed a value
+        bool renderRayMarchSettingsSection(float itemWidth);
+        /// @brief Ambient-occlusion panel of the settings dialog.
+        /// @return true when the user changed a value
+        bool renderAmbientOcclusionSettingsSection(float itemWidth);
+        /// @brief Soft-shadow panel of the settings dialog.
+        /// @return true when the user changed a value
+        bool renderShadowSettingsSection(float itemWidth);
+        /// @brief Field-overlay panel of the settings dialog.
+        /// @return true when the user changed a value
+        bool renderFieldSettingsSection(float itemWidth);
+        /// @brief Translucency panel of the settings dialog.
+        /// @return true when the user changed a value
+        bool renderTranslucencySettingsSection(float itemWidth);
         void open(const std::filesystem::path & filename);
         void setStartupFile(std::filesystem::path filename);
         void startUiFpsBenchmark(std::filesystem::path outputPath,

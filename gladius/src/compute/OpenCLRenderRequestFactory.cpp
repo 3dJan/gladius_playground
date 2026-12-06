@@ -1,6 +1,7 @@
 #include "compute/OpenCLRenderRequestFactory.h"
 
 #include "ResourceContext.h"
+#include "compute/FieldConfig.h"
 #include "compute/RayMarchConfig.h"
 
 #include <algorithm>
@@ -94,7 +95,23 @@ namespace gladius::compute
                          static_cast<std::uint32_t>(std::max(sourceSettings.translucencyMaxInteriorSteps, 1.f)),
                        .translucencyFloor = sourceSettings.translucencyFloor,
                        .translucencyMaxSurfaces =
-                         static_cast<std::uint32_t>(std::max(sourceSettings.translucencyMaxSurfaces, 1.f))},
+                         static_cast<std::uint32_t>(std::max(sourceSettings.translucencyMaxSurfaces, 1.f)),
+                       .aoStartDistanceMm = sourceSettings.aoStartDistance,
+                       .aoTapSpacingMm = sourceSettings.aoTapSpacing,
+                       .aoFastTapSpacingMm = sourceSettings.aoTapSpacing,
+                       .aoIntensity = sourceSettings.aoIntensity,
+                       .aoTapCount = static_cast<std::uint32_t>(std::max(sourceSettings.aoTapCount, 1.f)),
+                       .aoFastTapCount = static_cast<std::uint32_t>(std::max(sourceSettings.aoTapCount, 1.f)),
+                       .shadowSoftnessMm = sourceSettings.shadowSoftness,
+                       .shadowFastSoftnessMm = sourceSettings.shadowSoftness,
+                       .shadowExitThreshold = sourceSettings.shadowExitThreshold,
+                       .shadowFastExitThreshold = sourceSettings.shadowExitThreshold,
+                       .shadowTapCount = static_cast<std::uint32_t>(std::max(sourceSettings.shadowTapCount, 1.f)),
+                       .shadowFastTapCount =
+                         static_cast<std::uint32_t>(std::max(sourceSettings.shadowTapCount, 1.f)),
+                       .fieldSliceThicknessMm = sourceSettings.fieldSliceThickness,
+                       .fieldStackHeightMm = sourceSettings.fieldStackHeight,
+                       .fieldStackThicknessMm = sourceSettings.fieldStackThickness},
           .viewport = viewport,
           .freshness = freshness};
     }

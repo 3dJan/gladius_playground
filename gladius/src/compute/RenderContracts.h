@@ -13,9 +13,12 @@
 
 namespace gladius::compute
 {
+    struct AmbientOcclusionConfig;
+
     /// Backend-neutral copies of RenderingFlags from kernel/types.h.
     inline constexpr std::uint32_t RENDER_FLAG_CUT_OFF_OBJECT = 1u << 1u;
     inline constexpr std::uint32_t RENDER_FLAG_SHOW_FIELD = 1u << 2u;
+    inline constexpr std::uint32_t RENDER_FLAG_SHOW_STACK = 1u << 3u;
     inline constexpr std::uint32_t RENDER_FLAG_SHOW_COORDINATE_SYSTEM = 1u << 4u;
     /// Coarse soft-shadow march (10 taps instead of 32); mirrors RF_FAST_SHADOW.
     inline constexpr std::uint32_t RENDER_FLAG_FAST_SHADOW = 1u << 6u;
@@ -33,6 +36,53 @@ namespace gladius::compute
     inline constexpr std::uint32_t MIN_RAY_STEPS = 64u;
     inline constexpr std::uint32_t MAX_RAY_STEPS = 8192u;
     inline constexpr std::uint32_t MIN_PREVIEW_RAY_STEPS = 32u;
+
+    /// Ambient-occlusion defaults and the ranges a caller may ask for. Mirrored by
+    /// AmbientOcclusionConfig, which owns the clamping helpers.
+    inline constexpr std::uint32_t MIN_AO_TAPS = 2u;
+    inline constexpr std::uint32_t MAX_AO_TAPS = 16u;
+    inline constexpr std::uint32_t DEFAULT_AO_TAPS = 8u;
+    inline constexpr std::uint32_t DEFAULT_AO_FAST_TAPS = 4u;
+    inline constexpr float DEFAULT_AO_START_DISTANCE_MM = 0.01f;
+    inline constexpr float MIN_AO_START_DISTANCE_MM = 0.0f;
+    inline constexpr float MAX_AO_START_DISTANCE_MM = 1.0f;
+    inline constexpr float DEFAULT_AO_TAP_SPACING_MM = 0.03f;
+    inline constexpr float DEFAULT_AO_FAST_TAP_SPACING_MM = 0.06f;
+    inline constexpr float MIN_AO_TAP_SPACING_MM = 0.005f;
+    inline constexpr float MAX_AO_TAP_SPACING_MM = 0.5f;
+    inline constexpr float DEFAULT_AO_INTENSITY = 3.0f;
+    inline constexpr float MIN_AO_INTENSITY = 0.0f;
+    inline constexpr float MAX_AO_INTENSITY = 10.0f;
+
+    /// Soft-shadow defaults and the ranges a caller may ask for. Mirrored by ShadowConfig,
+    /// which owns the clamping helpers.
+    inline constexpr std::uint32_t MIN_SHADOW_TAPS = 4u;
+    inline constexpr std::uint32_t MAX_SHADOW_TAPS = 64u;
+    inline constexpr std::uint32_t DEFAULT_SHADOW_TAPS = 32u;
+    inline constexpr std::uint32_t DEFAULT_SHADOW_FAST_TAPS = 10u;
+    // Penumbra softness w for the adaptive rmshadows marcher. Like iq's reference (k = 8..128 in
+    // his demos), larger values soften the shadows; the knob is the world-space width the
+    // penumbra transition spans.
+    inline constexpr float DEFAULT_SHADOW_SOFTNESS_MM = 30.0f;
+    inline constexpr float DEFAULT_SHADOW_FAST_SOFTNESS_MM = 30.0f;
+    inline constexpr float MIN_SHADOW_SOFTNESS_MM = 0.5f;
+    inline constexpr float MAX_SHADOW_SOFTNESS_MM = 64.0f;
+    inline constexpr float DEFAULT_SHADOW_EXIT_THRESHOLD = 0.005f;
+    inline constexpr float DEFAULT_SHADOW_FAST_EXIT_THRESHOLD = 0.02f;
+    inline constexpr float MIN_SHADOW_EXIT_THRESHOLD = 0.0001f;
+    inline constexpr float MAX_SHADOW_EXIT_THRESHOLD = 0.1f;
+
+    /// Field-overlay defaults and the ranges a caller may ask for. Mirrored by FieldConfig,
+    /// which owns the clamping helpers.
+    inline constexpr float DEFAULT_FIELD_SLICE_THICKNESS_MM = 1.0f;
+    inline constexpr float MIN_FIELD_SLICE_THICKNESS_MM = 0.05f;
+    inline constexpr float MAX_FIELD_SLICE_THICKNESS_MM = 20.0f;
+    inline constexpr float DEFAULT_FIELD_STACK_HEIGHT_MM = 2.5f;
+    inline constexpr float MIN_FIELD_STACK_HEIGHT_MM = 0.2f;
+    inline constexpr float MAX_FIELD_STACK_HEIGHT_MM = 100.0f;
+    inline constexpr float DEFAULT_FIELD_STACK_THICKNESS_MM = 0.5f;
+    inline constexpr float MIN_FIELD_STACK_THICKNESS_MM = 0.05f;
+    inline constexpr float MAX_FIELD_STACK_THICKNESS_MM = 20.0f;
 
     /**
      * @brief Backend-neutral feature flags exposed by a physical renderer.
@@ -275,6 +325,52 @@ namespace gladius::compute
         /// Grid spacing in mm when rendering a coordinate/scale grid overlay on the plane (0 = disabled).
         float planeGridSpacingMm{10.0f};
 
+        /// Ambient-occlusion offset of the innermost tap from the surface (mm).
+        float aoStartDistanceMm{DEFAULT_AO_START_DISTANCE_MM};
+        /// Ambient-occlusion distance between consecutive taps (mm).
+        float aoTapSpacingMm{DEFAULT_AO_TAP_SPACING_MM};
+        /// Ambient-occlusion distance between taps while RENDER_FLAG_FAST_AO is set (mm).
+        float aoFastTapSpacingMm{DEFAULT_AO_FAST_TAP_SPACING_MM};
+        /// Ambient-occlusion occlusion-to-darkening multiplier.
+        float aoIntensity{DEFAULT_AO_INTENSITY};
+        /// Ambient-occlusion tap count for a full-quality frame.
+        std::uint32_t aoTapCount{DEFAULT_AO_TAPS};
+        /// Ambient-occlusion tap count while RENDER_FLAG_FAST_AO is set.
+        std::uint32_t aoFastTapCount{DEFAULT_AO_FAST_TAPS};
+        /// Cached state of the "Ambient Occlusion" settings checkbox. Mirrors
+        /// RENDER_FLAG_DISABLE_AO so the widget can be drawn against a plain bool.
+        bool ambientOcclusionEnabled{true};
+
+        /// Soft-shadow tap count for a full-quality frame.
+        std::uint32_t shadowTapCount{DEFAULT_SHADOW_TAPS};
+        /// Soft-shadow tap count while RENDER_FLAG_FAST_SHADOW is set.
+        std::uint32_t shadowFastTapCount{DEFAULT_SHADOW_FAST_TAPS};
+        /// Penumbra softness (mm) of the adaptive shadow marcher.
+        float shadowSoftnessMm{DEFAULT_SHADOW_SOFTNESS_MM};
+        /// Penumbra softness (mm) while RENDER_FLAG_FAST_SHADOW is set.
+        float shadowFastSoftnessMm{DEFAULT_SHADOW_FAST_SOFTNESS_MM};
+        /// Minimum shadow-march result before the marcher stops early.
+        float shadowExitThreshold{DEFAULT_SHADOW_EXIT_THRESHOLD};
+        /// Minimum shadow-march result before the marcher stops while RENDER_FLAG_FAST_SHADOW is set.
+        float shadowFastExitThreshold{DEFAULT_SHADOW_FAST_EXIT_THRESHOLD};
+        /// Cached state of the "Shadows" settings checkbox. Mirrors
+        /// RENDER_FLAG_DISABLE_SHADOWS so the widget can be drawn against a plain bool.
+        bool shadowsEnabled{true};
+
+        /// Thickness of the slab carrying the distance-field colouring (mm).
+        float fieldSliceThicknessMm{DEFAULT_FIELD_SLICE_THICKNESS_MM};
+        /// Vertical repeat distance of the print-stack ghosts (mm).
+        float fieldStackHeightMm{DEFAULT_FIELD_STACK_HEIGHT_MM};
+        /// Thickness of one print-stack ghost slab (mm).
+        float fieldStackThicknessMm{DEFAULT_FIELD_STACK_THICKNESS_MM};
+        /// Cached state of the "Show Distance Field" checkbox. Mirrors
+        /// RENDER_FLAG_SHOW_FIELD so the widget can be drawn against a plain bool.
+        /// Both default to false because neither overlay is part of the default flag set.
+        bool fieldOverlayEnabled{false};
+        /// Cached state of the "Show Print Stack" checkbox. Mirrors
+        /// RENDER_FLAG_SHOW_STACK so the widget can be drawn against a plain bool.
+        bool stackOverlayEnabled{false};
+
         [[nodiscard]] bool isValid() const noexcept
         {
             return workgroupShape.isValid() && std::isfinite(timeSeconds) && std::isfinite(sliceHeight) &&
@@ -293,7 +389,22 @@ namespace gladius::compute
                    std::isfinite(orthoWidthMm) && orthoWidthMm >= 0.0f &&
                    std::isfinite(orthoHeightMm) && orthoHeightMm >= 0.0f &&
                    planeIntersectionMode <= 2u &&
-                   std::isfinite(planeGridSpacingMm) && planeGridSpacingMm >= 0.0f;
+                   std::isfinite(planeGridSpacingMm) && planeGridSpacingMm >= 0.0f &&
+                   std::isfinite(aoStartDistanceMm) && aoStartDistanceMm >= 0.0f &&
+                   std::isfinite(aoTapSpacingMm) && aoTapSpacingMm > 0.0f &&
+                   std::isfinite(aoFastTapSpacingMm) && aoFastTapSpacingMm > 0.0f &&
+                   std::isfinite(aoIntensity) && aoIntensity >= 0.0f &&
+                   aoTapCount >= MIN_AO_TAPS && aoTapCount <= MAX_AO_TAPS &&
+                   aoFastTapCount >= MIN_AO_TAPS && aoFastTapCount <= MAX_AO_TAPS &&
+                   std::isfinite(shadowSoftnessMm) && shadowSoftnessMm > 0.0f &&
+                   std::isfinite(shadowFastSoftnessMm) && shadowFastSoftnessMm > 0.0f &&
+                   std::isfinite(shadowExitThreshold) && shadowExitThreshold > 0.0f &&
+                   std::isfinite(shadowFastExitThreshold) && shadowFastExitThreshold > 0.0f &&
+                   shadowTapCount >= MIN_SHADOW_TAPS && shadowTapCount <= MAX_SHADOW_TAPS &&
+                   shadowFastTapCount >= MIN_SHADOW_TAPS && shadowFastTapCount <= MAX_SHADOW_TAPS &&
+                   std::isfinite(fieldSliceThicknessMm) && fieldSliceThicknessMm > 0.0f &&
+                   std::isfinite(fieldStackHeightMm) && fieldStackHeightMm > 0.0f &&
+                   std::isfinite(fieldStackThicknessMm) && fieldStackThicknessMm > 0.0f;
         }
     };
 

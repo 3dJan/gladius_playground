@@ -233,13 +233,49 @@ struct RenderingSettings // Note that the alignment has to be considered
     /// Distance (mm) a primary ray may travel before it is given up on. Rays leaving the
     /// build volume without hitting anything stop here instead of marching to infinity.
     float rayMarchMaxTravelDistance;
+
+    /// Offset (mm) of the innermost ambient-occlusion tap from the surface. 0 disables nothing;
+    /// it merely lets a caller sample right at the surface.
+    float aoStartDistance;
+
+    /// Distance (mm) between consecutive ambient-occlusion taps. Wider spacing reaches further
+    /// into concavities but makes the discrete tap radii more visible as contour bands.
+    float aoTapSpacing;
+
+    /// Occlusion-to-darkening multiplier for the ambient-occlusion term. 0 removes the effect.
+    float aoIntensity;
+
+    /// Number of ambient-occlusion taps. Baked into the kernel as a fixed loop bound, so the
+    /// host clamps this to the supported ladder before dispatching.
+    float aoTapCount;
+
+    /// Penumbra softness w (mm) of the adaptive soft-shadow marcher (iq/rmshadows): divides the
+    /// closest-approach ratio so larger values widen the shadow transition.
+    float shadowSoftness;
+
+    /// Soft-shadow march result below which the marcher stops early: the point is fully shadowed,
+    /// so further taps cannot change the outcome.
+    float shadowExitThreshold;
+
+    /// Number of soft-shadow taps. Baked into the kernel as a fixed loop bound, so the host
+    /// clamps this to the supported ladder before dispatching.
+    float shadowTapCount;
+
+    /// Thickness (mm) of the slab that carries the distance-field colouring.
+    float fieldSliceThickness;
+
+    /// Vertical repeat distance (mm) of the repeated print-stack ghosts.
+    float fieldStackHeight;
+
+    /// Thickness (mm) of one print-stack ghost slab.
+    float fieldStackThickness;
 };
 
 #ifdef COMPILING_FOR_HOST
 // Lock down the host/device layout: every member is 4 bytes and tightly packed,
 // so any future field additions in this struct must be mirrored in every OpenCL
 // translation unit that declares the same struct (see kernel/sdf.cl and friends).
-static_assert(sizeof(RenderingSettings) == 20 * sizeof(float),
+static_assert(sizeof(RenderingSettings) == 30 * sizeof(float),
               "RenderingSettings layout drift: update kernel-side declarations and bump this assert.");
 #endif
 

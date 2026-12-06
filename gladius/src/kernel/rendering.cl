@@ -108,10 +108,14 @@ if (renderingSettings.z_mm > 0.0001f && (renderingSettings.flags & RF_SHOW_FIELD
     
     if (fabs(modelSdf.w) < 0.05f)
     {
-        isolines.color += (float4) (fabs(0.05f - modelSdf.w) * 10.f);  
+        isolines.color += (float4) (fabs(0.05f - modelSdf.w) * 10.f);
     }
-    
-    isolines.signedDistance = bbBox(pos, (float3)( preCompSdfBBox.min.xy , renderingSettings.z_mm-1.0f), (float3)(preCompSdfBBox.max.xy, renderingSettings.z_mm));
+
+    // A settings object predating the tunables carries zeros here; fall back to the sizes that
+    // were hardcoded before they existed rather than collapsing the overlay to a degenerate slab.
+    float const sliceThickness = renderingSettings.fieldSliceThickness > 0.f
+      ? renderingSettings.fieldSliceThickness : 1.f;
+    isolines.signedDistance = bbBox(pos, (float3)( preCompSdfBBox.min.xy , renderingSettings.z_mm-sliceThickness), (float3)(preCompSdfBBox.max.xy, renderingSettings.z_mm));
     result = uniteColor(result, isolines);
 }
 
@@ -122,10 +126,13 @@ if (renderingSettings.z_mm > 0.0001f && (renderingSettings.flags & RF_SHOW_STACK
     float const grayValue = 0.5f + modelSdf.w * 0.05f;
     isolines.color = (float4)(grayValue, grayValue, grayValue, 1.f);
 
-    float const stackDistance = 2.5f;
-    float3 stackPos = (float3)(pos.x, pos.y, pos.z - round(pos.z / stackDistance) * stackDistance);
-    
-    isolines.signedDistance = max(buildVolume, bbBox(stackPos, (float3)( preCompSdfBBox.min.xy , 0.f), (float3)(preCompSdfBBox.max.xy, 0.5f)));
+    float const stackHeight = renderingSettings.fieldStackHeight > 0.f
+      ? renderingSettings.fieldStackHeight : 2.5f;
+    float const stackThickness = renderingSettings.fieldStackThickness > 0.f
+      ? renderingSettings.fieldStackThickness : 0.5f;
+    float3 stackPos = (float3)(pos.x, pos.y, pos.z - round(pos.z / stackHeight) * stackHeight);
+
+    isolines.signedDistance = max(buildVolume, bbBox(stackPos, (float3)( preCompSdfBBox.min.xy , 0.f), (float3)(preCompSdfBBox.max.xy, stackThickness)));
     result = uniteColor(result, isolines);
 }
     //coordinate system
@@ -503,16 +510,31 @@ float calcSoftshadow(float3 pos, float3 rayDirection, float mint, float tmax, PA
         tmax = min(tmax, tp);
     }
 
+    // Settings that were never populated (zero) fall back to the values the knobs replaced.
+    float const softness = renderingSettings.shadowSoftness > 0.f ? renderingSettings.shadowSoftness : 4.f;
+    float const exitThreshold = renderingSettings.shadowExitThreshold > 0.f ? renderingSettings.shadowExitThreshold : 0.005f;
+    int const taps = renderingSettings.shadowTapCount >= 1.f ? (int)renderingSettings.shadowTapCount : 32;
+
     int const zero = min((int)(fabs(pos.x)), 0);    //trick the compiler to avoid inlining
-    float res = 20.f;
+    float res = 1.f;
     float travelDist = mint;
-    // renderingSettings.approximation = AM_ONLY_PRECOMPSDF;
-    for (int i = zero; i < 32; ++i)
+    // Penumbra estimation from https://iquilezles.org/articles/rmshadows/ : the step is driven by
+    // the SDF reading itself, so clamped steps cannot band. The softness w divides the
+    // closest-approach ratio, so larger w means softer shadows.
+    for (int i = zero; i < 64; ++i)
     {
+        if (i >= taps)
+        {
+            break;
+        }
         float sdf = mapCached(pos + rayDirection * travelDist, PASS_PAYLOAD_ARGS).signedDistance;
-        res = min(res, 8.f * sdf / travelDist);
-        travelDist += clamp(sdf, 0.5f, 1.f);
-        if (res < 0.005f || travelDist > tmax)
+        if (sdf < 0.001f)
+        {
+            return 0.f;
+        }
+        res = min(res, softness * sdf / travelDist);
+        travelDist += clamp(sdf, 0.01f, 0.5f);
+        if (res < exitThreshold || travelDist > tmax)
         {
             break;
         }
@@ -522,19 +544,28 @@ float calcSoftshadow(float3 pos, float3 rayDirection, float mint, float tmax, PA
 
 float calcAmbientOcclusion(float3 pos, float3 normal, PAYLOAD_ARGS)
 {
+    // The tap loop keeps a compile-time bound, so a tap count above it repeats the outermost
+    // radius rather than extending the march. Settings that were never populated (all zero) fall
+    // back to the values that were hardcoded before the knobs existed.
+    float const start = renderingSettings.aoStartDistance > 0.f ? renderingSettings.aoStartDistance : 0.01f;
+    float const spacing = renderingSettings.aoTapSpacing > 0.f ? renderingSettings.aoTapSpacing : 0.03f;
+    float const intensity = renderingSettings.aoIntensity > 0.f ? renderingSettings.aoIntensity : 3.f;
+    int const taps = renderingSettings.aoTapCount >= 1.f ? (int)renderingSettings.aoTapCount : 8;
+
     float occ = 0.f;
     float sca = 1.f;
     int const zero = min((int)(fabs(pos.x)), 0);    //trick the compiler to avoid inlining
     renderingSettings.approximation = AM_ONLY_PRECOMPSDF;
     for (int i = zero; i < 8; i++)
     {
-        float hr = 0.01f + 0.12f * (float) (i) / 4.f;
+        int const base = min(i, taps - 1);
+        float hr = start + spacing * (float)base;
         float3 aopos = normal * hr + pos;
         float dd = mapCached(aopos, PASS_PAYLOAD_ARGS).signedDistance;
         occ += -(dd - hr) * sca;
         sca *= 0.95f;
     }
-    return clamp(1.f - 3.f * occ, 0.f, 1.f) * (0.5f + 0.5f * normal.y);
+    return clamp(1.f - intensity * occ, 0.f, 1.f) * (0.5f + 0.5f * normal.y);
 }
 
 float3 reflect(float3 inVector, float3 normal)

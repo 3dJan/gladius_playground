@@ -2,6 +2,9 @@
 #include "ImageRGBA.h"
 #include "Profiling.h"
 #include "ResourceManager.h"
+#include "compute/AmbientOcclusionConfig.h"
+#include "compute/FieldConfig.h"
+#include "compute/ShadowConfig.h"
 #include "compute/RayMarchConfig.h"
 #include "compute/RenderSessionInputs.h"
 #include "compute/TranslucencyConfig.h"
@@ -42,6 +45,9 @@ namespace gladius
         // Initialize OpenCL with the same enabled state and knobs as the neutral backend.
         compute::applyTranslucency(m_renderingSettings, compute::TranslucencyConfig{});
         compute::applyRayMarch(m_renderingSettings, compute::RayMarchConfig{});
+        compute::applyAmbientOcclusion(m_renderingSettings, compute::AmbientOcclusionConfig{});
+        compute::applyShadow(m_renderingSettings, compute::ShadowConfig{});
+        compute::applyField(m_renderingSettings, compute::FieldConfig{});
 
         initResolutions();
         createBuffer();

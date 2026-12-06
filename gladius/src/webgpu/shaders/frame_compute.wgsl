@@ -13,6 +13,9 @@ struct FrameUniforms {
     camera_projection_and_reserved: vec4<u32>,
     plane_origin_and_grid_spacing: vec4<f32>,
     plane_normal_and_reserved: vec4<f32>,
+    ambient_occlusion_params: vec4<f32>,
+    shadow_params: vec4<f32>,
+    field_params: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -152,10 +155,29 @@ fn build_platform(position: vec3<f32>) -> f32 {
     return platform;
 }
 
+// Field-overlay uniforms (x slice thickness, y stack repeat height, z stack slab thickness).
+// A shader that predates the uniforms reads zeros here, so fall back to the sizes that were
+// hardcoded before they existed rather than collapsing the overlay to a degenerate slab.
+fn field_slice_thickness() -> f32 {
+    let thickness = frame.field_params.x;
+    return select(1.0f, thickness, thickness > 0.0f);
+}
+
+fn field_stack_height() -> f32 {
+    let height = frame.field_params.y;
+    return select(2.5f, height, height > 0.0f);
+}
+
+fn field_stack_thickness() -> f32 {
+    let thickness = frame.field_params.z;
+    return select(0.5f, thickness, thickness > 0.0f);
+}
+
 fn field_overlay(position: vec3<f32>, slice_height: f32) -> f32 {
+    let thickness = field_slice_thickness();
     let minimum = vec3<f32>(frame.clipping_box_min.x,
                             frame.clipping_box_min.y,
-                            slice_height - 1.0f);
+                            slice_height - thickness);
     let maximum = vec3<f32>(frame.clipping_box_max.x,
                             frame.clipping_box_max.y,
                             slice_height);
@@ -163,10 +185,11 @@ fn field_overlay(position: vec3<f32>, slice_height: f32) -> f32 {
 }
 
 fn stack_overlay(position: vec3<f32>, slice_height: f32) -> f32 {
-    let stack_height = 2.5f;
+    let stack_height = field_stack_height();
+    let stack_thickness = field_stack_thickness();
     let stack_position = position.z - round(position.z / stack_height) * stack_height;
     let minimum = vec3<f32>(frame.clipping_box_min.x, frame.clipping_box_min.y, 0.0f);
-    let maximum = vec3<f32>(frame.clipping_box_max.x, frame.clipping_box_max.y, 0.5f);
+    let maximum = vec3<f32>(frame.clipping_box_max.x, frame.clipping_box_max.y, stack_thickness);
     let stack_distance = bounding_box_distance(
       vec3<f32>(position.x, position.y, stack_position), minimum, maximum);
     return max(clipping_box_distance(position, slice_height), stack_distance);
@@ -546,45 +569,70 @@ fn calc_soft_shadow(position: vec3<f32>, direction: vec3<f32>) -> f32 {
         }
     }
 
-    let fast = (frame.flags_mode_reserved.x & RF_FAST_SHADOW) != 0u;
-    let max_taps = select(32u, 10u, fast);
-    let minimum_step = select(0.5f, 1.5f, fast);
-    let maximum_step = select(1.0f, 3.0f, fast);
-    let exit_threshold = select(0.005f, 0.02f, fast);
+    // Soft-shadow uniforms (x penumbra softness k in mm, y exit threshold, z tap count). A shader
+    // that predates the uniforms reads zeros here, so fall back to the values the knobs replaced.
+    var softness = frame.shadow_params.x;
+    var exit_threshold = frame.shadow_params.y;
+    var taps = frame.shadow_params.z;
+    if (softness <= 0.0f || taps < 1.0f) {
+        softness = 4.0f;
+        exit_threshold = 0.005f;
+        taps = 32.0f;
+    }
 
-    var result = 20.0f;
-    var distance = 0.002f;
-    var taps = 0u;
-    for (var step = 0u; step < max_taps; step++) {
-        taps = taps + 1u;
+    // Penumbra estimation from https://iquilezles.org/articles/rmshadows/ : the step is driven by
+    // the SDF reading itself, so no fixed min/max step knobs exist and clamped steps cannot band.
+    // The softness k divides the closest-approach ratio, so larger k means softer shadows.
+    var result = 1.0f;
+    var distance = 0.02f;
+    var march_taps = 0u;
+    for (var step = 0u; step < u32(taps); step++) {
+        march_taps = march_taps + 1u;
         let sample_position = position + direction * distance;
         let sample_distance = evaluate_surface(sample_position).distance;
-        result = min(result, 8.0f * sample_distance / distance);
-        distance = distance + clamp(sample_distance, minimum_step, maximum_step);
+        if (sample_distance < 0.001f) {
+            return 0.0f;
+        }
+        result = min(result, softness * sample_distance / distance);
+        distance = distance + clamp(sample_distance, 0.01f, 0.5f);
         if (result < exit_threshold || distance > maximum_distance) {
             break;
         }
     }
-    recordMetric(5u, taps);
+    recordMetric(5u, march_taps);
     return clamp(result, 0.0f, 1.0f);
 }
 
 fn calc_ambient_occlusion(position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    let fast = (frame.flags_mode_reserved.x & RF_FAST_AO) != 0u;
-    let tap_count = select(8u, 4u, fast);
-    let tap_spacing = select(0.03f, 0.06f, fast);
-    let decay = select(0.95f, 0.9f, fast);
+    // Ambient-occlusion uniforms (x start distance, y tap spacing, z intensity, w tap count).
+    // A shader that predates the uniforms reads zeros here, so fall back to the values that were
+    // hardcoded before they existed rather than marching with a zero radius.
+    var start = frame.ambient_occlusion_params.x;
+    var spacing = frame.ambient_occlusion_params.y;
+    var intensity = frame.ambient_occlusion_params.z;
+    var taps = frame.ambient_occlusion_params.w;
+    if (spacing <= 0.0f || taps < 1.0f) {
+        start = 0.01f;
+        spacing = 0.03f;
+        intensity = 3.0f;
+        taps = 8.0f;
+    }
+
+    var tap_count = u32(taps);
+    if (start <= 0.0f) {
+        start = 0.001f;
+    }
 
     var occlusion = 0.0f;
     var scale = 1.0f;
     for (var step = 0u; step < tap_count; step++) {
-        let distance = 0.01f + tap_spacing * f32(step);
+        let distance = start + spacing * f32(step);
         let sample_distance = evaluate_surface(position + normal * distance).distance;
         occlusion = occlusion - (sample_distance - distance) * scale;
-        scale = scale * decay;
+        scale = scale * 0.95f;
     }
     recordMetric(6u, tap_count);
-    return clamp(1.0f - 3.0f * occlusion, 0.0f, 1.0f) * (0.5f + 0.5f * normal.y);
+    return clamp(1.0f - intensity * occlusion, 0.0f, 1.0f) * (0.5f + 0.5f * normal.y);
 }
 
 fn reflect_vector(in_vector: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {

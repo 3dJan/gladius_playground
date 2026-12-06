@@ -41,9 +41,12 @@
 #if defined(GLADIUS_ENABLE_OPENCL)
 #include "SvgWriter.h"
 #endif
+#include "compute/AmbientOcclusionConfig.h"
 #include "compute/ComputeBackendSettings.h"
 #include "compute/ApplicationComputeRuntime.h"
+#include "compute/FieldConfig.h"
 #include "compute/RayMarchConfig.h"
+#include "compute/ShadowConfig.h"
 #include "compute/types.h"
 #if defined(GLADIUS_ENABLE_WEBGPU)
 #include "webgpu/WebGPUComputeContext.h"
@@ -379,7 +382,7 @@ namespace gladius::ui
             }
         }
 
-        if (ImGui::CollapsingHeader("Rendering"))
+        if (ImGui::CollapsingHeader("Rendering", ImGuiTreeNodeFlags_DefaultOpen))
         {
             if (!m_computeAvailable)
             {
@@ -391,8 +394,7 @@ namespace gladius::ui
                     // Nothing else to do when compute is disabled
                 }
             }
-#if defined(GLADIUS_ENABLE_OPENCL)
-            else if (m_core)
+            else
             {
                 // Add save/load buttons for settings if ConfigManager is available
                 if (m_configManager)
@@ -405,70 +407,46 @@ namespace gladius::ui
                     if (ImGui::Button("Load Settings"))
                     {
                         loadRenderSettings();
+#if defined(GLADIUS_ENABLE_OPENCL)
+                        if (!m_core)
+#endif
+                        {
+                            m_renderWindow.invalidateViewDueToRenderSettingsChange();
+                        }
                         refreshModel();
                     }
                     ImGui::Separator();
                 }
 
-                // Toggle SDF visualization using rendering flags
-                auto & rs = m_core->getResourceContext()->getRenderingSettings();
-                if (ImGui::SliderFloat("Ray marching tolerance", &rs.quality, 0.1f, 20.0f))
+                // The knobs are grouped so a first-time reader is not faced with a wall of
+                // sliders: each effect keeps its own toggle and its own tuning range.
+                auto const itemWidth = 220.f * m_uiScale;
+                if (renderRayMarchSettingsSection(itemWidth))
                 {
-                    m_renderWindow.setRenderQuality(rs.quality);
-                    saveRenderSettings();
-                }
-
-                bool enableSdfRendering = (rs.flags & RF_SHOW_FIELD) != 0u;
-                if (ImGui::Checkbox("Show Distance field", &enableSdfRendering))
-                {
-                    if (enableSdfRendering)
-                        rs.flags |= RF_SHOW_FIELD;
-                    else
-                        rs.flags &= ~RF_SHOW_FIELD;
-                    refreshModel();
-                    saveRenderSettings();
-                }
-            }
-#else
-            else
-            {
-                auto & settings = m_renderWindow.getNeutralRenderSettings();
-                if (m_configManager)
-                {
-                    if (ImGui::Button("Save Settings"))
-                    {
-                        saveRenderSettings();
-                    }
-                    ImGui::SameLine();
-                    if (ImGui::Button("Load Settings"))
-                    {
-                        loadRenderSettings();
-                        m_renderWindow.invalidateViewDueToParameterChange();
-                    }
-                    ImGui::Separator();
-                }
-
-                if (ImGui::SliderFloat("Ray marching tolerance", &settings.quality, 0.1f, 20.0f))
-                {
-                    m_renderWindow.setRenderQuality(settings.quality);
-                    saveRenderSettings();
-                }
-                bool enableSdfRendering = (settings.flags & RF_SHOW_FIELD) != 0u;
-                if (ImGui::Checkbox("Show Distance field", &enableSdfRendering))
-                {
-                    if (enableSdfRendering)
-                    {
-                        settings.flags |= RF_SHOW_FIELD;
-                    }
-                    else
-                    {
-                        settings.flags &= ~RF_SHOW_FIELD;
-                    }
                     m_renderWindow.invalidateViewDueToRenderSettingsChange();
                     saveRenderSettings();
                 }
+                if (renderAmbientOcclusionSettingsSection(itemWidth))
+                {
+                    m_renderWindow.invalidateViewDueToRenderSettingsChange();
+                    saveRenderSettings();
+                }
+                if (renderShadowSettingsSection(itemWidth))
+                {
+                    m_renderWindow.invalidateViewDueToRenderSettingsChange();
+                    saveRenderSettings();
+                }
+                if (renderFieldSettingsSection(itemWidth))
+                {
+                    m_renderWindow.invalidateViewDueToRenderSettingsChange();
+                    saveRenderSettings();
+                }
+                if (renderTranslucencySettingsSection(itemWidth))
+                {
+                    m_renderWindow.invalidateView();
+                    saveRenderSettings();
+                }
             }
-#endif
         }
 
         if (ImGui::CollapsingHeader("Appearance"))
@@ -5317,6 +5295,8 @@ namespace gladius::ui
                 renderJson["showStack"] = hasFlag(RF_SHOW_STACK);
                 renderJson["showCoordinateSystem"] = hasFlag(RF_SHOW_COORDINATE_SYSTEM);
                 renderJson["translucencyEnabled"] = hasFlag(RF_ENABLE_TRANSLUCENCY);
+                renderJson["ambientOcclusionEnabled"] = !hasFlag(RF_DISABLE_AO);
+                renderJson["shadowsEnabled"] = !hasFlag(RF_DISABLE_SHADOWS);
                 renderJson["highQualityEnabled"] = m_renderWindow.isHighQualityRenderingEnabled();
             };
 #if defined(GLADIUS_ENABLE_OPENCL)
@@ -5336,6 +5316,22 @@ namespace gladius::ui
             renderJson["maxRaySteps"] = rayMarch.maxRaySteps;
             renderJson["previewMaxRaySteps"] = rayMarch.previewMaxRaySteps;
             renderJson["maxTravelDistanceMm"] = rayMarch.maxTravelDistanceMm;
+
+            auto const ambientOcclusion = m_renderWindow.readActiveAmbientOcclusion();
+            renderJson["aoTapCount"] = ambientOcclusion.tapCount;
+            renderJson["aoStartDistanceMm"] = ambientOcclusion.startDistanceMm;
+            renderJson["aoTapSpacingMm"] = ambientOcclusion.tapSpacingMm;
+            renderJson["aoIntensity"] = ambientOcclusion.intensity;
+
+            auto const shadow = m_renderWindow.readActiveShadow();
+            renderJson["shadowTapCount"] = shadow.tapCount;
+            renderJson["shadowSoftnessMm"] = shadow.softnessMm;
+            renderJson["shadowExitThreshold"] = shadow.exitThreshold;
+
+            auto const field = m_renderWindow.readActiveField();
+            renderJson["fieldSliceThicknessMm"] = field.sliceThicknessMm;
+            renderJson["fieldStackHeightMm"] = field.stackHeightMm;
+            renderJson["fieldStackThicknessMm"] = field.stackThicknessMm;
 
             m_configManager->setValue("rendering", "settings", renderJson);
         }
@@ -5471,6 +5467,69 @@ namespace gladius::ui
         }
         m_renderWindow.setRayMarchSettings(rayMarch);
 
+        auto ambientOcclusion = m_renderWindow.readActiveAmbientOcclusion();
+        ambientOcclusion.tapCount = readSteps("aoTapCount",
+                                              compute::MIN_AO_TAPS,
+                                              ambientOcclusion.tapCount);
+        auto const readFloat = [&renderJson](char const * key, float const fallback)
+        {
+            auto const value = renderJson.find(key);
+            if (value == renderJson.end() || !value->is_number())
+            {
+                return fallback;
+            }
+            try
+            {
+                return value->get<float>();
+            }
+            catch (nlohmann::json::exception const &)
+            {
+                return fallback;
+            }
+        };
+        ambientOcclusion.startDistanceMm =
+          readFloat("aoStartDistanceMm", ambientOcclusion.startDistanceMm);
+        ambientOcclusion.tapSpacingMm = readFloat("aoTapSpacingMm", ambientOcclusion.tapSpacingMm);
+        ambientOcclusion.intensity = readFloat("aoIntensity", ambientOcclusion.intensity);
+        // A settings file predating the toggle keeps whatever the running view has.
+        ambientOcclusion.fastTapCount = ambientOcclusion.tapCount;
+        ambientOcclusion.fastTapSpacingMm = ambientOcclusion.tapSpacingMm;
+        m_renderWindow.applyActiveAmbientOcclusion(ambientOcclusion);
+
+        auto shadow = m_renderWindow.readActiveShadow();
+        auto const readShadowSteps =
+          [&renderJson](char const * key, std::uint32_t const fallback)
+        {
+            auto const value = renderJson.find(key);
+            if (value == renderJson.end() || !value->is_number_integer())
+            {
+                return fallback;
+            }
+            try
+            {
+                return compute::readShadowTaps(
+                  value->get<std::int64_t>(), compute::MIN_SHADOW_TAPS, fallback);
+            }
+            catch (nlohmann::json::exception const &)
+            {
+                return fallback;
+            }
+        };
+        shadow.tapCount = readShadowSteps("shadowTapCount", shadow.tapCount);
+        shadow.softnessMm = readFloat("shadowSoftnessMm", shadow.softnessMm);
+        shadow.exitThreshold = readFloat("shadowExitThreshold", shadow.exitThreshold);
+        // A settings file predating the fast tier keeps whatever the running view has.
+        shadow.fastTapCount = shadow.tapCount;
+        shadow.fastSoftnessMm = shadow.softnessMm;
+        shadow.fastExitThreshold = shadow.exitThreshold;
+        m_renderWindow.applyActiveShadow(shadow);
+
+        auto field = m_renderWindow.readActiveField();
+        field.sliceThicknessMm = readFloat("fieldSliceThicknessMm", field.sliceThicknessMm);
+        field.stackHeightMm = readFloat("fieldStackHeightMm", field.stackHeightMm);
+        field.stackThicknessMm = readFloat("fieldStackThicknessMm", field.stackThicknessMm);
+        m_renderWindow.applyActiveField(field);
+
         auto persistentFlags = currentFlags;
         auto const applyFlag = [&persistentFlags](std::uint32_t const flag, bool const enabled)
         {
@@ -5496,6 +5555,18 @@ namespace gladius::ui
                            (currentFlags & RF_SHOW_COORDINATE_SYSTEM) != 0u));
         applyFlag(RF_ENABLE_TRANSLUCENCY,
                   readBool("translucencyEnabled", (currentFlags & RF_ENABLE_TRANSLUCENCY) != 0u));
+        auto const ambientOcclusionValue = renderJson.find("ambientOcclusionEnabled");
+        auto const ambientOcclusionEnabled =
+          ambientOcclusionValue != renderJson.end() && ambientOcclusionValue->is_boolean()
+            ? ambientOcclusionValue->get<bool>()
+            : (persistentFlags & RF_DISABLE_AO) == 0u;
+        applyFlag(RF_DISABLE_AO, !ambientOcclusionEnabled);
+
+        auto const shadowsValue = renderJson.find("shadowsEnabled");
+        auto const shadowsEnabled = shadowsValue != renderJson.end() && shadowsValue->is_boolean()
+                                      ? shadowsValue->get<bool>()
+                                      : (persistentFlags & RF_DISABLE_SHADOWS) == 0u;
+        applyFlag(RF_DISABLE_SHADOWS, !shadowsEnabled);
 
 #if defined(GLADIUS_ENABLE_OPENCL)
         if (m_core)
@@ -5510,10 +5581,92 @@ namespace gladius::ui
             auto & renderSettings = m_renderWindow.getNeutralRenderSettings();
             renderSettings.quality = quality;
             renderSettings.flags = persistentFlags;
+            // The widgets draw against plain bools, so keep their caches in step with the flags.
+            renderSettings.ambientOcclusionEnabled = ambientOcclusionEnabled;
+            renderSettings.shadowsEnabled = shadowsEnabled;
+            renderSettings.fieldOverlayEnabled = (persistentFlags & RF_SHOW_FIELD) != 0u;
+            renderSettings.stackOverlayEnabled = (persistentFlags & RF_SHOW_STACK) != 0u;
         }
         m_renderWindow.setRenderQuality(quality);
 
         // Log success
         m_logger->addEvent({"Rendering settings loaded", events::Severity::Info});
+    }
+
+    bool MainWindow::renderRayMarchSettingsSection(float const itemWidth)
+    {
+        if (!ImGui::CollapsingHeader("Ray Marching"))
+        {
+            return false;
+        }
+        auto config = m_renderWindow.getRayMarchSettings();
+        if (!renderRayMarchControls(config, itemWidth))
+        {
+            return false;
+        }
+        m_renderWindow.setRayMarchSettings(config);
+        return true;
+    }
+
+    bool MainWindow::renderAmbientOcclusionSettingsSection(float const itemWidth)
+    {
+        if (!ImGui::CollapsingHeader("Ambient Occlusion"))
+        {
+            return false;
+        }
+        auto & neutral = m_renderWindow.getNeutralRenderSettings();
+        if (!renderAmbientOcclusionControls(neutral, neutral.ambientOcclusionEnabled, itemWidth))
+        {
+            return false;
+        }
+        compute::setAmbientOcclusionEnabled(neutral, neutral.ambientOcclusionEnabled);
+        m_renderWindow.applyActiveAmbientOcclusion(compute::readAmbientOcclusion(neutral));
+        return true;
+    }
+
+    bool MainWindow::renderShadowSettingsSection(float const itemWidth)
+    {
+        if (!ImGui::CollapsingHeader("Shadows"))
+        {
+            return false;
+        }
+        auto & neutral = m_renderWindow.getNeutralRenderSettings();
+        if (!renderShadowControls(neutral, itemWidth))
+        {
+            return false;
+        }
+        compute::setShadowEnabled(neutral, neutral.shadowsEnabled);
+        m_renderWindow.applyActiveShadow(compute::readShadow(neutral));
+        return true;
+    }
+
+    bool MainWindow::renderFieldSettingsSection(float const itemWidth)
+    {
+        if (!ImGui::CollapsingHeader("Fields"))
+        {
+            return false;
+        }
+        auto & neutral = m_renderWindow.getNeutralRenderSettings();
+        if (!renderFieldControls(neutral, itemWidth))
+        {
+            return false;
+        }
+        m_renderWindow.applyActiveField(compute::readField(neutral));
+        return true;
+    }
+
+    bool MainWindow::renderTranslucencySettingsSection(float const itemWidth)
+    {
+        if (!ImGui::CollapsingHeader("Translucency"))
+        {
+            return false;
+        }
+        auto config = m_renderWindow.readActiveTranslucency();
+        if (!renderTranslucencyControls(config, itemWidth))
+        {
+            return false;
+        }
+        m_renderWindow.applyActiveTranslucency(config);
+        return true;
     }
 }

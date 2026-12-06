@@ -71,6 +71,12 @@ namespace gladius::compute
         std::uint32_t renderingMode{};
         /// x: reference thickness mm, y: interior step size, z: max interior steps, w: transmittance floor.
         std::array<float, 4> translucencyParams{};
+        /// x: tap start distance mm, y: tap spacing mm, z: intensity, w: tap count.
+        std::array<float, 4> ambientOcclusionParams{};
+        /// x: penumbra softness k mm, y: exit threshold, z: tap count.
+        std::array<float, 3> shadowParams{};
+        /// x: slice thickness mm, y: stack repeat height mm, z: stack slab thickness mm.
+        std::array<float, 4> fieldParams{};
         /// Surfaces shaded per ray while translucency is active; zero selects the shader default.
         std::uint32_t translucencyMaxSurfaces{};
         /// Plane-intersection inspection mode (0 = off, 1 = shaded clip, 2 = 2D SDF distance field).

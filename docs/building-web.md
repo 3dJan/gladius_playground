@@ -5,16 +5,72 @@ native `linux-webgpu-releaseWithDebug` targets are unchanged.
 
 ## Prerequisites
 
-Install and activate the Emscripten SDK, then ensure `EMSDK` points to the SDK
-root. The preset uses the SDK's CMake toolchain directly. Python 3 is also
-required at configure time to extract preview PNGs from the bundled 3MF files.
+Install the Emscripten SDK and activate it in every shell that configures or
+builds the target:
+
+```sh
+source ~/emsdk/emsdk_env.sh
+```
+
+Sourcing the SDK script is required, not optional: it puts `emcc`/`em++` on
+`PATH` and exports `EMSDK`, which the vcpkg toolchain uses to locate the
+compiler. Prepending the SDK's `emscripten` directory to `PATH` alone is not
+enough — `emcc` fails its own runtime assertions without `EMSDK`. Python 3 is
+also required at configure time to extract preview PNGs from the bundled 3MF
+files.
 
 ## Configure and build
 
-From `gladius/`, configure the `web-release` preset and build the `gladius`
-target. This is the full Gladius application source graph, not a standalone
-WebGPU demo. The output is written to `out/build/web-release/web/` and includes
-a self-contained `gladius.html` with the packaged runtime data.
+The CMake presets live in `gladius/`, so run both commands from that directory:
+
+```sh
+cd gladius
+cmake --preset web-release
+cmake --build --preset web-release
+```
+
+This is the full Gladius application source graph, not a standalone WebGPU demo.
+The output is written to `out/build/web-release/web/` and includes a
+self-contained `gladius.html` with the packaged runtime data.
+
+The first configure installs every dependency for the `wasm32-emscripten`
+triplet through vcpkg, which takes several minutes.
+
+## Dependency setup for wasm32
+
+Everything below keeps the vendored `vcpkg` submodule untouched: fixes live in
+an overlay triplet and in the repo-local overlay ports.
+
+- **`gladius/vcpkg-triplets/wasm32-emscripten.cmake`** — an *overlay triplet*
+  (passed as `VCPKG_OVERLAY_TRIPLETS`) that overrides vcpkg's community
+  `wasm32-emscripten` triplet. Emscripten 7 ships a leaner libc++, so two ports
+  fail to compile without forcing extra includes into every C++ translation
+  unit: Clipper2 2.0.1 calls `std::back_inserter()` from `clipper.core.h`
+  without `<iterator>`, and `imgui-node-editor`'s `crude_json.cpp` calls
+  `std::terminate()` without `<exception>`. The same triplet adds `-fPIC`,
+  because lib3mf links as `lib3mf.so` while its C dependencies (libzip, zlib,
+  bzip2) build static archives that `wasm-ld` otherwise rejects inside the
+  shared object with `recompile with -fPIC`.
+- **One patch to the existing `lib3mf` overlay port** — the already-vendored
+  port gains `fix-missing-time-include.patch`, which supplies a `<time.h>`
+  include that its `NMR_Time.cpp` relies on transitively.
+- **One new overlay port: `dawn`** — this is the only fix that cannot be made
+  with triplet flags. `dawn::webgpu_dawn` compiles `share/dawn/src/webgpu.cpp`
+  through Emscripten's own ports system (`--use-port=.../emdawnwebgpu.port.py`)
+  at link time, so `VCPKG_C(XX)_FLAGS` never reach that translation unit.
+  Emscripten 7's libc++ no longer pulls `<string>`, `<optional>` and
+  `<algorithm>` in transitively, and `webgpu.cpp` uses `std::string`,
+  `std::optional` and `std::find` without declaring them, so the link fails with
+  `implicit instantiation of undefined template 'std::basic_string<char>'`.
+  `gladius/vcpkg-overlay-ports/dawn/` is a copy of the upstream port plus
+  `001-fix-missing-standard-includes.patch`, which adds those three includes.
+
+The `web-release` preset also points `VCPKG_CHAINLOAD_TOOLCHAIN_FILE` at
+vcpkg's own `scripts/toolchains/emscripten.cmake`. That wrapper includes
+Emscripten's toolchain *and* forwards `VCPKG_C(XX)_FLAGS`, so the top-level
+configure and the port builds share one flag set. Chainloading
+`Emscripten.cmake` directly instead would leave the top-level project on the
+host compiler, where vcpkg's 32-bit version guards reject every wasm package.
 
 The generated page embeds the Wasm and virtual filesystem so it can be opened
 directly from `file://` during development. Serving it over HTTP is still

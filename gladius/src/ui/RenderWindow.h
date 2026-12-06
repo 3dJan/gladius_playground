@@ -5,7 +5,9 @@
 #include "OrbitalCamera.h"
 #include "UiFpsBenchmark.h"
 #include "compute/ApplicationComputeRuntime.h"
+#include "compute/FieldConfig.h"
 #include "compute/RenderQualityTier.h"
+#include "compute/ShadowConfig.h"
 #if defined(GLADIUS_ENABLE_OPENCL)
 #include "compute/ComputeCore.h"
 #include "compute/OpenCLRenderRequestFactory.h"
@@ -16,7 +18,10 @@
 #include "render/FramePresenter.h"
 #include "render/RealtimeRaymarchController.h"
 #include "render/WebGPUFrameAccelerationPolicy.h"
+#include "RenderAmbientOcclusionControls.h"
+#include "RenderFieldControls.h"
 #include "RenderRayMarchControls.h"
+#include "RenderShadowControls.h"
 #include "RenderTranslucencyControls.h"
 #include <algorithm>
 #include <array>
@@ -127,6 +132,30 @@ namespace gladius::ui
          * The caller is responsible for invalidating the view afterwards.
          */
         void setRayMarchSettings(compute::RayMarchConfig const & config);
+
+        /// @brief Ambient-occlusion knobs of whichever render backend currently owns the view.
+        [[nodiscard]] compute::AmbientOcclusionConfig readActiveAmbientOcclusion() const;
+        /// @brief Push the ambient-occlusion knobs back to the owning render backend.
+        /// @return true when a value actually changed
+        bool applyActiveAmbientOcclusion(compute::AmbientOcclusionConfig const & config);
+
+        /// @brief Soft-shadow knobs of whichever render backend currently owns the view.
+        [[nodiscard]] compute::ShadowConfig readActiveShadow() const;
+        /// @brief Push the soft-shadow knobs back to the owning render backend.
+        /// @return true when a value actually changed
+        bool applyActiveShadow(compute::ShadowConfig const & config);
+
+        /// @brief Field-overlay knobs of whichever render backend currently owns the view.
+        [[nodiscard]] compute::FieldConfig readActiveField() const;
+        /// @brief Push the field-overlay knobs back to the owning render backend.
+        /// @return true when a value actually changed
+        bool applyActiveField(compute::FieldConfig const & config);
+
+        /// @brief Translucency state of whichever render backend currently owns the view.
+        [[nodiscard]] compute::TranslucencyConfig readActiveTranslucency() const;
+        /// @brief Push translucency state back to the owning render backend.
+        /// @return true when a value actually changed
+        bool applyActiveTranslucency(compute::TranslucencyConfig const & config);
 
         /**
          * @brief Set the document reference for checking loading state
@@ -648,11 +677,6 @@ namespace gladius::ui
         [[nodiscard]] float activeProjectionScale() const noexcept;
         [[nodiscard]] bool isNeutralDocumentReady();
 
-        /// @brief Translucency state of whichever render backend currently owns the view.
-        [[nodiscard]] compute::TranslucencyConfig readActiveTranslucency() const;
-        /// @brief Push translucency state back to the owning render backend.
-        /// @return true when a value actually changed
-        bool applyActiveTranslucency(compute::TranslucencyConfig const & config);
         /**
          * @brief Draw the translucency section of the rendering menu.
          * @return true when the user changed a value, i.e. the view has to be invalidated
@@ -669,6 +693,21 @@ namespace gladius::ui
          * @return true when the user changed a value, i.e. the view has to be invalidated
          */
         bool renderRayMarchMenuSection();
+        /**
+         * @brief Draw the ambient-occlusion toggle and sliders in the rendering menu.
+         * @return true when the user changed a value, i.e. the view has to be invalidated
+         */
+        bool renderAmbientOcclusionMenuSection();
+        /**
+         * @brief Draw the soft-shadow toggle and sliders in the rendering menu.
+         * @return true when the user changed a value, i.e. the view has to be invalidated
+         */
+        bool renderShadowMenuSection();
+        /**
+         * @brief Draw the field-overlay toggles and sliders in the rendering menu.
+         * @return true when the user changed a value, i.e. the view has to be invalidated
+         */
+        bool renderFieldMenuSection();
         /**
          * @brief Draw the device-quality tier selector of the rendering menu.
          * @return true when the user changed the tier, i.e. the view has to be invalidated

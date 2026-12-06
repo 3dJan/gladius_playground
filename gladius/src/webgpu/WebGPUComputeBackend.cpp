@@ -1658,7 +1658,11 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                     request.planeNormal[0],
                     request.planeNormal[1],
                     request.planeNormal[2],
-                    0.0f}};
+                    0.0f},
+                  .ambientOcclusionParams = request.ambientOcclusionParams,
+                  .shadowParams = request.shadowParams,
+                  .shadowPadding = {0.0f},
+                  .fieldParams = request.fieldParams};
                 if (request.modelBounds.has_value())
                 {
                     uniforms.clippingBoxMin = {request.modelBounds->min[0],

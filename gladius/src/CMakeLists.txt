@@ -139,6 +139,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
         # "exception catching is not enabled".
         "-sNO_DISABLE_EXCEPTION_CATCHING=1"
         )
+    # Copy lib3mf shared objects next to the HTML so the browser can fetch them.
+    # -sSINGLE_FILE embeds the main wasm but not dlopen-loaded side modules.
+    get_target_property(_lib3mf_loc_release lib3mf::lib3mf IMPORTED_LOCATION_RELEASE)
+    get_target_property(_lib3mf_loc         lib3mf::lib3mf IMPORTED_LOCATION)
+    set(_lib3mf_resolved "${_lib3mf_loc_release}")
+    if(NOT _lib3mf_resolved)
+        set(_lib3mf_resolved "${_lib3mf_loc}")
+    endif()
+    if(_lib3mf_resolved)
+        get_filename_component(_lib3mf_dir "${_lib3mf_resolved}" DIRECTORY)
+        file(GLOB _lib3mf_so_files "${_lib3mf_dir}/lib3mf.so*")
+        foreach(_so ${_lib3mf_so_files})
+            get_filename_component(_so_name "${_so}" NAME)
+            add_custom_command(TARGET ${BINARY} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${_so}" "${CMAKE_BINARY_DIR}/web/${_so_name}"
+                COMMENT "Copying ${_so_name} to web output"
+                VERBATIM)
+        endforeach()
+    endif()
+
     # Patch the Emscripten-generated JS for canvas scissor clipping.
     include(${CMAKE_SOURCE_DIR}/cmake/patch_webgpu_js.cmake)
     add_custom_command(TARGET ${BINARY} POST_BUILD

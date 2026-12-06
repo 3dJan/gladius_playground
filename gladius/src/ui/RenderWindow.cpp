@@ -1861,6 +1861,24 @@ namespace gladius::ui
                                   }
                                   m_renderWindowState.renderQuality = quality;
 
+                                  if (renderAmbientOcclusionMenuSection())
+                                  {
+                                      settingsChanged = true;
+                                      invalidateViewDueToRenderSettingsChange();
+                                  }
+
+                                  if (renderShadowMenuSection())
+                                  {
+                                      settingsChanged = true;
+                                      invalidateViewDueToRenderSettingsChange();
+                                  }
+
+                                  if (renderFieldMenuSection())
+                                  {
+                                      settingsChanged = true;
+                                      invalidateViewDueToRenderSettingsChange();
+                                  }
+
                                   if (renderTranslucencyMenuSection())
                                   {
                                       settingsChanged = true;

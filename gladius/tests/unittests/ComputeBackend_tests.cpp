@@ -4,6 +4,7 @@
 #include "compute/ComputeRendererFactory.h"
 #include "compute/IComputeBackend.h"
 #include "compute/RenderBackendSession.h"
+#include "compute/RenderContracts.h"
 #include "Document.h"
 #include "kernel/types.h"
 #include "webgpu/WebGPUDispatchPolicy.h"
@@ -275,7 +276,7 @@ namespace gladius::compute::tests
 
     TEST(WebGPUShaderAbi, FrameUniforms_HasWebGpuCompatibleLayout)
     {
-        EXPECT_EQ(sizeof(webgpu::FrameUniforms), 224u);
+        EXPECT_EQ(sizeof(webgpu::FrameUniforms), 272u);
         EXPECT_EQ(alignof(webgpu::FrameUniforms), 16u);
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, eyeAndMaxDistance), 0u);
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, forwardAndHorizontalScale), 16u);
@@ -291,6 +292,9 @@ namespace gladius::compute::tests
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, cameraProjectionAndReserved), 176u);
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, planeOriginAndGridSpacing), 192u);
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, planeNormalAndReserved), 208u);
+        EXPECT_EQ(offsetof(webgpu::FrameUniforms, ambientOcclusionParams), 224u);
+        EXPECT_EQ(offsetof(webgpu::FrameUniforms, shadowParams), 240u);
+        EXPECT_EQ(offsetof(webgpu::FrameUniforms, fieldParams), 256u);
     }
 
     TEST(WebGPUDispatchPolicy, CalculateSliceDispatchSize_WithPartialWorkgroups_RoundsUp)
@@ -416,10 +420,14 @@ namespace gladius::compute::tests
 
         auto const source = loadFrameShaderSource();
         ASSERT_FALSE(source.empty());
+        // Both marchers take their tier from the packed uniforms, so the shader only needs the
+        // flag's value to mirror the kernel; it must never re-decide the tier itself.
         EXPECT_NE(source.find("const RF_FAST_SHADOW: u32 = 64u;"), std::string::npos);
         EXPECT_NE(source.find("const RF_FAST_AO: u32 = 128u;"), std::string::npos);
-        EXPECT_NE(source.find("RF_FAST_SHADOW) != 0u"), std::string::npos);
-        EXPECT_NE(source.find("RF_FAST_AO) != 0u"), std::string::npos);
+        EXPECT_EQ(webgpu::RF_FAST_SHADOW, compute::RENDER_FLAG_FAST_SHADOW);
+        EXPECT_EQ(webgpu::RF_FAST_AO, compute::RENDER_FLAG_FAST_AO);
+        EXPECT_EQ(source.find("RF_FAST_SHADOW) != 0u"), std::string::npos);
+        EXPECT_EQ(source.find("RF_FAST_AO) != 0u"), std::string::npos);
     }
 
     TEST(WebGPUShaderAbi, TileCullingFlag_MirrorsKernelAndShader)

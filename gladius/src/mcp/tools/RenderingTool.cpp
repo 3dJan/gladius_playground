@@ -7,10 +7,13 @@
 #include "RenderingToolSettings.h"
 #include "../../Application.h"
 #include "../../Document.h"
+#include "compute/AmbientOcclusionConfig.h"
+#include "compute/FieldConfig.h"
 #include "compute/PlaneIntersection.h"
 #include "compute/ViewportFraming.h"
 #include "compute/RenderContracts.h"
 #include "compute/RayMarchConfig.h"
+#include "compute/ShadowConfig.h"
 #include "compute/TranslucencyConfig.h"
 #include <algorithm>
 #include <array>
@@ -270,6 +273,207 @@ namespace gladius
                 return describeTranslucency(compute::readTranslucency(*settings));
             }
 
+            /**
+             * @brief Read the ambient-occlusion keys of a render request.
+             *
+             * Out-of-range values are clamped into the range the marchers tolerate, mirroring the UI
+             * sliders. Returns no value when the caller asked for nothing ambient-occlusion related,
+             * so the caller keeps the settings it already has.
+             */
+            [[nodiscard]] std::optional<compute::AmbientOcclusionConfig>
+              parseAmbientOcclusionSettings(nlohmann::json const & renderSettings)
+            {
+                static constexpr char const * const keys[] = {"ao_taps",
+                                                              "ao_start_distance_mm",
+                                                              "ao_tap_spacing_mm",
+                                                              "ao_intensity"};
+                bool anyPresent = false;
+                for (auto const * const key : keys)
+                {
+                    anyPresent = anyPresent || renderSettings.contains(key);
+                }
+                if (!anyPresent)
+                {
+                    return std::nullopt;
+                }
+
+                auto config = compute::AmbientOcclusionConfig{};
+                if (renderSettings.contains("ao_taps"))
+                {
+                    try
+                    {
+                        auto const taps = renderSettings.at("ao_taps").get<std::int64_t>();
+                        config.tapCount =
+                          compute::readAmbientOcclusionTaps(taps, config.tapCount);
+                    }
+                    catch (nlohmann::json::exception const &)
+                    {
+                        // A malformed tap count keeps the caller's current value.
+                    }
+                }
+                auto const readFloat = [&renderSettings](char const * const key, float const fallback)
+                {
+                    if (!renderSettings.contains(key))
+                    {
+                        return fallback;
+                    }
+                    try
+                    {
+                        return renderSettings.at(key).get<float>();
+                    }
+                    catch (nlohmann::json::exception const &)
+                    {
+                        return fallback;
+                    }
+                };
+                config.startDistanceMm =
+                  readFloat("ao_start_distance_mm", config.startDistanceMm);
+                config.tapSpacingMm = readFloat("ao_tap_spacing_mm", config.tapSpacingMm);
+                config.intensity = readFloat("ao_intensity", config.intensity);
+                // The fast tier mirrors the full tier, matching the UI which exposes one spacing
+                // and one tap count for both quality levels.
+                config.fastTapCount = config.tapCount;
+                config.fastTapSpacingMm = config.tapSpacingMm;
+                return compute::clampAmbientOcclusion(config);
+            }
+
+            /// @brief Describe the ambient-occlusion knobs a render actually used.
+            [[nodiscard]] nlohmann::json
+              describeAmbientOcclusion(compute::AmbientOcclusionConfig const & config)
+            {
+                return nlohmann::json{{"ao_taps", config.tapCount},
+                                      {"ao_start_distance_mm", config.startDistanceMm},
+                                      {"ao_tap_spacing_mm", config.tapSpacingMm},
+                                      {"ao_intensity", config.intensity}};
+            }
+
+            /**
+             * @brief Read the soft-shadow keys of a render request.
+             *
+             * Out-of-range values are clamped into the range the marchers tolerate, mirroring the UI
+             * sliders. Returns no value when the caller asked for nothing shadow related, so the
+             * caller keeps the settings it already has.
+             */
+            [[nodiscard]] std::optional<compute::ShadowConfig>
+              parseShadowSettings(nlohmann::json const & renderSettings)
+            {
+                static constexpr char const * const keys[] = {
+                  "shadow_taps",
+                  "shadow_softness_mm",
+                  "shadow_exit_threshold"};
+                bool anyPresent = false;
+                for (auto const * const key : keys)
+                {
+                    anyPresent = anyPresent || renderSettings.contains(key);
+                }
+                if (!anyPresent)
+                {
+                    return std::nullopt;
+                }
+
+                auto config = compute::ShadowConfig{};
+                if (renderSettings.contains("shadow_taps"))
+                {
+                    try
+                    {
+                        auto const taps = renderSettings.at("shadow_taps").get<std::int64_t>();
+                        config.tapCount = compute::readShadowTaps(
+                          taps, compute::MIN_SHADOW_TAPS, config.tapCount);
+                    }
+                    catch (nlohmann::json::exception const &)
+                    {
+                        // A malformed tap count keeps the caller's current value.
+                    }
+                }
+                auto const readFloat =
+                  [&renderSettings](char const * const key, float const fallback)
+                {
+                    if (!renderSettings.contains(key))
+                    {
+                        return fallback;
+                    }
+                    try
+                    {
+                        return renderSettings.at(key).get<float>();
+                    }
+                    catch (nlohmann::json::exception const &)
+                    {
+                        return fallback;
+                    }
+                };
+                config.softnessMm = readFloat("shadow_softness_mm", config.softnessMm);
+                config.exitThreshold = readFloat("shadow_exit_threshold", config.exitThreshold);
+                // The coarse tier mirrors the full tier, matching the UI which exposes one tap
+                // count and one softness for both quality levels.
+                config.fastTapCount = config.tapCount;
+                config.fastSoftnessMm = config.softnessMm;
+                config.fastExitThreshold = config.exitThreshold;
+                return compute::clampShadow(config);
+            }
+
+            /// @brief Describe the soft-shadow knobs a render actually used.
+            [[nodiscard]] nlohmann::json describeShadow(compute::ShadowConfig const & config)
+            {
+                return nlohmann::json{{"shadow_taps", config.tapCount},
+                                      {"shadow_softness_mm", config.softnessMm},
+                                      {"shadow_exit_threshold", config.exitThreshold}};
+            }
+
+            /**
+             * @brief Read the field-overlay keys of a render request.
+             *
+             * Returns no value when the caller asked for nothing field related, so the caller keeps
+             * the settings it already has.
+             */
+            [[nodiscard]] std::optional<compute::FieldConfig>
+              parseFieldSettings(nlohmann::json const & renderSettings)
+            {
+                static constexpr char const * const keys[] = {"field_slice_thickness_mm",
+                                                              "field_stack_height_mm",
+                                                              "field_stack_thickness_mm"};
+                bool anyPresent = false;
+                for (auto const * const key : keys)
+                {
+                    anyPresent = anyPresent || renderSettings.contains(key);
+                }
+                if (!anyPresent)
+                {
+                    return std::nullopt;
+                }
+
+                auto config = compute::FieldConfig{};
+                auto const readFloat =
+                  [&renderSettings](char const * const key, float const fallback)
+                {
+                    if (!renderSettings.contains(key))
+                    {
+                        return fallback;
+                    }
+                    try
+                    {
+                        return renderSettings.at(key).get<float>();
+                    }
+                    catch (nlohmann::json::exception const &)
+                    {
+                        return fallback;
+                    }
+                };
+                config.sliceThicknessMm =
+                  readFloat("field_slice_thickness_mm", config.sliceThicknessMm);
+                config.stackHeightMm = readFloat("field_stack_height_mm", config.stackHeightMm);
+                config.stackThicknessMm =
+                  readFloat("field_stack_thickness_mm", config.stackThicknessMm);
+                return compute::clampField(config);
+            }
+
+            /// @brief Describe the field-overlay knobs a render actually used.
+            [[nodiscard]] nlohmann::json describeField(compute::FieldConfig const & config)
+            {
+                return nlohmann::json{{"field_slice_thickness_mm", config.sliceThicknessMm},
+                                      {"field_stack_height_mm", config.stackHeightMm},
+                                      {"field_stack_thickness_mm", config.stackThicknessMm}};
+            }
+
             [[nodiscard]] nlohmann::json renderWebGpuPng(
               Document & document,
               std::string const & outputPath,
@@ -391,11 +595,34 @@ namespace gladius
             parseInspectionRenderSettings(nlohmann::json const & renderSettings)
             {
                 auto settings = parseTranslucencySettings(renderSettings);
+                auto const ambientOcclusion = parseAmbientOcclusionSettings(renderSettings);
+                auto const shadow = parseShadowSettings(renderSettings);
+                auto const field = parseFieldSettings(renderSettings);
                 bool const hasOrthoWidth = renderSettings.contains("ortho_width_mm");
                 bool const hasOrthoHeight = renderSettings.contains("ortho_height_mm");
                 if (!settings.has_value())
                 {
                     settings.emplace();
+                }
+                if (ambientOcclusion.has_value())
+                {
+                    compute::applyAmbientOcclusion(*settings, *ambientOcclusion);
+                }
+                if (shadow.has_value())
+                {
+                    compute::applyShadow(*settings, *shadow);
+                }
+                if (field.has_value())
+                {
+                    compute::applyField(*settings, *field);
+                }
+                if (renderSettings.contains("show_field"))
+                {
+                    compute::setFieldOverlayEnabled(*settings, renderSettings.value("show_field", false));
+                }
+                if (renderSettings.contains("show_stack"))
+                {
+                    compute::setStackOverlayEnabled(*settings, renderSettings.value("show_stack", false));
                 }
                 if (hasOrthoWidth)
                 {
@@ -964,6 +1191,10 @@ namespace gladius
                 auto const rayMarchDescription = describeRayMarch(
                   settings.has_value() ? compute::readRayMarch(*settings)
                                        : compute::RayMarchConfig{});
+                auto const shadowDescription = describeShadow(
+                  settings.has_value() ? compute::readShadow(*settings) : compute::ShadowConfig{});
+                auto const fieldDescription = describeField(
+                  settings.has_value() ? compute::readField(*settings) : compute::FieldConfig{});
                 if (backend.has_value() &&
                     *backend == compute::ComputeBackendKind::WebGPU)
                 {
@@ -971,7 +1202,9 @@ namespace gladius
                       {"cameraSettings", cameraSettings},
                       {"renderSettings", renderSettings},
                       {"translucency", describeTranslucency(inspectionSettings)},
-                      {"ray_march", rayMarchDescription}};
+                      {"ray_march", rayMarchDescription},
+                      {"shadows", shadowDescription},
+                      {"fields", fieldDescription}};
                     return renderWebGpuPng(*document,
                                            outputPath,
                                            width,

@@ -1,3 +1,6 @@
+#include "compute/AmbientOcclusionConfig.h"
+#include "compute/FieldConfig.h"
+#include "compute/ShadowConfig.h"
 #include "webgpu/WebGPUComputeRenderer.h"
 
 #include "kernel/types.h"
@@ -292,6 +295,13 @@ namespace gladius::webgpu
                                            request.settings.translucencyInteriorStepSize,
                                            static_cast<float>(request.settings.translucencyMaxInteriorSteps),
                                            request.settings.translucencyFloor},
+                    .ambientOcclusionParams = compute::packAmbientOcclusion(
+                      compute::readAmbientOcclusion(request.settings),
+                      (request.settings.flags & RF_FAST_AO) != 0u),
+                    .shadowParams =
+                      compute::packShadow(compute::readShadow(request.settings),
+                                          (request.settings.flags & RF_FAST_SHADOW) != 0u),
+                    .fieldParams = compute::packField(compute::readField(request.settings)),
                     .translucencyMaxSurfaces = translucencyActive ? request.settings.translucencyMaxSurfaces : 0u,
                     .planeIntersectionMode = request.settings.planeIntersectionMode,
                     .planeOriginMm = request.settings.planeOriginMm,

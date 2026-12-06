@@ -2,6 +2,9 @@
 
 #include "ImageRGBA.h"
 #include "RenderProgram.h"
+#include "compute/AmbientOcclusionConfig.h"
+#include "compute/FieldConfig.h"
+#include "compute/ShadowConfig.h"
 
 #include <algorithm>
 #include <atomic>
@@ -74,6 +77,19 @@ namespace gladius::compute
             // this dispatch is a preview or a full-quality frame.
             settings.rayMarchMaxSteps = static_cast<float>(snapshot.maxRaySteps);
             settings.rayMarchMaxTravelDistance = snapshot.maxTravelDistance;
+            auto const ambientOcclusion = readAmbientOcclusion(snapshot);
+            settings.aoStartDistance = ambientOcclusion.startDistanceMm;
+            settings.aoTapSpacing = ambientOcclusion.tapSpacingMm;
+            settings.aoIntensity = ambientOcclusion.intensity;
+            settings.aoTapCount = static_cast<float>(ambientOcclusion.tapCount);
+            auto const shadow = readShadow(snapshot);
+            settings.shadowSoftness = shadow.softnessMm;
+            settings.shadowExitThreshold = shadow.exitThreshold;
+            settings.shadowTapCount = static_cast<float>(shadow.tapCount);
+            auto const field = readField(snapshot);
+            settings.fieldSliceThickness = field.sliceThicknessMm;
+            settings.fieldStackHeight = field.stackHeightMm;
+            settings.fieldStackThickness = field.stackThicknessMm;
             return settings;
         }
 

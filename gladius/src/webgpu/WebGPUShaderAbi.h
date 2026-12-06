@@ -44,6 +44,13 @@ namespace gladius::webgpu
         std::array<std::uint32_t, 4> cameraProjectionAndReserved{};
         std::array<float, 4> planeOriginAndGridSpacing{};
         std::array<float, 4> planeNormalAndReserved{};
+        /// x: tap start distance mm, y: tap spacing mm, z: occlusion intensity, w: tap count.
+        std::array<float, 4> ambientOcclusionParams{};
+        /// x: penumbra softness k mm, y: exit threshold, z: tap count.
+        std::array<float, 3> shadowParams{};
+        std::array<float, 1> shadowPadding{};
+
+        std::array<float, 4> fieldParams{};
     };
 
     static_assert(alignof(FrameUniforms) == 16u);
@@ -53,7 +60,10 @@ namespace gladius::webgpu
     static_assert(offsetof(FrameUniforms, cameraProjectionAndReserved) == 176u);
     static_assert(offsetof(FrameUniforms, planeOriginAndGridSpacing) == 192u);
     static_assert(offsetof(FrameUniforms, planeNormalAndReserved) == 208u);
-    static_assert(sizeof(FrameUniforms) == 224u);
+    static_assert(offsetof(FrameUniforms, ambientOcclusionParams) == 224u);
+    static_assert(offsetof(FrameUniforms, shadowParams) == 240u);
+    static_assert(offsetof(FrameUniforms, fieldParams) == 256u);
+    static_assert(sizeof(FrameUniforms) == 272u);
 
     /// Number of u32 ray-march metric counters exposed at frame shader binding 10.
     /// Indices 0..8 mirror compute::FrameMetrics, 9 and 10 hold the tile cull counters
@@ -75,7 +85,9 @@ namespace gladius::webgpu
     /// Mirrors RF_FAST_SHADOW in src/kernel/types.h and frame_compute.wgsl.
     inline constexpr std::uint32_t RF_FAST_SHADOW = 64u;
 
-    /// FrameUniforms::flagsModeReserved.x bit that reduces AO to 4 taps.
+    /// FrameUniforms::flagsModeReserved.x bit that halves the ambient-occlusion tap count and
+    /// doubles the tap spacing. packAmbientOcclusion resolves the tier before dispatch, so the
+    /// shader only ever marches the values it is handed.
     /// Mirrors RF_FAST_AO in src/kernel/types.h and frame_compute.wgsl.
     inline constexpr std::uint32_t RF_FAST_AO = 128u;
 
