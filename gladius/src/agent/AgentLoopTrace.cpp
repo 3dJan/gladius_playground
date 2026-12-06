@@ -94,7 +94,8 @@ namespace gladius::agent::detail
                                     {"parts", std::move(parts)}});
             }
             record["request"] = {{"systemPrompt", request.systemPrompt},
-                                 {"messages", std::move(messages)}};
+                                 {"messages", std::move(messages)},
+                                 {"conversationMessages", request.conversationMessages}};
             if (!response.reasoning.empty())
             {
                 record["reasoning"] = response.reasoning;
