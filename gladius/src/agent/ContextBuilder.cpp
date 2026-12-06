@@ -37,8 +37,8 @@ namespace gladius::agent
             "headers is rejected as a whole. Copy the IDs from get_program_snippet / get_function_snippet; reuse existing IDs "
             "for existing functions and pick unused IDs for new ones.\n"
             "- Function signatures: `float myFunc(vec3 pos, float r)` or `(vec3 color, float shape) main_3(vec3 pos)`.\n"
-            "- Declare local variables with `float name = ...;` (do NOT declare `vec3 name = ...;` as a local variable; "
-            "`vec3(...)` is an expression/parameter type).\n"
+            "- Declare local variables with a type prefix: `float name = ...;` or `vec3 name = ...;` "
+            "(e.g. `vec3 q = in_pos - center;`). `vec3(...)` is also an expression/constructor usable inline.\n"
             "- Reference local variables by their plain name (`name`, NEVER `in_name`). `in_` is only for function parameters.\n"
             "- No `for`/`while` loops or recursion; use `mod`, `clamp`, `round`, `min`, `max`, `abs`, `sin`, `cos`, `length`, `dot`.\n"
             "- Keep `main` modular by calling helper functions.\n\n"
@@ -334,10 +334,10 @@ namespace gladius::agent
                    "  from the envelope to preview_component so probes are not clipped.\n"
                    "- Report what you produced against each requirement and stop. Do not touch "
                    "other nodes.\n"
-                   "- The language is a pure expression subset: no statements, no if/for/while, "
-                   "no vec3 locals. Express repetition with mod() or finiteRepetition(), "
-                   "conditionals with min/max/clamp, and split complex shapes into helper "
-                   "functions.\n";
+                   "- The language is an expression subset: typed assignments (`float name = ...;`, "
+                   "`vec3 name = ...;`) and `return` only — no if/for/while control flow, no "
+                   "braces. Express repetition with mod() or finiteRepetition(), conditionals with "
+                   "min/max/clamp, and split complex shapes into helper functions.\n";
             break;
         case AgentRole::ProductOwner:
             out += "ROLE - PRODUCT OWNER (SCRUM):\n"

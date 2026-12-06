@@ -581,7 +581,7 @@ namespace gladius::agent
                                        events,
                                        limits,
                                        cancellation,
-                                       AgentRunOptions{.traceRecorder = trace}));
+                                       AgentRunOptions{.traceRecorder = trace, .runControl = m_runControl}));
         return decision;
     }
 
@@ -771,6 +771,7 @@ namespace gladius::agent
                   return snap;
               },
             .traceRecorder = trace,
+            .runControl = m_runControl,
             .problemSolverProvider = attempt == 0 ? orchestratorProvider.get() : nullptr,
             .onStallBlocked = [this, &task](std::string const & reason)
             {

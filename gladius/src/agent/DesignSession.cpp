@@ -359,7 +359,8 @@ namespace gladius::agent
                   }
                   return snap;
               },
-            .traceRecorder = trace}));
+            .traceRecorder = trace,
+            .runControl = m_runControl}));
 
         m_ctx.subtaskGate = {};
         outcome.modelTurns = result.modelTurns;
@@ -473,6 +474,7 @@ namespace gladius::agent
                 orchestrator.setOrchestratorProviderFactory(m_orchestratorProviderFactory);
             }
             orchestrator.setEventQueue(m_eventQueue);
+            orchestrator.setRunControl(m_runControl);
             OrchestratorConfig orchestratorConfig = config.orchestrator;
             // Scrum: the first pass accepts MVPs on the coarse gates, later iterations prove the
             // full acceptance checklist.

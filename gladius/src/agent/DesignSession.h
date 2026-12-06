@@ -136,6 +136,14 @@ namespace gladius::agent
             m_eventQueue = eventQueue;
         }
 
+        /// @brief Forward the host's pause/resume control to every phase run when supplied
+        /// @details Without it a phase that hits an execution limit fails the session instead of
+        ///          parking it, so the host never sees the continue choice.
+        void setRunControl(AgentRunControl * runControl) noexcept
+        {
+            m_runControl = runControl;
+        }
+
         /// @brief Test seam: replace the LLM phase with a deterministic runner
         using PhaseRunner = std::function<SessionPhaseOutcome(
           AgentRole role, std::string const & prompt, AgentLimits const & limits)>;
@@ -174,6 +182,8 @@ namespace gladius::agent
         /// @brief Overrides the orchestrator retry/escalation factory; empty reuses leaf factory
         std::function<std::unique_ptr<IAiProvider>()> m_orchestratorProviderFactory;
         AgentEventQueue * m_eventQueue = nullptr;
+        /// @brief Host pause/resume control forwarded to phase runs; null fails on a limit
+        AgentRunControl * m_runControl = nullptr;
         PhaseRunner m_phaseRunner;
     };
 } // namespace gladius::agent

@@ -210,6 +210,14 @@ namespace gladius::agent
             m_eventQueue = eventQueue;
         }
 
+        /// @brief Forward the host's pause/resume control to every leaf-agent run when supplied
+        /// @details Without it a leaf that hits an execution limit fails the run instead of
+        ///          parking it, so the host never sees the continue choice.
+        void setRunControl(AgentRunControl * runControl) noexcept
+        {
+            m_runControl = runControl;
+        }
+
         /// @brief Re-queue `nodeId` and any downstream dependents after a requirement revision
         void reviseRequirementAndRequeue(std::string const & requirementId,
                                          std::string const & newDescription,
@@ -284,5 +292,7 @@ namespace gladius::agent
         std::function<std::unique_ptr<IAiProvider>()> m_providerFactory;
         std::function<std::unique_ptr<IAiProvider>()> m_orchestratorProviderFactory;
         AgentEventQueue * m_eventQueue = nullptr;
+        /// @brief Host pause/resume control forwarded to leaf runs; null fails on a limit
+        AgentRunControl * m_runControl = nullptr;
     };
 } // namespace gladius::agent

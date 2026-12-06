@@ -2424,6 +2424,27 @@ namespace gladius::tests
         EXPECT_GT(fcCount, 0) << "Main model should call the helper function";
     }
 
+    TEST_F(SnippetToGraphTest, SetProgramSnippet_Vec3LocalDeclaration_ParsesAndBuildsGraph)
+    {
+        // The agent instructions once claimed vec3 locals are forbidden; the converter's
+        // assign_regex has always accepted `vec3 name = ...;`. Guard against regressions.
+        std::string const program =
+          "// Function: main (ID: 3) [root]\n"
+          "float main_3(vec3 pos) {\n"
+          "  vec3 offset = in_pos - vec3(1.0, 0.0, 0.0);\n"
+          "  return length(offset) - 5.0;\n"
+          "}\n";
+
+        nodes::Assembly assembly;
+        EXPECT_NO_THROW(ExpressionToGraphConverter::setProgramSnippet(program, assembly, *m_parser));
+
+        auto mainModel = assembly.findModel(3);
+        ASSERT_NE(mainModel, nullptr);
+        auto const lengthCount =
+          gladius_tests::helper::countNumberOfNodesOfType<nodes::Length>(*mainModel);
+        EXPECT_EQ(lengthCount, 1) << "vec3 local should feed the Length node";
+    }
+
     TEST_F(SnippetToGraphTest, SetProgramSnippet_SecondFunctionInvalid_OtherFunctionKeepsGraph)
     {
         std::string const validProgram =

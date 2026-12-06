@@ -4,12 +4,17 @@
 #include "design/DesignTools.h"
 #include "design/TodoStore.h"
 #include "tools/CheckpointManager.h"
+#include "tools/ToolExecutor.h"
+#include "tools/ToolRegistry.h"
 #include "tools/TransactionManager.h"
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <atomic>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 
 namespace gladius::agent::tests
 {
@@ -245,6 +250,96 @@ namespace gladius::agent::tests
         // Assert
         EXPECT_FALSE(result.completed);
         EXPECT_NE(result.error.find("Decomposition incomplete"), std::string::npos) << result.error;
+    }
+
+    TEST(DesignSession_Run, LimitHit_ParksAndContinuesInsteadOfFailing)
+    {
+        // Arrange: the requirements phase hits its tool-call cap; the run control must park the
+        // phase so the host can continue it instead of the session failing outright. The phase
+        // satisfies its gate up front so the continued run can finish via report_subtask.
+        SessionHarness harness;
+        addRequirementsWithChecklist(harness);
+        DesignSession session(harness.ctx, harness.graph, harness.todos, nullptr);
+
+        // Two cap-filling calls per turn, then report_subtask: the first segment parks on the
+        // tool cap, the continued segment reports completion and the phase ends.
+        struct CyclingProvider final : IAiProvider
+        {
+            [[nodiscard]] std::string name() const override
+            {
+                return "cycling";
+            }
+
+            coro::task<CompletionResponse> complete(CompletionRequest const &,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                const std::size_t turn = turns++;
+                if (turn < 2)
+                {
+                    co_return CompletionResponse{
+                      "Working " + std::to_string(turn),
+                      {ToolCall{"s" + std::to_string(turn) + "a", "get_design_summary", {}},
+                       ToolCall{"s" + std::to_string(turn) + "b", "get_model_summary", {}}},
+                      "tool_calls",
+                      true,
+                      ""};
+                }
+                co_return CompletionResponse{
+                  "Requirements are recorded and checked.",
+                  {ToolCall{"done", "report_subtask", {{"summary", "done"}}}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+
+          private:
+            std::size_t turns = 0;
+        };
+        session.setProviderFactory(
+          []() -> std::unique_ptr<IAiProvider> { return std::make_unique<CyclingProvider>(); });
+
+        DesignSessionConfig config;
+        config.requirementsLimits.maxToolCalls = 2;
+        config.runDecomposition = false;
+        config.runComponents = false;
+        config.finishAtEnd = false;
+
+        AgentRunControl runControl;
+        session.setRunControl(&runControl);
+        AgentEventQueue queue;
+        session.setEventQueue(&queue);
+
+        // Act: the host keeps continuing every parked run until the session returns
+        std::atomic_bool finished{false};
+        std::thread resumer([&]() {
+            while (!finished.load())
+            {
+                if (runControl.isPaused())
+                {
+                    runControl.resume(false);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+        auto const result = session.run("Design a bracket", config, io::CancellationToken{});
+        finished = true;
+        resumer.join();
+
+        // Assert: the limit surfaced as a parkable event, and the continued run completed the
+        // phase instead of failing the session
+        bool sawToolCallLimit = false;
+        for (auto const & ev : queue.drain())
+        {
+            if (auto const * lim = std::get_if<AgentLimitReachedEvent>(&ev);
+                lim != nullptr && lim->kind == AgentLimitKind::ToolCalls)
+            {
+                sawToolCallLimit = true;
+            }
+        }
+        EXPECT_TRUE(sawToolCallLimit);
+        EXPECT_TRUE(result.error.empty()) << result.error;
+        EXPECT_TRUE(result.completed);
     }
 
     TEST(DesignSession_Run, UncheckedChecklistEntry_PreventsFinish)

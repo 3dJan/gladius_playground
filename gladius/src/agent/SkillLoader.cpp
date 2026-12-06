@@ -11,7 +11,7 @@ namespace gladius::agent
            "Gladius implicit SDF snippet syntax, local variables, helper functions, and multi-material coloring.",
            "# Gladius Implicit SDF Modeling\n"
            "- `main` signature: `(vec3 color, float shape) main_3(vec3 pos)`\n"
-           "- Locals: always use `float name = ...;` (never `vec3 name = ...;` for locals). Reference locals by plain name (`name`), NEVER `in_name`.\n"
+           "- Locals: declare with `float name = ...;` or `vec3 name = ...;` (typed assignments parse and evaluate correctly; prefer `float` for SDF intermediates). Reference locals by plain name (`name`), NEVER `in_name`.\n"
            "- Function parameters: inside a function body, reference parameters as `in_paramName` only when editing normalized output; in new snippets, plain parameter names work.\n"
            "- Keep `main` concise: decompose repeated primitives, lattices, and fasteners into separate helper functions.\n"
            "- Remember `shape < 0` is inside the solid, `shape > 0` is outside, `min(a, b)` is union, `max(a, b)` is intersection, `max(a, -b)` is difference.\n"});

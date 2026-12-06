@@ -506,6 +506,7 @@ namespace gladius::ui
                         });
                   }
                   session.setEventQueue(&m_eventQueue);
+                  session.setRunControl(&m_runControl);
 
                   agent::DesignSessionConfig sessionConfig;
                   sessionConfig.autonomy = m_policy.autonomy();
