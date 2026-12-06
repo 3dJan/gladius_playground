@@ -402,7 +402,8 @@ namespace gladius::agent
             {
                 design::GateContext context{facts, factsDocument, &m_graph,
                                             configuration.has_value() ? &*configuration : nullptr,
-                                            maxFlatNodes, nullptr};
+                                            maxFlatNodes, nullptr,
+                                            design::designDomainHalfExtent(m_graph)};
                 result = design::evaluateGate(gap.kind, context);
             }
 
@@ -766,7 +767,23 @@ namespace gladius::agent
                   return snap;
               },
             .traceRecorder = trace,
-            .problemSolverProvider = attempt == 0 ? orchestratorProvider.get() : nullptr}));
+            .problemSolverProvider = attempt == 0 ? orchestratorProvider.get() : nullptr,
+            .onStallBlocked = [this, &task](std::string const & reason)
+            {
+                // The loop's detector did not block anything itself; record the reason on the
+                // node's todos so the blockage survives the run and the user sees why.
+                for (auto const & item : m_todos.items())
+                {
+                    bool const scoped = std::any_of(item.checklist.begin(),
+                                                    item.checklist.end(),
+                                                    [&](auto const & entry)
+                                                    { return entry.scopeNodeId == task.nodeId; });
+                    if (scoped || item.description.find(task.nodeId) != std::string::npos)
+                    {
+                        (void) m_todos.updateItem(item.id, design::TodoStatus::Blocked, reason);
+                    }
+                }
+            }}));
 
         {
             // A preview must never outlive the leaf: the next component and the composition
@@ -785,6 +802,8 @@ namespace gladius::agent
         outcome.usage = runResult.usage;
         outcome.emptyTurns = runResult.emptyTurns;
         outcome.truncatedTurns = runResult.truncatedTurns;
+        outcome.stallEscalations = runResult.stallEscalations;
+        outcome.stallBlocked = runResult.stallBlocked;
 
         if (auto const it = ctx.componentReports.find(task.nodeId); it != ctx.componentReports.end())
         {
@@ -863,6 +882,7 @@ namespace gladius::agent
         // envelope, measure, then restore. Measuring the composed design instead would mix in
         // other components' geometry (and could lock a bad one in forever).
         double const designHalfExtent = design::designDomainHalfExtent(m_graph);
+        outcome.domainHalfExtentMm = designHalfExtent;
         auto const halfExtent = static_cast<float>(designHalfExtent);
         std::array<float, 3> const domainMin{-halfExtent, -halfExtent, -halfExtent};
         std::array<float, 3> const domainMax{halfExtent, halfExtent, halfExtent};
@@ -1414,6 +1434,18 @@ namespace gladius::agent
                 // A new iteration grants the node a fresh retry budget.
                 lastFailureIteration.erase(nodeId);
                 bestGatesPassed[nodeId] = 0;
+            }
+            // A leaf that looped without changing the model gained nothing from its retries:
+            // its todos are already blocked by the leaf's stall hook, so stop spending the
+            // remaining redesign budget on the same loop.
+            if (outcome.stallBlocked)
+            {
+                lastFailureIteration[nodeId] = iteration;
+                result.error = "Design stalled: " + nodeId
+                               + " repeated observations without progress and was blocked: "
+                               + verdict.reason;
+                pending.clear();
+                break;
             }
             bool const budgetExhausted =
               attempt >= config.maxRedesignsPerNode

@@ -6,6 +6,7 @@
 #include "DesignToolsInternal.h"
 
 #include "CadGates.h"
+#include "DesignDomain.h"
 #include "ManufacturingValidator.h"
 #include "Renderability.h"
 #include "../Document.h"
@@ -1086,6 +1087,43 @@ namespace gladius::design::detail
                                     {"dimensionsMm",
                                      {bbox.max.x - bbox.min.x, bbox.max.y - bbox.min.y,
                                       bbox.max.z - bbox.min.z}}};
+              // The domain gates measure |min|/|max| per axis against the origin, so a box that
+              // sits far from the origin can touch the domain even when its extent is small.
+              // Without this context the agent sees two tools disagree and re-derives the same
+              // contradiction forever.
+              double const halfExtent = kDomainHalfExtentMm;
+              auto const absMin = std::array{std::abs(bbox.min.x), std::abs(bbox.min.y),
+                                             std::abs(bbox.min.z)};
+              auto const absMax = std::array{std::abs(bbox.max.x), std::abs(bbox.max.y),
+                                             std::abs(bbox.max.z)};
+              bool reachesDomain = false;
+              for (std::size_t axis = 0; axis < 3; ++axis)
+              {
+                  reachesDomain = reachesDomain || absMin[axis] >= halfExtent
+                                  || absMax[axis] >= halfExtent;
+              }
+              res["evaluationDomainHalfExtentMm"] = halfExtent;
+              res["reachesDomain"] = reachesDomain;
+              if (reachesDomain)
+              {
+                  res["interpretation"] =
+                    "The box reaches or exceeds the nominal evaluation domain of +/-"
+                    + std::to_string(halfExtent)
+                    + " mm, so it is clipped to flat faces there. Bounds are world coordinates "
+                      "measured against the origin, not against the box's own center.";
+              }
+              else if (std::abs(bbox.min.x) > halfExtent * 0.5 || std::abs(bbox.max.x) > halfExtent * 0.5
+                       || std::abs(bbox.min.y) > halfExtent * 0.5
+                       || std::abs(bbox.max.y) > halfExtent * 0.5
+                       || std::abs(bbox.min.z) > halfExtent * 0.5
+                       || std::abs(bbox.max.z) > halfExtent * 0.5)
+              {
+                  res["interpretation"] =
+                    "The box is offset from the origin; the domain gates compare each coordinate "
+                    "with +/-"
+                    + std::to_string(halfExtent)
+                    + " mm, not the box extent about its own center.";
+              }
               // A placeholder box is not a measurement: unlabelled, it reads as if the model really
               // is 400 mm across, which hides the out-of-bounds case entirely.
               compute::RenderBounds const asRenderBounds{

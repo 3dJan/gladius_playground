@@ -289,6 +289,30 @@ namespace gladius::agent
                 ++m_result.toolCalls;
                 m_eventQueue.push(ToolCallStartedEvent{call.id, call.name, call.arguments});
 
+                // A mutating tool proves the agent acted on what it observed, so it clears the
+                // repetition streaks before the result is even known.
+                if (auto const tool = m_registry.getTool(call.name);
+                    tool != nullptr
+                    && (tool->definition().policy == tools::ToolPolicy::ModelModification
+                        || tool->definition().policy
+                             == tools::ToolPolicy::DesignGraphModification))
+                {
+                    m_stallDetector.noteMutation();
+                }
+                else if (call.name == "update_todo_item")
+                {
+                    // Marking a todo done or blocked is a decision, not progress bookkeeping.
+                    if (auto const it = call.arguments.find("status");
+                        it != call.arguments.end() && it->is_string())
+                    {
+                        auto const status = it->get<std::string>();
+                        if (status == "done" || status == "blocked")
+                        {
+                            m_stallDetector.noteMutation();
+                        }
+                    }
+                }
+
                 std::int64_t const toolStartMs = m_trace ? m_trace->mark() : 0;
                 ToolCallOutcome const callOutcome = co_await executeSingleToolCall(call);
                 traceToolCall(call, turn, callOutcome, toolStartMs);

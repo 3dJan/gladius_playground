@@ -1,5 +1,7 @@
 #include "AgentRunSession.h"
 
+#include "ObservationStallDetector.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -36,6 +38,13 @@ namespace gladius::agent
 
         constexpr std::size_t MAX_AUTONOMOUS_NUDGES = 3;
         constexpr std::size_t MAX_CONTEXT_OVERFLOW_RETRIES = 3;
+
+        /// @brief Guidance injected when the model repeats the same observation without progress
+        constexpr char const * STALL_NUDGE =
+          "You are repeating the same tool call or reasoning without changing the model. Stop "
+          "re-inspecting: state your best hypothesis in one or two sentences, then either make a "
+          "concrete edit, mark the current todo blocked with the reason, or ask the user. Do not "
+          "re-issue a call you already issued with the same arguments.";
 
         /// @brief Drops fenced code blocks, which carry code rather than prose to the user
         [[nodiscard]] std::string stripCodeFences(std::string const & text)
@@ -165,6 +174,7 @@ namespace gladius::agent
           , m_contextBuilder(contextBuilder)
           , m_turnCap(limits.maxModelTurns)
           , m_toolCap(limits.maxToolCalls)
+          , m_stallDetector(limits.stallRepeatThreshold)
           , m_segmentStart(std::chrono::steady_clock::now())
           , m_wallCap(limits.maxWallTime)
           , m_initiallyComplete(m_options.isDesignComplete ? m_options.isDesignComplete() : false)
@@ -405,7 +415,7 @@ namespace gladius::agent
                    && m_options.isDesignComplete();
         }
 
-        bool RunSession::planEscalation()
+        bool RunSession::planEscalation(bool stallRequested)
         {
             if (m_problemSolver == nullptr)
             {
@@ -413,7 +423,8 @@ namespace gladius::agent
             }
             bool const triggerEscalation = m_consecutiveFailedTurns >= 2
                                            || m_emptyCompletionRetries > 0
-                                           || m_previousTurnTruncated;
+                                           || m_previousTurnTruncated
+                                           || stallRequested;
             if (triggerEscalation)
             {
                 // Sticky window for escalated turns to avoid ping-pong cache thrashing.
@@ -438,6 +449,62 @@ namespace gladius::agent
             }
             m_wasEscalated = useProblemSolver;
             return useProblemSolver;
+        }
+
+        bool RunSession::handleStallDetection(CompletionResponse const & response)
+        {
+            m_stallDetector.observeText(response.text);
+            if (!response.reasoning.empty())
+            {
+                m_stallDetector.observeText(response.reasoning);
+            }
+            for (auto const & call : response.toolCalls)
+            {
+                m_stallDetector.observeToolCall(call.name, call.arguments);
+            }
+
+            if (m_stallDetector.check() == ObservationStallDetector::Verdict::None)
+            {
+                return false;
+            }
+
+            // A streak after an earlier escalation means the model kept looping even after the
+            // nudge: block the current todo instead of spending more turns on it.
+            if (m_stallDetector.hasEscalated())
+            {
+                if (!m_result.stallBlocked)
+                {
+                    m_result.stallBlocked = true;
+                    m_stallBlockEndsRun = true;
+                    std::string const reason =
+                      "Repeated the same observation without changing the model, even after "
+                      "escalation (stall escalations: "
+                      + std::to_string(m_result.stallEscalations) + ")";
+                    recordNote("stall_blocked",
+                               {{"turnIndex", m_result.modelTurns},
+                                {"repeats", m_stallDetector.worstRepeatCount()}});
+                    if (m_options.onStallBlocked)
+                    {
+                        m_options.onStallBlocked(reason);
+                    }
+                    m_conversation.appendUserText(
+                      std::string(STALL_NUDGE)
+                      + " You repeated the same observation again, so the current todo has been "
+                        "marked blocked. Report the blockage and stop iterating on it.");
+                }
+                // Keep the streak counting so further repeats stay covered, but do not escalate
+                // again: the block already happened.
+                return false;
+            }
+
+            ++m_result.stallEscalations;
+            m_stallEscalationRequested = true;
+            m_stallDetector.noteEscalation();
+            recordNote("stall_escalated",
+                       {{"turnIndex", m_result.modelTurns},
+                        {"repeats", m_stallDetector.worstRepeatCount()}});
+            m_conversation.appendUserText(STALL_NUDGE);
+            return true;
         }
 
         coro::task<TurnOutcome>
@@ -607,7 +674,10 @@ namespace gladius::agent
                 }
                 m_previousTurnHadFailure = false;
 
-                bool const useProblemSolver = planEscalation();
+                // A stall detected on a previous turn feeds this turn's escalation window.
+                bool const stallEscalation = m_stallEscalationRequested;
+                m_stallEscalationRequested = false;
+                bool const useProblemSolver = planEscalation(stallEscalation);
                 IAiProvider & activeProvider =
                   useProblemSolver ? *m_problemSolver : m_provider;
 
@@ -684,6 +754,9 @@ namespace gladius::agent
                 {
                     m_eventQueue.push(ReasoningEvent{response.reasoning});
                 }
+                // Stall detection runs before the tool calls execute: a streak of identical
+                // observations must trigger escalation even on the turn that would repeat one.
+                m_stallEscalationRequested = handleStallDetection(response);
                 m_conversation.appendAssistant(response.text, response.toolCalls);
                 rememberAssistantText(response.text);
 
@@ -713,6 +786,14 @@ namespace gladius::agent
                 m_previousTurnHadFailure = turnHadFailure;
                 m_consecutiveFailedTurns =
                   turnHadFailure ? (m_consecutiveFailedTurns + 1) : 0;
+
+                // A stall block ends the run segment cleanly: the todo is already marked
+                // blocked and the model was told to stop iterating, so further turns would
+                // only spend budget on work that is already declared unproductive.
+                if (m_stallBlockEndsRun)
+                {
+                    co_return finishRun();
+                }
             }
         }
     } // namespace detail

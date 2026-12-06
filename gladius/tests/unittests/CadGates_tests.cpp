@@ -97,6 +97,20 @@ namespace gladius::design::tests
         EXPECT_DOUBLE_EQ(result.evidence.at("overflowMm").get<double>(), 0.0);
     }
 
+    TEST(CadGates_DomainBounds, OffsetBox_FailureMessageNamesTheMeasuredBoxAndAxis)
+    {
+        // A box far from the origin touches the domain even though its extent is small; the
+        // message must carry the measured numbers so the agent cannot loop on a bare verdict.
+        auto const result =
+          checkDomainBounds(factsWithBounds({150.0, 150.0, 100.0, 245.0, 245.0, 249.0}));
+
+        ASSERT_FALSE(result.passed);
+        EXPECT_NE(result.message.find("150.000000"), std::string::npos) << result.message;
+        EXPECT_NE(result.message.find("245.000000"), std::string::npos) << result.message;
+        EXPECT_NE(result.message.find("z axis"), std::string::npos) << result.message;
+        EXPECT_NE(result.message.find("origin"), std::string::npos) << result.message;
+    }
+
     TEST(CadGates_DomainBounds, GeometryInsideTheDomain_PassesWithHeadroom)
     {
         auto const result = checkDomainBounds(factsWithBounds({-40.0, -20.0, -10.0, 30.0, 20.0, 10.0}));
