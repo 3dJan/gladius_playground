@@ -8,6 +8,7 @@
 #include <lib3mf_implicit.hpp>
 
 #include <array>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,6 +52,9 @@ namespace gladius::design
         std::array<double, 6> boundsMinMax{};
         /// @brief True when `modelBounds` was measured numerically, so gates can use it without re-probing
         bool boundsNumeric{};
+        /// @brief Per-axis error margin of the bounds probe in millimetres; finite when a probe produced
+        /// a numeric extent, NaN otherwise (voxel-sampled bounds cannot be exact)
+        float boundsErrorBound{std::numeric_limits<float>::quiet_NaN()};
         /// @brief Structured explanation of a bounds probe that cannot be trusted, filled only
         /// when the probe reported a failing or clipped outcome.
         std::optional<compute::BoundsFailureDiagnostic> boundsFailure;

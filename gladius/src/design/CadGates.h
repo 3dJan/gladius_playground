@@ -64,6 +64,20 @@ namespace gladius::design
     [[nodiscard]] GateResult checkDomainBounds(RenderabilityFacts const & facts,
                                               double halfExtentMm = kDomainHalfExtentMm);
 
+    /// @brief Tolerance applied to a dimensions specification when it omits toleranceMm
+    inline constexpr double kDefaultDimensionsToleranceMm = 0.5;
+
+    /**
+     * @brief Compares the measured extent against a dimensions specification within a tolerance.
+     * @details The specification carries the nominal `dimensionsMm` triple and `toleranceMm`
+     *          (default kDefaultDimensionsToleranceMm), plus an optional expected `centerOffsetMm`
+     *          with `centerToleranceMm`. Measured bounds are voxel-sampled, so the evidence also
+     *          reports the probe error margin; bounds that cannot be measured or that are clipped
+     *          are reported as failures because a clipped extent can never prove the true dimensions.
+     */
+    [[nodiscard]] GateResult checkDimensions(RenderabilityFacts const & facts,
+                                            ChecklistEntry const & entry);
+
     /**
      * @brief Reports the number of nodes the flattened program would contain.
      * @details A flattened implicit model is sampled per node, so the count is the render cost.

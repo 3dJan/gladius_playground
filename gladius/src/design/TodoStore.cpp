@@ -272,7 +272,16 @@ namespace gladius::design
                 auto const & entry = item.checklist[i];
                 if (isDeterministic(entry.kind) && !entry.checked)
                 {
-                    gaps.push_back(ChecklistGap{item.id, i, entry.label, entry.kind, entry.scopeNodeId});
+                    ChecklistGap gap{item.id, i, entry.label, entry.kind, entry.scopeNodeId};
+                    if (entry.evidence.contains("lastGateError") && entry.evidence["lastGateError"].is_string())
+                    {
+                        gap.reason = entry.evidence["lastGateError"].get<std::string>();
+                    }
+                    else
+                    {
+                        gap.reason = "not checked yet";
+                    }
+                    gaps.push_back(std::move(gap));
                 }
             }
         }
@@ -294,6 +303,12 @@ namespace gladius::design
                 if (verdict.passed)
                 {
                     applyGateCheck(item, i, verdict.evidence, nullptr);
+                }
+                else if (!verdict.message.empty())
+                {
+                    // Diagnostics for the redesign feedback: without the reason, finish_design just
+                    // repeats the label and the agent has to guess what the gate wanted.
+                    item.checklist[i].evidence["lastGateError"] = verdict.message;
                 }
             }
         }

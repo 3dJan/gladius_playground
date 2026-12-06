@@ -8,6 +8,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include <vector>
 
@@ -166,6 +167,10 @@ namespace gladius::design
             {
                 auto const & b = *bounds.modelBounds;
                 facts.boundsNumeric = b.isFiniteOrdered();
+                if (std::isfinite(bounds.errorBound))
+                {
+                    facts.boundsErrorBound = bounds.errorBound;
+                }
                 for (std::size_t axis = 0; axis < 3; ++axis)
                 {
                     facts.boundsMinMax[axis] = b.min[axis];

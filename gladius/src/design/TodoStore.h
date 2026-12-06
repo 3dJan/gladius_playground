@@ -55,6 +55,7 @@ namespace gladius::design
         Renderability,
         Interface,
         DomainBounds,
+        Dimensions,
         FlatNodeBudget,
         Visual,
         User
@@ -78,6 +79,8 @@ namespace gladius::design
             return "interface";
         case ChecklistKind::DomainBounds:
             return "domain_bounds";
+        case ChecklistKind::Dimensions:
+            return "dimensions";
         case ChecklistKind::FlatNodeBudget:
             return "flat_node_budget";
         case ChecklistKind::Visual:
@@ -102,6 +105,8 @@ namespace gladius::design
             return ChecklistKind::Interface;
         if (str == "domain_bounds")
             return ChecklistKind::DomainBounds;
+        if (str == "dimensions")
+            return ChecklistKind::Dimensions;
         if (str == "flat_node_budget")
             return ChecklistKind::FlatNodeBudget;
         if (str == "visual")
@@ -116,8 +121,8 @@ namespace gladius::design
     {
         if (str == "manual" || str == "geometry" || str == "plane_intersection" ||
             str == "manufacturing" || str == "renderability" ||
-            str == "interface" || str == "domain_bounds" || str == "flat_node_budget" ||
-            str == "visual" || str == "user")
+            str == "interface" || str == "domain_bounds" || str == "dimensions" ||
+            str == "flat_node_budget" || str == "visual" || str == "user")
         {
             return checklistKindFromString(str);
         }
@@ -130,39 +135,41 @@ namespace gladius::design
         return kind != ChecklistKind::Manual && kind != ChecklistKind::User;
     }
 
-    /// @brief Individual checklist step inside a TodoItem
-    struct ChecklistEntry
-    {
-        std::string label;
-        bool checked = false;
-        /// @brief Gate that proves the entry; Manual entries are model or human judgement
-        ChecklistKind kind = ChecklistKind::Manual;
-        /// @brief Design node this entry constrains; empty for whole-design entries
-        std::string scopeNodeId;
-        /// @brief Measurement recorded by the gate that checked the entry
-        nlohmann::json evidence = nlohmann::json::object();
-        /// @brief True when no user was asked and a default was assumed instead
-        bool assumed = false;
-        /// @brief Criteria for a deterministic plane-intersection checklist entry
-        nlohmann::json specification = nlohmann::json::object();
-    };
+        /// @brief Individual checklist step inside a TodoItem
+        struct ChecklistEntry
+        {
+            std::string label;
+            bool checked = false;
+            /// @brief Gate that proves the entry; Manual entries are model or human judgement
+            ChecklistKind kind = ChecklistKind::Manual;
+            /// @brief Design node this entry constrains; empty for whole-design entries
+            std::string scopeNodeId;
+            /// @brief Measurement recorded by the gate that checked the entry
+            nlohmann::json evidence = nlohmann::json::object();
+            /// @brief True when no user was asked and a default was assumed instead
+            bool assumed = false;
+            /// @brief Criteria for a deterministic plane-intersection checklist entry
+            nlohmann::json specification = nlohmann::json::object();
+        };
 
-    /// @brief Reads one checklist entry from a plain label string or an extended object
-    /// @details Accepts the legacy `{"label", "checked"}` payload and bare strings unchanged.
-    [[nodiscard]] ChecklistEntry checklistEntryFromJson(nlohmann::json const & json);
+        /// @brief Reads one checklist entry from a plain label string or an extended object
+        /// @details Accepts the legacy `{"label", "checked"}` payload and bare strings unchanged.
+        [[nodiscard]] ChecklistEntry checklistEntryFromJson(nlohmann::json const & json);
 
-    /// @brief One deterministic checklist entry that still lacks gate evidence
-    struct ChecklistGap
-    {
-        std::string todoId;
-        std::size_t index = 0;
-        std::string label;
-        ChecklistKind kind = ChecklistKind::Manual;
-        std::string scopeNodeId;
-    };
+        /// @brief One deterministic checklist entry that still lacks gate evidence
+        struct ChecklistGap
+        {
+            std::string todoId;
+            std::size_t index = 0;
+            std::string label;
+            ChecklistKind kind = ChecklistKind::Manual;
+            std::string scopeNodeId;
+            /// @brief Why the entry is still open: the failing gate verdict, or "not yet checked"
+            std::string reason;
+        };
 
-    /// @brief Planning todo item with optional checklist sub-items
-    struct TodoItem
+        /// @brief Planning todo item with optional checklist sub-items
+        struct TodoItem
     {
         std::string id;
         std::string title;
@@ -201,8 +208,10 @@ namespace gladius::design
             nlohmann::json specification = {
               {"type", "object"},
               {"description",
-               "Plane-intersection thresholds; at least one threshold is required. Area is mm^2, "
-               "contour length is mm, and perimeter-to-area ratio is 1/mm."},
+               "Deterministic gate criteria. plane_intersection: thresholds where at least one is "
+               "required (area in mm^2, contour length in mm, perimeter-to-area ratio in 1/mm). "
+               "dimensions: required dimensionsMm triple with a tolerance in mm; measured bounds "
+               "carry a known error margin, so toleranceMm should cover it."},
               {"properties",
                {{"plane", std::move(planeSpecification)},
                 {"minFilledAreaMm2", {{"type", "number"}, {"minimum", 0}}},
@@ -210,7 +219,23 @@ namespace gladius::design
                 {"minContourLengthMm", {{"type", "number"}, {"minimum", 0}}},
                 {"maxContourLengthMm", {{"type", "number"}, {"minimum", 0}}},
                 {"minPerimeterToAreaRatio", {{"type", "number"}, {"minimum", 0}}},
-                {"maxPerimeterToAreaRatio", {{"type", "number"}, {"minimum", 0}}}}}};
+                {"maxPerimeterToAreaRatio", {{"type", "number"}, {"minimum", 0}}},
+                {"dimensionsMm",
+                 {{"type", "array"},
+                  {"items", {{"type", "number"}, {"minimum", 0}}},
+                  {"minItems", 3},
+                  {"maxItems", 3},
+                  {"description", "Required for dimensions entries: nominal [x, y, z] extent in mm."}}},
+                {"toleranceMm", {{"type", "number"}, {"minimum", 0},
+                                 {"description", "Allowed per-axis deviation of the measured extent; defaults to 0.5 mm."}}},
+                {"centerOffsetMm",
+                 {{"type", "array"},
+                  {"items", {{"type", "number"}}},
+                  {"minItems", 3},
+                  {"maxItems", 3},
+                  {"description", "Optional expected center of the extent in world coordinates."}}},
+                {"centerToleranceMm", {{"type", "number"}, {"minimum", 0},
+                                       {"description", "Allowed per-axis deviation of the center; required when centerOffsetMm is set."}}}}}};
             nlohmann::json objectEntry = {{"type", "object"},
                                           {"required", {"label"}},
                                           {"properties",
@@ -229,6 +254,7 @@ namespace gladius::design
                                                    "renderability",
                                                    "interface",
                                                    "domain_bounds",
+                                                   "dimensions",
                                                    "flat_node_budget",
                                                    "visual",
                                                    "user"}}};

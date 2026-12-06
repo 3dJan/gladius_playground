@@ -9,6 +9,7 @@
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
+#include "design/DesignToolsInternal.h"
 #include "design/InterfaceCompliance.h"
 #include "design/TemplateSeed.h"
 #include "design/TodoStore.h"
@@ -102,6 +103,90 @@ namespace gladius::design::tests
 
         ASSERT_TRUE(result.passed);
         EXPECT_DOUBLE_EQ(result.evidence.at("headroomMm").get<double>(), 10.0);
+    }
+
+    // --- Dimensions ------------------------------------------------------------
+
+    /// @brief A dimensions checklist entry with the given specification
+    ChecklistEntry dimensionsEntry(nlohmann::json const & specification)
+    {
+        ChecklistEntry entry;
+        entry.label = "sphere 24.68 mm";
+        entry.kind = ChecklistKind::Dimensions;
+        entry.specification = specification;
+        return entry;
+    }
+
+    TEST(CadGates_Dimensions, MeasuredWithinTolerance_PassesWithEvidence)
+    {
+        auto facts = factsWithBounds({-12.4, -12.4, -12.4, 12.4, 12.4, 12.4});
+        facts.boundsErrorBound = 0.02f;
+
+        auto const result = checkDimensions(facts, dimensionsEntry({{"dimensionsMm", {24.8, 24.8, 24.8}},
+                                                                    {"toleranceMm", 0.5}}));
+
+        ASSERT_TRUE(result.passed) << result.message;
+        EXPECT_NEAR(result.evidence.at("errorBoundMm").get<float>(), 0.02f, 1e-6f);
+        EXPECT_DOUBLE_EQ(result.evidence.at("toleranceMm").get<double>(), 0.5);
+    }
+
+    TEST(CadGates_Dimensions, DeviatingBeyondTolerance_FailsAndMentionsProbeError)
+    {
+        auto facts = factsWithBounds({-10.0, -10.0, -10.0, 10.0, 10.0, 10.0});
+        facts.boundsErrorBound = 0.05f;
+
+        auto const result
+          = checkDimensions(facts, dimensionsEntry({{"dimensionsMm", {24.8, 24.8, 24.8}}}));
+
+        EXPECT_FALSE(result.passed);
+        EXPECT_NE(result.message.find("probe error margin"), std::string::npos);
+    }
+
+    TEST(CadGates_Dimensions, UnmeasuredBounds_FailsInsteadOfAssumingFit)
+    {
+        RenderabilityFacts facts;
+        facts.boundsNumeric = false;
+
+        auto const result
+          = checkDimensions(facts, dimensionsEntry({{"dimensionsMm", {24.8, 24.8, 24.8}}}));
+
+        EXPECT_FALSE(result.passed);
+        EXPECT_NE(result.message.find("could not be measured"), std::string::npos);
+    }
+
+    TEST(CadGates_Dimensions, MissingSpecification_Fails)
+    {
+        auto const result = checkDimensions(factsWithBounds({-10.0, -10.0, -10.0, 10.0, 10.0, 10.0}),
+                                            dimensionsEntry(nlohmann::json::object()));
+
+        EXPECT_FALSE(result.passed);
+        EXPECT_NE(result.message.find("dimensionsMm"), std::string::npos);
+    }
+
+    TEST(CadGates_Dimensions, BoxTouchingTheDomain_FailsAsClipped)
+    {
+        auto facts = factsWithBounds(
+          {-12.0, -12.0, -12.0, kDomainHalfExtentMm, kDomainHalfExtentMm, kDomainHalfExtentMm});
+
+        auto const result
+          = checkDimensions(facts, dimensionsEntry({{"dimensionsMm", {24.0, 24.0, 24.0}}}));
+
+        EXPECT_FALSE(result.passed);
+        EXPECT_NE(result.message.find("clipped"), std::string::npos);
+    }
+
+    TEST(CadGates_Dimensions, CenterOffsetOutsideTolerance_FailsWithPlacementHint)
+    {
+        auto facts = factsWithBounds({-9.0, -12.4, -12.4, 11.0, 12.4, 12.4});
+
+        auto const result = checkDimensions(facts, dimensionsEntry(
+                                                  {{"dimensionsMm", {20.0, 24.8, 24.8}},
+                                                   {"toleranceMm", 0.5},
+                                                   {"centerOffsetMm", {0.0, 0.0, 0.0}},
+                                                   {"centerToleranceMm", 0.1}}));
+
+        EXPECT_FALSE(result.passed);
+        EXPECT_NE(result.message.find("world coordinates"), std::string::npos);
     }
 
     TEST(TemplateSeed_BuildItemTransforms, SeededTemplate_ResetsEveryTransformToIdentity)
@@ -412,6 +497,88 @@ namespace gladius::design::tests
         ASSERT_EQ(gaps.size(), 1u);
         EXPECT_EQ(gaps[0].kind, ChecklistKind::DomainBounds);
         EXPECT_FALSE(store.items()[0].checklist[0].checked);
+    }
+
+    TEST(TodoStore_GapReasons, NeverEvaluated_ReportsNotCheckedYet)
+    {
+        TodoStore store;
+        store.addItem("Acceptance", "",
+                      {ChecklistEntry{"Fits the domain", false, ChecklistKind::DomainBounds}});
+
+        auto const gaps = store.uncheckedDeterministicEntries();
+
+        ASSERT_EQ(gaps.size(), 1u);
+        EXPECT_EQ(gaps[0].reason, "not checked yet");
+    }
+
+    TEST(TodoStore_GapReasons, FailingGate_CarriesItsVerdictAsTheReason)
+    {
+        TodoStore store;
+        store.addItem("Acceptance", "",
+                      {ChecklistEntry{"Fits the domain", false, ChecklistKind::DomainBounds}});
+
+        RenderabilityFacts facts;
+        auto const gaps = store.uncheckedDeterministicEntries(
+          buildChecklistGateEvaluator(DesignGraph{}, Configuration{}, nullptr, facts));
+
+        ASSERT_EQ(gaps.size(), 1u);
+        EXPECT_NE(gaps[0].reason, "not checked yet") << gaps[0].reason;
+        EXPECT_NE(gaps[0].reason.find("bounds"), std::string::npos) << gaps[0].reason;
+    }
+
+    TEST(TodoStore_ChecklistKinds, Dimensions_RoundTripsThroughTheStore)
+    {
+        TodoStore store;
+        ChecklistEntry entry{"sphere 24.68 mm", false, ChecklistKind::Dimensions};
+        entry.specification = {{"dimensionsMm", {24.68, 24.68, 24.68}}, {"toleranceMm", 0.5}};
+        (void)store.addItem("Acceptance", "", {entry});
+
+        TodoStore reloaded;
+        ASSERT_TRUE(reloaded.fromJson(store.toJson()));
+        ASSERT_EQ(reloaded.items().size(), 1u);
+        ASSERT_EQ(reloaded.items()[0].checklist.size(), 1u);
+        EXPECT_EQ(reloaded.items()[0].checklist[0].kind, ChecklistKind::Dimensions);
+        EXPECT_EQ(reloaded.items()[0].checklist[0].specification.at("dimensionsMm").size(), 3u);
+        EXPECT_EQ(toString(ChecklistKind::Dimensions), std::string("dimensions"));
+        EXPECT_EQ(checklistKindFromString("dimensions"), ChecklistKind::Dimensions);
+    }
+
+    TEST(ChecklistSchema, DimensionsSpecification_IsValidated)
+    {
+        auto const valid = nlohmann::json::array(
+          {nlohmann::json::object({{"label", "sphere 24.68 mm"},
+                                   {"kind", "dimensions"},
+                                   {"specification", {{"dimensionsMm", {24.68, 24.68, 24.68}}}}})});
+        auto const validError = detail::validateChecklist(valid);
+        EXPECT_TRUE(validError.empty()) << validError;
+
+        auto const missingSize = nlohmann::json::array(
+          {nlohmann::json::object({{"label", "sphere"}, {"kind", "dimensions"}})});
+        EXPECT_NE(detail::validateChecklist(missingSize).find("dimensionsMm"), std::string::npos)
+          << detail::validateChecklist(missingSize);
+
+        auto const centerWithoutTolerance = nlohmann::json::array(
+          {nlohmann::json::object({{"label", "sphere"},
+                                   {"kind", "dimensions"},
+                                   {"specification",
+                                    {{"dimensionsMm", {24.68, 24.68, 24.68}},
+                                     {"centerOffsetMm", {0.0, 0.0, 0.0}}}}})});
+        EXPECT_FALSE(detail::validateChecklist(centerWithoutTolerance).empty())
+          << detail::validateChecklist(centerWithoutTolerance);
+    }
+
+    TEST(ChecklistSchema, GapText_CarriesTheFailureReason)
+    {
+        ChecklistGap gap;
+        gap.label = "sphere 24.68 mm";
+        gap.kind = ChecklistKind::Dimensions;
+        gap.reason = "Measured dimensions deviate by more than 0.5mm";
+
+        auto const text = detail::gapsAsText({gap});
+
+        EXPECT_NE(text.find("sphere 24.68 mm"), std::string::npos) << text;
+        EXPECT_NE(text.find("Measured dimensions deviate by more than 0.5mm"), std::string::npos)
+          << text;
     }
 
     TEST(TodoStore_GateEvaluator, PlaneIntersectionWithoutDocument_FailsClosed)

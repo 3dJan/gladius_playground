@@ -3610,13 +3610,28 @@ namespace gladius
             return BoundingBox{{bounds.min[0], bounds.min[1], bounds.min[2], 0.0f},
                                {bounds.max[0], bounds.max[1], bounds.max[2], 0.0f}};
         }
+
+        /// @brief True when the probe result is a usable numeric extent (same contract as computeBoundingBox).
+        [[nodiscard]] bool isUsableProbe(compute::BoundsResult const & bounds)
+        {
+            return bounds.isUsable() && bounds.modelBounds.has_value() &&
+                   bounds.modelBounds->isFiniteOrdered();
+        }
+    }
+
+    std::optional<compute::BoundsResult> Document::computeProbeBoundsIfUsable()
+    {
+        auto result = computeModelBoundsBlocking();
+        if (!result.has_value() || !isUsableProbe(*result))
+        {
+            return std::nullopt;
+        }
+        return result;
     }
 
     BoundingBox Document::computeBoundingBox()
     {
-        if (auto const bounds = computeModelBoundsBlocking();
-            bounds.has_value() && bounds->isUsable() && bounds->modelBounds.has_value()
-            && bounds->modelBounds->isFiniteOrdered())
+        if (auto const bounds = computeProbeBoundsIfUsable(); bounds.has_value())
         {
             return toBoundingBox(*bounds->modelBounds);
         }

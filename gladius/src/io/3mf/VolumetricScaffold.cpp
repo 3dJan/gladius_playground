@@ -2,7 +2,9 @@
 
 #include "ResourceIdUtil.h"
 
+#include <algorithm>
 #include <array>
+#include <limits>
 
 namespace gladius::io
 {
@@ -156,6 +158,36 @@ namespace gladius::io
             }
             return nullptr;
         }
+
+        /// @brief Records the world-space extent of the level set's domain mesh, when present, so
+        /// a caller can detect that its requested domain differs from the wired one.
+        void readDomainBounds(Lib3MF::PLevelSet const & levelSet,
+                              VolumetricOutputChainReconciliation & reconciliation)
+        {
+            auto const mesh = levelSet->GetMesh();
+            if (!mesh || mesh->GetVertexCount() == 0)
+            {
+                return;
+            }
+            auto minPoint = std::array<float, 3>{std::numeric_limits<float>::max(),
+                                                 std::numeric_limits<float>::max(),
+                                                 std::numeric_limits<float>::max()};
+            auto maxPoint = std::array<float, 3>{std::numeric_limits<float>::lowest(),
+                                                 std::numeric_limits<float>::lowest(),
+                                                 std::numeric_limits<float>::lowest()};
+            for (auto i = 0u; i < mesh->GetVertexCount(); ++i)
+            {
+                auto const vertex = mesh->GetVertex(i);
+                for (auto axis = 0; axis < 3; ++axis)
+                {
+                    minPoint[axis] = std::min(minPoint[axis], vertex.m_Coordinates[axis]);
+                    maxPoint[axis] = std::max(maxPoint[axis], vertex.m_Coordinates[axis]);
+                }
+            }
+            reconciliation.hasDomainBounds = true;
+            reconciliation.domainMin = minPoint;
+            reconciliation.domainMax = maxPoint;
+        }
     } // namespace
 
     VolumetricOutputChainReconciliation reconcileVolumetricOutputChain(
@@ -201,7 +233,14 @@ namespace gladius::io
                         existing->SetMeshBBoxOnly(true);
                         reconciliation.domainMeshId
                           = modelResourceIdToResourceId(mesh->GetModelResourceID());
+                        reconciliation.hasDomainBounds = true;
+                        reconciliation.domainMin = minPoint;
+                        reconciliation.domainMax = maxPoint;
                     }
+                }
+                else
+                {
+                    readDomainBounds(existing, reconciliation);
                 }
                 return reconciliation;
             }
@@ -233,7 +272,14 @@ namespace gladius::io
                         levelSet->SetMeshBBoxOnly(true);
                         reconciliation.domainMeshId
                           = modelResourceIdToResourceId(mesh->GetModelResourceID());
+                        reconciliation.hasDomainBounds = true;
+                        reconciliation.domainMin = minPoint;
+                        reconciliation.domainMax = maxPoint;
                     }
+                }
+                else
+                {
+                    readDomainBounds(levelSet, reconciliation);
                 }
                 reconciliation.success = true;
                 if (!isPlacedAsBuildItem(model, levelSet->GetModelResourceID()))

@@ -46,6 +46,138 @@ namespace gladius::design
         return GateResult::pass(std::move(evidence));
     }
 
+    GateResult checkDimensions(RenderabilityFacts const & facts, ChecklistEntry const & entry)
+    {
+        if (!facts.boundsNumeric)
+        {
+            return GateResult::fail("The model bounds could not be measured, so dimensions cannot be proved",
+                                    {{"measured", false}});
+        }
+
+        nlohmann::json const & spec = entry.specification;
+        if (!spec.is_object() || !spec.contains("dimensionsMm") || !spec["dimensionsMm"].is_array())
+        {
+            return GateResult::fail("A dimensions checklist entry requires a dimensionsMm [x, y, z] specification");
+        }
+
+        double nominal[3]{};
+        double toleranceMm = kDefaultDimensionsToleranceMm;
+        try
+        {
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                if (!spec["dimensionsMm"][axis].is_number())
+                {
+                    return GateResult::fail("dimensionsMm must contain three numbers", {{"measured", false}});
+                }
+                nominal[axis] = spec["dimensionsMm"][axis].get<double>();
+            }
+            if (spec.contains("toleranceMm"))
+            {
+                if (!spec["toleranceMm"].is_number())
+                {
+                    return GateResult::fail("toleranceMm must be a number", {{"measured", false}});
+                }
+                toleranceMm = spec["toleranceMm"].get<double>();
+            }
+        }
+        catch (nlohmann::json::exception const &)
+        {
+            return GateResult::fail("The dimensions specification could not be read", {{"measured", false}});
+        }
+
+        bool hasCenter = false;
+        double expectedCenter[3]{};
+        double centerToleranceMm = toleranceMm;
+        if (spec.contains("centerOffsetMm"))
+        {
+            if (!spec["centerOffsetMm"].is_array() || spec["centerOffsetMm"].size() != 3)
+            {
+                return GateResult::fail("centerOffsetMm must be an [x, y, z] array");
+            }
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                expectedCenter[axis] = spec["centerOffsetMm"][axis].get<double>();
+            }
+            hasCenter = true;
+            if (spec.contains("centerToleranceMm"))
+            {
+                centerToleranceMm = spec["centerToleranceMm"].get<double>();
+            }
+        }
+
+        nlohmann::json evidence = {
+          {"measured", true},
+          {"measuredDimensionsMm",
+           {facts.boundsMinMax[3] - facts.boundsMinMax[0],
+            facts.boundsMinMax[4] - facts.boundsMinMax[1],
+            facts.boundsMinMax[5] - facts.boundsMinMax[2]}},
+          {"requiredDimensionsMm", {nominal[0], nominal[1], nominal[2]}},
+          {"toleranceMm", toleranceMm}};
+        if (std::isfinite(facts.boundsErrorBound))
+        {
+            evidence["errorBoundMm"] = facts.boundsErrorBound;
+        }
+        if (hasCenter)
+        {
+            evidence["measuredCenterMm"] = {(facts.boundsMinMax[0] + facts.boundsMinMax[3]) * 0.5,
+                                            (facts.boundsMinMax[1] + facts.boundsMinMax[4]) * 0.5,
+                                            (facts.boundsMinMax[2] + facts.boundsMinMax[5]) * 0.5};
+            evidence["expectedCenterMm"] = {expectedCenter[0], expectedCenter[1], expectedCenter[2]};
+            evidence["centerToleranceMm"] = centerToleranceMm;
+        }
+
+        double worstOvershoot = 0.0;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            double const measured = facts.boundsMinMax[axis + 3] - facts.boundsMinMax[axis];
+            worstOvershoot = std::max(worstOvershoot, std::abs(measured - nominal[axis]) - toleranceMm);
+        }
+
+        // A box that touches the domain edge is clipped there, so its extent is a lower bound only.
+        if (std::abs(facts.boundsMinMax[0]) >= kDomainHalfExtentMm ||
+            std::abs(facts.boundsMinMax[1]) >= kDomainHalfExtentMm ||
+            std::abs(facts.boundsMinMax[2]) >= kDomainHalfExtentMm ||
+            std::abs(facts.boundsMinMax[3]) >= kDomainHalfExtentMm ||
+            std::abs(facts.boundsMinMax[4]) >= kDomainHalfExtentMm ||
+            std::abs(facts.boundsMinMax[5]) >= kDomainHalfExtentMm)
+        {
+            return GateResult::fail(
+              "The measured box touches the evaluation domain, so it is clipped and proves nothing about the "
+              "true dimensions",
+              std::move(evidence));
+        }
+
+        if (worstOvershoot > 0.0)
+        {
+            return GateResult::fail(
+              "Measured dimensions deviate from the requirement by more than " + std::to_string(toleranceMm) +
+              "mm (probe error margin " + (std::isfinite(facts.boundsErrorBound)
+                                             ? std::to_string(facts.boundsErrorBound)
+                                             : std::string("unknown")) +
+              "mm); widen the tolerance to cover the probe error if the design is correct",
+              std::move(evidence));
+        }
+
+        if (hasCenter)
+        {
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                double const measuredCenter = (facts.boundsMinMax[axis] + facts.boundsMinMax[axis + 3]) * 0.5;
+                double const deviation = std::abs(measuredCenter - expectedCenter[axis]);
+                if (deviation > centerToleranceMm)
+                {
+                    return GateResult::fail(
+                      "The model center deviates from centerOffsetMm by " + std::to_string(deviation) +
+                      "mm on axis " + std::to_string(axis) + "; bounds probes measure world coordinates, so "
+                      "the model must actually be placed there",
+                      std::move(evidence));
+                }
+            }
+        }
+        return GateResult::pass(std::move(evidence));
+    }
+
     GateResult checkFlatNodeBudget(Document const & document, std::size_t maxNodes)
     {
         auto const assembly = document.getAssembly();
@@ -428,6 +560,13 @@ namespace gladius::design
           case ChecklistKind::DomainBounds:
               return checkDomainBounds(context.facts);
 
+          case ChecklistKind::Dimensions:
+              // evaluateGate has no checklist entry to read a specification from; the
+              // entry-aware path in buildChecklistGateEvaluator handles dimensions entries.
+              return GateResult::fail(
+                "Dimensions checklist entries require their dimensionsMm specification",
+                {{"measured", false}});
+
           case ChecklistKind::Geometry:
           {
               auto res = checkGeometryPresence(context.facts);
@@ -537,6 +676,10 @@ namespace gladius::design
             if (entry.kind == ChecklistKind::Interface)
             {
                 result = checkScopedInterfaces(graph, configuration, entry.scopeNodeId);
+            }
+            else if (entry.kind == ChecklistKind::Dimensions)
+            {
+                result = checkDimensions(facts, entry);
             }
             else if (entry.kind == ChecklistKind::PlaneIntersection)
             {

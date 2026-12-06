@@ -364,6 +364,24 @@ namespace gladius::design::detail
                       : (scaffold.action == io::VolumetricOutputChainAction::Rebound
                            ? "rebound"
                            : "created");
+                  // Echo the wired domain so a repeated call with new bounds learns immediately
+                  // whether the domain was actually replaced.
+                  if (scaffold.hasDomainBounds)
+                  {
+                      auto const echoAxis = [](std::array<float, 3> const & point)
+                      {
+                          return nlohmann::json{{point[0], point[1], point[2]}};
+                      };
+                      res["domainMm"] = {{"min", echoAxis(scaffold.domainMin)},
+                                         {"max", echoAxis(scaffold.domainMax)}};
+                      if (minPoint != scaffold.domainMin || maxPoint != scaffold.domainMax)
+                      {
+                          res["domainNote"] = "The wired domain differs from the bounds requested "
+                                              "by this call; pass minPoint/maxPoint again (they "
+                                              "replace the domain mesh) or accept the wired "
+                                              "domain.";
+                      }
+                  }
                   if (!facts.isRenderable())
                   {
                       res["error"] = "The output chain was added but the model still does not render: "

@@ -258,6 +258,21 @@ namespace gladius::compute
         return "unknown";
     }
 
+    /// @brief Stable machine-readable name of a bounds guarantee, for tool output and agent feedback.
+    [[nodiscard]] inline char const * toString(BoundsGuarantee const guarantee) noexcept
+    {
+        switch (guarantee)
+        {
+        case BoundsGuarantee::None: return "none";
+        case BoundsGuarantee::NumericalOpenClParity: return "numerical_opencl_parity";
+        case BoundsGuarantee::ExactMetadata: return "exact_metadata";
+        case BoundsGuarantee::CertifiedConservative: return "certified_conservative";
+        case BoundsGuarantee::Approximate: return "approximate";
+        case BoundsGuarantee::BuildVolumeFallback: return "build_volume_fallback";
+        }
+        return "unknown";
+    }
+
     /**
      * @brief Compact diagnostics collected while determining bounds.
      */

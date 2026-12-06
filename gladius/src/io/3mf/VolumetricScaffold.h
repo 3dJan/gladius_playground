@@ -34,6 +34,12 @@ namespace gladius::io
     struct VolumetricOutputChainReconciliation : VolumetricScaffoldResult
     {
         VolumetricOutputChainAction action{};
+        /// @brief World-space extent of the domain mesh the chain actually samples; only filled
+        /// when a domain mesh was read or replaced (AlreadyWired/Rebound paths). Lets a caller
+        /// detect that its requested min/max differ from the wired domain.
+        bool hasDomainBounds{};
+        std::array<float, 3> domainMin{};
+        std::array<float, 3> domainMax{};
     };
 
     /**

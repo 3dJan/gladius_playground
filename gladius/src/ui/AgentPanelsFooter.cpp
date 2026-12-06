@@ -313,8 +313,8 @@ namespace gladius::ui
             {
                 ImGui::SetTooltip(
                   "The selected model cannot see images. Visual checklist entries are rejected: "
-                  "use measurable criteria (plane_intersection with thresholds, geometry, "
-                  "domain_bounds, interface, manufacturing) or ask the user to sign off.");
+                  "use measurable criteria (plane_intersection with thresholds, dimensions, "
+                  "geometry, domain_bounds, interface, manufacturing) or ask the user to sign off.");
             }
         }
 

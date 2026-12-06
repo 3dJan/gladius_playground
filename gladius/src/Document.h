@@ -415,6 +415,11 @@ namespace gladius
         /// available or the probe did not complete.
         [[nodiscard]] std::optional<compute::BoundsResult> computeModelBoundsBlocking();
 
+        /// @brief Like computeModelBoundsBlocking but only returns results whose extent is a
+        /// usable numeric measurement (carrying an error margin). Returns std::nullopt for
+        /// placeholders, fallbacks, clipped or otherwise unusable outcomes.
+        [[nodiscard]] std::optional<compute::BoundsResult> computeProbeBoundsIfUsable();
+
         [[nodiscard]] BoundingBox computeBoundingBox();
 
         [[nodiscard]] Mesh generateMesh() const;

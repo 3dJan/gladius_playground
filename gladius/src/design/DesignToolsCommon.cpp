@@ -25,6 +25,50 @@ namespace gladius::design::detail
 {
     namespace
     {
+        /// @brief Validates the specification of a dimensions checklist entry; "" when it is valid.
+        std::string validateDimensionsSpecification(nlohmann::json const & specification)
+        {
+            if (!specification.is_object())
+            {
+                return "dimensions checklist entries need a specification object";
+            }
+            if (!specification.contains("dimensionsMm") || !specification["dimensionsMm"].is_array()
+                || specification["dimensionsMm"].size() != 3u)
+            {
+                return "dimensions entries need specification.dimensionsMm as an [x, y, z] array";
+            }
+            for (auto const & value : specification["dimensionsMm"])
+            {
+                if (!value.is_number() || !std::isfinite(value.get<double>())
+                    || value.get<double>() <= 0.0
+                    || value.get<double>() > static_cast<double>(std::numeric_limits<float>::max()))
+                {
+                    return "specification.dimensionsMm entries must be positive finite numbers";
+                }
+            }
+            auto validOptionalNumber = [&specification](char const * key)
+            {
+                return !specification.contains(key)
+                       || (specification[key].is_number() && std::isfinite(specification[key].get<double>())
+                           && specification[key].get<double>() >= 0.0);
+            };
+            if (!validOptionalNumber("toleranceMm") || !validOptionalNumber("centerToleranceMm"))
+            {
+                return "specification.toleranceMm and centerToleranceMm must be non-negative numbers";
+            }
+            if (specification.contains("centerOffsetMm")
+                && (!specification["centerOffsetMm"].is_array()
+                    || specification["centerOffsetMm"].size() != 3u))
+            {
+                return "specification.centerOffsetMm must be an [x, y, z] array";
+            }
+            if (specification.contains("centerOffsetMm") && !specification.contains("centerToleranceMm"))
+            {
+                return "specification.centerOffsetMm requires centerToleranceMm";
+            }
+            return "";
+        }
+
         std::string validatePlaneIntersectionSpecification(nlohmann::json const & specification)
         {
             if (!specification.is_object() || !specification.contains("plane")
@@ -240,8 +284,9 @@ namespace gladius::design::detail
                 return "visual checklist entry " + std::to_string(i) + " (\""
                        + entry.value("label", "")
                        + "\") cannot be verified: the active model has no vision. Use a measurable kind "
-                         "(plane_intersection with a specification, geometry, domain_bounds, interface, "
-                         "manufacturing, renderability), or a \"user\" entry signed off through ask_user";
+                         "(plane_intersection with a specification, dimensions with a tolerance, geometry, "
+                         "domain_bounds for the clipping check, interface, manufacturing, renderability), "
+                         "or a \"user\" entry signed off through ask_user";
             }
             if (isDeterministic(kind))
             {
@@ -272,6 +317,19 @@ namespace gladius::design::detail
                 {
                     return "invalid plane_intersection checklist entry " + std::to_string(i)
                            + ": " + specError;
+                }
+            }
+            if (kind == ChecklistKind::Dimensions)
+            {
+                if (!entry.contains("specification"))
+                {
+                    return "dimensions checklist entry " + std::to_string(i)
+                           + " needs a specification with dimensionsMm";
+                }
+                std::string const specError = validateDimensionsSpecification(entry["specification"]);
+                if (!specError.empty())
+                {
+                    return "invalid dimensions checklist entry " + std::to_string(i) + ": " + specError;
                 }
             }
         }
@@ -402,6 +460,10 @@ namespace gladius::design::detail
                 out << "@" << gap.scopeNodeId;
             }
             out << " '" << gap.label << "'";
+            if (!gap.reason.empty())
+            {
+                out << " - " << gap.reason;
+            }
         }
         return out.str();
     }

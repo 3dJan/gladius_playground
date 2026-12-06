@@ -807,8 +807,8 @@ namespace gladius::design::detail
                       std::string const remediation =
                         !ctx.visualJudge
                           ? "Reclassify each entry with reclassify_checklist_entry into a measurable "
-                            "gate (plane_intersection with thresholds, geometry, domain_bounds, "
-                            "interface, manufacturing, renderability), or ask the user to sign it off "
+                            "gate (plane_intersection with thresholds, dimensions, geometry, "
+                            "domain_bounds, interface, manufacturing, renderability), or ask the user to sign it off "
                             "with ask_user using its todoId and checkIndex."
                           : "Restore viewport capture, or ask the user to sign each entry off with "
                             "ask_user using its todoId and checkIndex.";
@@ -944,7 +944,8 @@ namespace gladius::design::detail
                                           {"index", gap.index},
                                           {"label", gap.label},
                                           {"kind", toString(gap.kind)},
-                                          {"scopeNodeId", gap.scopeNodeId}});
+                                          {"scopeNodeId", gap.scopeNodeId},
+                                          {"reason", gap.reason}});
                       }
                       nlohmann::json failure = {
                         {"success", false},
@@ -1094,6 +1095,19 @@ namespace gladius::design::detail
               if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
               {
                   res.update(failure->toJson());
+              }
+              if (auto const probe = ctx.document->computeProbeBoundsIfUsable(); probe.has_value())
+              {
+                  // Voxel-sampled probes carry a known error margin; surfacing it keeps the agent
+                  // from chasing sub-millimetre agreement that the probe cannot deliver.
+                  res["errorBoundMm"] = probe->errorBound;
+                  res["authoritative"] = probe->authoritative;
+                  res["guarantee"] = toString(probe->guarantee);
+                  res["interpretation"] =
+                    std::string{"probe result: expect per-axis dimensional error up to +/-"} +
+                    std::to_string(probe->errorBound) +
+                    " mm; treat the model as matching a nominal size when the measured size is "
+                    "within the error margin plus the checklist tolerance";
               }
               return res;
           });

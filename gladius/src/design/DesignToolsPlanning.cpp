@@ -132,7 +132,10 @@ namespace gladius::design::detail
                                       {"todoId", id},
                                       {"error",
                                        "cannot remove or relabel deterministic checklist entry \""
-                                         + prev.label + "\""}};
+                                         + prev.label + "\" (\"kind\" is part of its identity). "
+                                         "Keep the entry as given, add a new checklist entry "
+                                         "instead, or use reclassify_checklist_entry to replace an "
+                                         "unproved visual entry with a measurable gate."}};
                           }
                           if (prev.checked)
                           {
@@ -178,6 +181,7 @@ namespace gladius::design::detail
                  {"geometry",
                   "plane_intersection",
                   "manufacturing",
+                  "dimensions",
                   "domain_bounds",
                   "interface",
                   "renderability",
