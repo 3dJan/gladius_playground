@@ -275,7 +275,7 @@ namespace gladius::compute::tests
 
     TEST(WebGPUShaderAbi, FrameUniforms_HasWebGpuCompatibleLayout)
     {
-        EXPECT_EQ(sizeof(webgpu::FrameUniforms), 176u);
+        EXPECT_EQ(sizeof(webgpu::FrameUniforms), 224u);
         EXPECT_EQ(alignof(webgpu::FrameUniforms), 16u);
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, eyeAndMaxDistance), 0u);
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, forwardAndHorizontalScale), 16u);
@@ -288,6 +288,9 @@ namespace gladius::compute::tests
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, clippingBoxMin), 128u);
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, clippingBoxMax), 144u);
         EXPECT_EQ(offsetof(webgpu::FrameUniforms, translucencyParams), 160u);
+        EXPECT_EQ(offsetof(webgpu::FrameUniforms, cameraProjectionAndReserved), 176u);
+        EXPECT_EQ(offsetof(webgpu::FrameUniforms, planeOriginAndGridSpacing), 192u);
+        EXPECT_EQ(offsetof(webgpu::FrameUniforms, planeNormalAndReserved), 208u);
     }
 
     TEST(WebGPUDispatchPolicy, CalculateSliceDispatchSize_WithPartialWorkgroups_RoundsUp)
@@ -399,7 +402,7 @@ namespace gladius::compute::tests
         EXPECT_NE(source.find("const RF_SKIP_BACKGROUND_RAYS: u32 = 32u;"), std::string::npos);
         EXPECT_NE(source.find("fn background_skip_bounds()"), std::string::npos);
         EXPECT_NE(source.find("fn ray_bounds_interval("), std::string::npos);
-        EXPECT_NE(source.find("ray_bounds_interval(eye, ray_direction, max_distance)"),
+        EXPECT_NE(source.find("ray_bounds_interval(ray_origin, ray_direction, max_distance)"),
                   std::string::npos);
         EXPECT_NE(source.find("frame.vertical_scale_and_max_steps.z"), std::string::npos);
     }

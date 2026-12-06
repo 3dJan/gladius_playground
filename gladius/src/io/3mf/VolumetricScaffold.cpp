@@ -191,6 +191,18 @@ namespace gladius::io
                     setTransformToIdentity(identity);
                     model->AddBuildItem(existing.get(), identity);
                 }
+                // A repeated ensure call with explicit bounds must not silently keep a stale
+                // (e.g. template-sized) domain, or the geometry is sampled over the wrong region.
+                if (replaceDomain)
+                {
+                    if (auto const mesh = existing->GetMesh(); mesh)
+                    {
+                        mesh->SetGeometry(boxVertices(minPoint, maxPoint), boxTriangles());
+                        existing->SetMeshBBoxOnly(true);
+                        reconciliation.domainMeshId
+                          = modelResourceIdToResourceId(mesh->GetModelResourceID());
+                    }
+                }
                 return reconciliation;
             }
 

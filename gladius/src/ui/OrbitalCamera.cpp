@@ -200,7 +200,9 @@ namespace gladius::ui
     bool OrbitalCamera::update(float deltaTime_ms)
     {
         bool changed = false;
-        auto constexpr tolerance = 0.001f;
+        // Generous tolerance: the tail of the easing curve is sub-pixel motion anyway, so snap
+        // to the target early instead of rendering frames for imperceptible changes.
+        auto constexpr tolerance = 0.01f;
         auto const speedFactor = 15.E-3f;
         constexpr float MAX_DELTA_TIME_MS = 50.f;
         bool const slowFrame = deltaTime_ms > MAX_DELTA_TIME_MS;
