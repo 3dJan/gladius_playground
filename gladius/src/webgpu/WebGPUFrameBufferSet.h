@@ -186,6 +186,11 @@ namespace gladius::webgpu
             return m_gpuFenceBuffer;
         }
 
+        /// @brief Allocate a dedicated 4-byte fence buffer for an asynchronous bake.
+        /// The pool-owned fence buffer is shared with frame submissions (and retained slots),
+        /// so a concurrent frame fence would clobber the bake's completion signal.
+        [[nodiscard]] wgpu::Buffer createDedicatedFenceBuffer(wgpu::Device const & device);
+
         /// Ensure the 3D precomputed SDF texture and uniform buffer exist (at least 1x1x1).
         void ensurePrecomputedSdfResources(wgpu::Device const & device,
                                          wgpu::Queue const & queue,
