@@ -10,6 +10,8 @@
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
+#include "design/DesignToolsInternal.h"
+#include "design/MainComposition.h"
 #include "design/Renderability.h"
 #include "design/TemplateSeed.h"
 #include "io/CancellationToken.h"
@@ -20,6 +22,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -311,6 +314,99 @@ namespace gladius::design::tests
         ASSERT_TRUE(result.value("success", false)) << result.dump();
         EXPECT_EQ(result.value("appliedFunctions", 0), 1);
         EXPECT_TRUE(result.contains("outputChainWired"));
+    }
+
+    TEST(PreviewComponent_WiredModel, ToolCall_ReturnsWithoutDeadlock)
+    {
+        // Arrange: the seeded template root composed from a leaf function, so
+        // preview_component reaches the preview-domain wiring. That path used to hold the
+        // assembly token while calling updateDocumentFrom3mfModel() and
+        // refreshModelBlocking(), which re-lock it: the tool hung and the UI froze on the
+        // same mutex.
+        DocumentHarness harness{};
+        std::filesystem::path templatePath;
+        for (auto const & candidate :
+             {std::filesystem::path{"examples/template.3mf"},
+              std::filesystem::path{GLADIUS_SOURCE_DIR "/examples/template.3mf"}})
+        {
+            if (std::filesystem::exists(candidate))
+            {
+                templatePath = candidate;
+                break;
+            }
+        }
+        ASSERT_FALSE(templatePath.empty()) << "Volumetric template not found";
+        harness.document->load(templatePath);
+        // preview_component/restore_main live on the component surface, not GeometryOnly,
+        // so they are registered manually into the harness registry with the same context.
+        auto & ctx = harness.ctx;
+        auto const previewCallback = [&ctx](nlohmann::json const & args) -> nlohmann::json
+        {
+            std::string const functionName = args.value("function", "");
+            if (functionName.empty())
+            {
+                return {{"success", false}, {"error", "function is required"}};
+            }
+            std::string previewError;
+            if (!detail::applyPreview(ctx, functionName, 0, std::nullopt, std::nullopt, previewError))
+            {
+                return {{"success", false}, {"error", previewError}};
+            }
+            auto const facts = design::collectRenderabilityFacts(ctx.document);
+            return {{"success", true},
+                    {"previewing", functionName},
+                    {"rootFunctionId", facts.rootFunctionId},
+                    {"isRenderable", facts.isRenderable()}};
+        };
+        harness.registry.registerSyncTool(
+          {"preview_component", "Preview a function as the root output.",
+           {{"type", "object"},
+            {"required", nlohmann::json::array({"function"})},
+            {"properties", {{"function", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ModelModification},
+          previewCallback);
+        harness.registry.registerSyncTool(
+          {"restore_main", "Restore the previewed root output.",
+           {{"type", "object"}, {"properties", nlohmann::json::object()}},
+           tools::ToolPolicy::ModelModification},
+          [&ctx](nlohmann::json const &) -> nlohmann::json
+          {
+              std::string error;
+              if (!detail::restorePreview(ctx, error))
+              {
+                  return {{"success", false}, {"error", error}};
+              }
+              return {{"success", true}, {"restored", true}};
+          });
+
+        ExpressionParser parser;
+        auto const applied = ProgramSnippetApplier::apply(
+          "// Function: leaf_a (ID: 100)\n"
+          "float leaf_a_100(vec3 pos) {\n"
+          "  return length(pos) - 5.0;\n}\n",
+          *harness.document->getAssembly(),
+          parser);
+        ASSERT_TRUE(applied.failed.empty()) << applied.failed.front().message;
+        std::string composeError;
+        ASSERT_TRUE(design::composeMain3Union(*harness.document, {"leaf_a"}, composeError))
+          << composeError;
+
+        // Act: reaches wirePreviewDomain(), which used to hold the assembly token across
+        // updateDocumentFrom3mfModel()/refreshModelBlocking() and self-deadlock
+        auto const result = harness.executor.executeSync(
+          "preview_component",
+          {{"function", "leaf_a"},
+           {"minPoint", nlohmann::json::array({-8.0, -8.0, -8.0})},
+           {"maxPoint", nlohmann::json::array({8.0, 8.0, 8.0})}},
+          harness.cancellation);
+
+        // Assert: the call returns and the previewed function is wired as the root
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_EQ(result.value("previewing", ""), "leaf_a");
+
+        auto const restoreResult = harness.executor.executeSync(
+          "restore_main", nlohmann::json::object(), harness.cancellation);
+        ASSERT_TRUE(restoreResult.value("success", false)) << restoreResult.dump();
     }
 
     TEST(SetProgramSnippets_EnsureOutputChain_ColorOnlyRoot, ToolCall_ReportsUnwiredChain)

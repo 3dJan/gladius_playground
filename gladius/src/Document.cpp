@@ -569,7 +569,12 @@ namespace gladius
         }
 
         std::lock_guard<std::mutex> const lock(m_assemblyMutex);
+        return prepareAssemblyForRefreshLocked(context);
+    }
 
+    bool Document::prepareAssemblyForRefreshLocked(nodes::ValidationContext const context)
+    {
+        // The caller must hold the assembly mutex; the assembly mutex is not recursive.
         std::optional<std::string> syncError;
         try
         {
@@ -5152,13 +5157,39 @@ namespace gladius
             return false;
         }
 
+        // This runs on the UI frame loop, so it must never block on the assembly mutex:
+        // background threads (design tools, importers, save snapshots) hold it for the whole
+        // duration of their graph work. A failed acquire leaves the edit pending so the next
+        // frame retries, matching the re-arm behaviour when a compilation is in progress.
+        auto assemblyToken = requestAssemblyToken();
+        if (!assemblyToken.has_value())
+        {
+            m_structuralDebouncer.pending.store(true, std::memory_order_relaxed);
+            m_structuralDebouncer.lastEditTime = std::chrono::steady_clock::now();
+            return false;
+        }
+
         m_structuralDebouncer.pending.store(false, std::memory_order_relaxed);
-        return dispatchStructuralUpdate();
+        return dispatchStructuralUpdateWithAssemblyToken(std::move(assemblyToken));
     }
 
     bool Document::dispatchStructuralUpdate()
     {
-        if (!prepareAssemblyForRefresh())
+        auto assemblyToken = requestAssemblyToken();
+        if (!assemblyToken.has_value())
+        {
+            // Another thread holds the assembly mutex; keep the edit pending and retry later.
+            m_structuralDebouncer.pending.store(true, std::memory_order_relaxed);
+            m_structuralDebouncer.lastEditTime = std::chrono::steady_clock::now();
+            return false;
+        }
+        return dispatchStructuralUpdateWithAssemblyToken(std::move(assemblyToken));
+    }
+
+    bool Document::dispatchStructuralUpdateWithAssemblyToken(std::optional<AssemblyToken> && assemblyToken)
+    {
+        // The token is already held here; prepareAssemblyForRefresh() must not re-lock it.
+        if (!m_assembly || !prepareAssemblyForRefreshLocked(nodes::ValidationContext::Interactive))
         {
             return false;
         }

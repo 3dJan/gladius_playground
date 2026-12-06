@@ -690,6 +690,10 @@ namespace gladius
         [[nodiscard]] bool refreshModelAsync();
                 [[nodiscard]] bool prepareAssemblyForRefresh(
                     nodes::ValidationContext context = nodes::ValidationContext::Interactive);
+        /// @brief prepareAssemblyForRefresh() body for callers that already hold the
+        /// assembly mutex; the mutex is not recursive so it must not be re-locked here.
+        [[nodiscard]] bool prepareAssemblyForRefreshLocked(
+            nodes::ValidationContext context = nodes::ValidationContext::Interactive);
         void loadAllMeshResources();
         void refreshWorker(RefreshMode refreshMode = RefreshMode::Normal);
         [[nodiscard]] std::optional<MeshSdfEvaluationConfig> takePendingMeshSdfEvaluationConfig();
@@ -698,6 +702,12 @@ namespace gladius
         /// Dispatch a structural update via the existing refresh pipeline.
         /// @return true if a compilation was launched, false if one was already running.
         bool dispatchStructuralUpdate();
+
+        /// @brief Same as dispatchStructuralUpdate() but for a caller that already holds the
+        /// assembly token, so the refresh pre-pass does not try to re-lock the non-recursive
+        /// assembly mutex.
+        /// @return true if a compilation was launched, false if one was already running.
+        bool dispatchStructuralUpdateWithAssemblyToken(std::optional<AssemblyToken> && assemblyToken);
 
         void updateMemoryOffsets();
 
