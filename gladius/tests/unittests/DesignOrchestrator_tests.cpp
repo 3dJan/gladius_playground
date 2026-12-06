@@ -283,6 +283,47 @@ namespace gladius::agent::tests
         EXPECT_LE(halfExtent, design::kMaxDesignDomainHalfExtentMm);
     }
 
+    TEST(DesignDomain_HalfExtent, DimensionsMmOnlySpecification_IsRecognised)
+    {
+        // Arrange: an interface that only declares its part size as dimensionsMm
+        design::DesignGraph graph;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Bracket");
+        std::string const variantId = graph.createVariant(nodeId, "Detailed", "one solution");
+        design::Interface iface;
+        iface.id = "iface_1";
+        iface.name = "mount";
+        iface.kind = "boolean_intersection";
+        iface.specification = {{"dimensionsMm", {500, 40, 25}}};
+        ASSERT_TRUE(graph.defineInterface(variantId, iface));
+        auto const configId = graph.createConfiguration("Default", {{nodeId, variantId}});
+        ASSERT_FALSE(configId.empty());
+        ASSERT_TRUE(graph.activateConfiguration(configId));
+
+        // Act
+        double const halfExtent = design::designDomainHalfExtent(graph);
+
+        // Assert: the 500 mm dimension drives the domain instead of the 200 mm default
+        EXPECT_GE(halfExtent, 300.0);
+        EXPECT_LE(halfExtent, design::kMaxDesignDomainHalfExtentMm);
+    }
+
+    TEST(ComponentNamespace, SlugOnly_IsStableAndCollisionSuffixed)
+    {
+        // Arrange: two components with the same name and one with a distinct name
+        design::DesignGraph graph;
+        auto const first = graph.addNode(design::DesignNodeType::Component, "Outer Block");
+        auto const second = graph.addNode(design::DesignNodeType::Component, "Outer Block");
+        auto const third = graph.addNode(design::DesignNodeType::Component, "Bracket");
+        ASSERT_TRUE(graph.setNodeFunctionIdentity(first, "outer_block", 0, {}));
+
+        // Act & Assert: no graph index in the name, collisions get a numeric suffix
+        EXPECT_EQ(design::detail::componentNamespace(graph, first, "Outer Block"),
+                  "outer_block");
+        EXPECT_EQ(design::detail::componentNamespace(graph, second, "Outer Block"),
+                  "outer_block_2");
+        EXPECT_EQ(design::detail::componentNamespace(graph, third, "Bracket"), "bracket");
+    }
+
     TEST(ComponentScope_ForeignDefinition, IsRejectedBySnippetTool)
     {
         // Arrange: a leaf that owns the `node_1_leaf` namespace

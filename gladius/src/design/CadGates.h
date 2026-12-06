@@ -8,6 +8,7 @@
 #include "../compute/AsyncTask.h"
 #endif
 
+#include <array>
 #include <cstddef>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -58,11 +59,19 @@ namespace gladius::design
 
     /**
      * @brief Refuses geometry that touches or exceeds the evaluation domain.
-     * @details Reuses measured bounds instead of running a second blocking probe. Unmeasurable bounds
-     *          are reported as a failure: "we don't know" must not read as "it fits".
+     * @details Reuses measured bounds instead of running a second blocking probe. The domain is
+     *          passed as world-space corners because the measured bounds are world coordinates:
+     *          a document loaded from a template can place the model on the build plate, and
+     *          comparing that against an origin-centred cube reports clipping where there is
+     *          none. Unmeasurable bounds are reported as a failure: "we don't know" must not read
+     *          as "it fits".
      */
-    [[nodiscard]] GateResult checkDomainBounds(RenderabilityFacts const & facts,
-                                              double halfExtentMm = kDomainHalfExtentMm);
+    [[nodiscard]] GateResult checkDomainBounds(
+      RenderabilityFacts const & facts,
+      std::array<double, 3> const & domainMin = {
+        -kDomainHalfExtentMm, -kDomainHalfExtentMm, -kDomainHalfExtentMm},
+      std::array<double, 3> const & domainMax = {
+        kDomainHalfExtentMm, kDomainHalfExtentMm, kDomainHalfExtentMm});
 
     /// @brief Tolerance applied to a dimensions specification when it omits toleranceMm
     inline constexpr double kDefaultDimensionsToleranceMm = 0.5;

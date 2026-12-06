@@ -1,6 +1,12 @@
 #pragma once
 
+#include <array>
 #include <string>
+
+namespace gladius
+{
+    class Document;
+}
 
 namespace gladius::design
 {
@@ -27,5 +33,15 @@ namespace gladius::design
      *          declared, and is capped at `kMaxDesignDomainHalfExtentMm`.
      */
     [[nodiscard]] double designDomainHalfExtent(DesignGraph const & graph);
+
+    /**
+     * @brief Placement of the design model in world coordinates, in millimetres.
+     * @details A document loaded from a template can carry a build-item transform that puts the
+     *          model on the build plate (the shipped template uses (200, 200, 100)). Bounds
+     *          probes measure world coordinates, so the evaluation domain a gate compares
+     *          against must be centred on this origin instead of assuming the model is centred
+     *          at (0, 0, 0). Returns the origin when the document has no build items.
+     */
+    [[nodiscard]] std::array<double, 3> designOriginMm(Document const & document);
 
 } // namespace gladius::design

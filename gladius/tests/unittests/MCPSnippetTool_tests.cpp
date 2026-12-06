@@ -245,6 +245,87 @@ namespace gladius::tests
           std::runtime_error);
     }
 
+    TEST_F(MCPSnippetToolTest, ProgramSnippetApplier_ReapplyingIdenticalFunction_IsUnchanged)
+    {
+        nodes::Assembly assembly;
+        ExpressionParser parser;
+        std::string const program =
+          "// Function: outer_block (ID: 10)\n"
+          "float outer_block_10(vec3 pos) {\n"
+          "  return pos.x;\n"
+          "}\n";
+        auto const first = ProgramSnippetApplier::apply(program, assembly, parser);
+        ASSERT_TRUE(first.failed.empty());
+        ASSERT_EQ(first.parsed.size(), 1u);
+
+        // Same name and body under a different id: no second function must appear.
+        std::string const again =
+          "// Function: outer_block (ID: 11)\n"
+          "float outer_block_11(vec3 pos) {\n"
+          "  return pos.x;\n"
+          "}\n";
+        auto const second = ProgramSnippetApplier::apply(again, assembly, parser);
+
+        EXPECT_TRUE(second.failed.empty());
+        EXPECT_TRUE(second.parsed.empty());
+        ASSERT_EQ(second.unchanged.size(), 1u);
+        EXPECT_EQ(second.unchanged.front().resourceId, 10u);
+        EXPECT_EQ(assembly.findModel(11), nullptr);
+    }
+
+    TEST_F(MCPSnippetToolTest, ProgramSnippetApplier_IdenticalBodyUnderNewName_AppliesWithHint)
+    {
+        nodes::Assembly assembly;
+        ExpressionParser parser;
+        ASSERT_TRUE(ProgramSnippetApplier::apply(
+                      "// Function: box (ID: 10)\n"
+                      "float box_10(vec3 pos) {\n"
+                      "  return pos.x;\n"
+                      "}\n",
+                      assembly,
+                      parser)
+                      .failed.empty());
+
+        auto const second = ProgramSnippetApplier::apply(
+          "// Function: cube (ID: 11)\n"
+          "float cube_11(vec3 pos) {\n"
+          "  return pos.x;\n"
+          "}\n",
+          assembly,
+          parser);
+
+        ASSERT_TRUE(second.failed.empty());
+        ASSERT_EQ(second.parsed.size(), 1u);
+        ASSERT_FALSE(second.hints.empty());
+        EXPECT_NE(second.hints.front().find("box"), std::string::npos);
+    }
+
+    TEST_F(MCPSnippetToolTest, ProgramSnippetApplier_SameNameDifferentBody_IsRejected)
+    {
+        nodes::Assembly assembly;
+        ExpressionParser parser;
+        ASSERT_TRUE(ProgramSnippetApplier::apply(
+                      "// Function: outer_block (ID: 10)\n"
+                      "float outer_block_10(vec3 pos) {\n"
+                      "  return pos.x;\n"
+                      "}\n",
+                      assembly,
+                      parser)
+                      .failed.empty());
+
+        auto const second = ProgramSnippetApplier::apply(
+          "// Function: outer_block (ID: 11)\n"
+          "float outer_block_11(vec3 pos) {\n"
+          "  return pos.y;\n"
+          "}\n",
+          assembly,
+          parser);
+
+        ASSERT_FALSE(second.failed.empty());
+        EXPECT_NE(second.failed.front().message.find("already exists"), std::string::npos);
+        EXPECT_EQ(assembly.findModel(11), nullptr);
+    }
+
     // =====================================================================================
     // T003: isReservedKeyword accepts valid names and rejects reserved keywords
     // =====================================================================================

@@ -1802,6 +1802,51 @@ namespace gladius::agent::tests
         EXPECT_TRUE(std::holds_alternative<ImageContent>(messages[4].parts.back()));
     }
 
+    TEST(AgentLoop, Run_CutOffTextOnlyTurnWhileAutonomous_KeepsNudgingInsteadOfCompleting)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"finish_design", "Finish", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        // A turn cut off at the output limit before any tool call: the provider still reports
+        // finish_reason "max_tokens", but the reply contains prose only.
+        provider.responses.push(
+          CompletionResponse{"I'll create the variants:", {}, "max_tokens", true, ""});
+        provider.responses.push(CompletionResponse{
+          "Done",
+          {ToolCall{"c1", "finish_design", nlohmann::json::object()}},
+          "tool_calls",
+          true,
+          ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a housing");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy(AutonomyLevel::WorkAutonomously, PrivacySettings{});
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: the nudge keeps the run going instead of ending on a cut-off answer
+        EXPECT_TRUE(res.completed);
+        EXPECT_GT(res.modelTurns, 1u);
+        ASSERT_GE(provider.capturedRequests.size(), 2u);
+        EXPECT_TRUE(requestContains(provider.capturedRequests[1], "output limit"));
+        auto events = queue.drain();
+        auto const * completed = std::get_if<AgentCompletedEvent>(&events.back());
+        ASSERT_NE(completed, nullptr);
+        EXPECT_FALSE(completed->awaitingUserReply);
+    }
+
     TEST(AgentLoop, Run_TruncatedTurn_SkipsLastToolCallAndAsksForReissue)
     {
         // Arrange

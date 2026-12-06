@@ -701,5 +701,41 @@ namespace gladius::design::tests
         EXPECT_TRUE(res["success"].get<bool>());
         EXPECT_EQ(graph.manufacturingProcess(), ManufacturingProcess::None);
         EXPECT_EQ(graph.ruleSetId(), "unconstrained-default");
+        // The echoed limits must describe the unconstrained rule set, not leftover FDM numbers:
+        // stale values here mislead the agent into "fixing" constraints that do not apply.
+        EXPECT_DOUBLE_EQ(graph.printabilityLimits().maxBridgeLengthMm, 1000.0);
+        EXPECT_DOUBLE_EQ(graph.printabilityLimits().minWallThicknessMm, 0.0);
+        EXPECT_DOUBLE_EQ(res["limits"]["maxBridgeLengthMm"].get<double>(), 1000.0);
+        EXPECT_DOUBLE_EQ(res["limits"]["minWallThicknessMm"].get<double>(), 0.0);
+        EXPECT_DOUBLE_EQ(res["limits"]["maxBuildVolumeMm"][0].get<double>(), 1000.0);
+    }
+
+    TEST(DesignTools, SetManufacturingProcess_Unconstrained_EchoesCatalogueLimits)
+    {
+        // Arrange
+        DesignGraph graph;
+        DesignCatalogue catalogue;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        DesignToolContext ctx{graph, catalogue, tx, checkpoints};
+        tools::ToolRegistry registry;
+        registerDesignTools(registry, ctx, DesignToolSurface::Full);
+        auto tool = registry.getTool("set_manufacturing_process");
+        ASSERT_NE(tool, nullptr);
+        ManufacturingRuleCatalog ruleSets;
+        ruleSets.loadDefaultCatalogue();
+        ctx.manufacturingRules = &ruleSets;
+
+        // Act
+        auto const res = coro::sync_wait(tool->execute({{"process", "unconstrained"}}, io::CancellationToken{}));
+
+        // Assert
+        auto const * unconstrained = ruleSets.find("unconstrained-default");
+        ASSERT_NE(unconstrained, nullptr);
+        ASSERT_TRUE(res["success"].get<bool>());
+        EXPECT_DOUBLE_EQ(res["limits"]["maxBridgeLengthMm"].get<double>(),
+                         unconstrained->limits.maxBridgeLengthMm);
+        EXPECT_DOUBLE_EQ(res["limits"]["minWallThicknessMm"].get<double>(),
+                         unconstrained->limits.minWallThicknessMm);
     }
 } // namespace gladius::design::tests

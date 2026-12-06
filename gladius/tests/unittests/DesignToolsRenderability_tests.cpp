@@ -350,6 +350,34 @@ namespace gladius::design::tests
           << result.dump();
     }
 
+    TEST(GetModelSummary_WithFunctions, ToolCall_ListsCallableSignatures)
+    {
+        // Arrange: a function the agent could reuse if it knew what it takes
+        DocumentHarness harness;
+        (void)harness.addShapeFunction("box", 100);
+
+        // Act
+        auto const result = harness.executor.executeSync("get_model_summary",
+                                                         nlohmann::json::object(),
+                                                         harness.cancellation);
+
+        // Assert: the listing exposes the callable signature, not just the name
+        ASSERT_TRUE(result.value("success", false));
+        ASSERT_TRUE(result.contains("functions")) << result.dump();
+        bool found = false;
+        for (auto const & function : result["functions"])
+        {
+            if (function.value("name", "") != "box")
+            {
+                continue;
+            }
+            found = true;
+            EXPECT_EQ(function.value("signature", "").rfind("box(", 0), 0u) << function.dump();
+            EXPECT_TRUE(function.contains("outputs"));
+        }
+        EXPECT_TRUE(found) << result.dump();
+    }
+
     TEST(GetBoundingBox_UnmeasuredModel, ToolCall_MarksTheBoxAsNotMeasured)
     {
         // Arrange: a coreless document can only report the placeholder build volume

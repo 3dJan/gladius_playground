@@ -142,16 +142,26 @@ namespace gladius
     static std::string describeUnresolvedCall(std::string const & functionName,
                                               nodes::Assembly & assembly)
     {
+        std::string matches;
         for (auto const & [resourceId, model] : assembly.getFunctions())
         {
             if (model && model->getDisplayName().value_or("") == functionName)
             {
-                return "Call to '" + functionName + "' must be qualified as '" + functionName +
-                  "_" + std::to_string(resourceId) + "' (function ID " + std::to_string(resourceId) +
-                  ").";
+                if (!matches.empty())
+                {
+                    matches += ", ";
+                }
+                matches += "'" + functionName + "_" + std::to_string(resourceId) + "' (ID "
+                           + std::to_string(resourceId) + ")";
             }
         }
-        return "";
+        if (matches.empty())
+        {
+            return "";
+        }
+        // Several functions can share a display name (e.g. an older copy), so list every
+        // qualified candidate instead of only the first one found.
+        return "Call to '" + functionName + "' must be qualified: use " + matches + ".";
     }
 
     nodes::NodeId ExpressionToGraphConverter::createTwoInputNode(

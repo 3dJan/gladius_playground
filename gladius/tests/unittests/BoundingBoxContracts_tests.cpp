@@ -62,6 +62,67 @@ namespace gladius::compute::tests
         EXPECT_EQ(request.probeSettings.maxIterations, 30u);
     }
 
+    namespace
+    {
+        BoundsResult numericCoarseResult(RenderBounds const & bounds, float const errorBound)
+        {
+            BoundsResult result;
+            result.status = BoundsResultStatus::Ready;
+            result.modelBounds = bounds;
+            result.errorBound = errorBound;
+            return result;
+        }
+    } // namespace
+
+    TEST(TightenedProbeDomain, SmallCoarseBox_IsPaddedAndClampedToTheDefaultDomain)
+    {
+        auto const coarse =
+          numericCoarseResult({.min = {-15.0f, -10.0f, 0.0f}, .max = {15.0f, 10.0f, 9.0f}}, 4.0f);
+
+        auto const tightened = tightenedProbeDomain(coarse);
+
+        ASSERT_TRUE(tightened.has_value());
+        // Padding is 1.5 x the error bound (6 mm), clamped by the -400..800 default domain.
+        EXPECT_EQ(tightened->min, (std::array<float, 3>{-21.0f, -16.0f, -6.0f}));
+        EXPECT_EQ(tightened->max, (std::array<float, 3>{21.0f, 16.0f, 15.0f}));
+    }
+
+    TEST(TightenedProbeDomain, BoxAtTheDomainEdge_StaysInsideTheDefaultDomain)
+    {
+        auto const coarse = numericCoarseResult(
+          {.min = {-395.0f, 0.0f, 0.0f}, .max = {20.0f, 20.0f, 20.0f}}, 10.0f);
+
+        auto const tightened = tightenedProbeDomain(coarse);
+
+        ASSERT_TRUE(tightened.has_value());
+        EXPECT_EQ(tightened->min[0], -400.0f);
+        EXPECT_EQ(tightened->max[0], 35.0f);
+    }
+
+    TEST(TightenedProbeDomain, ClippedOrUnnumericHint_ReturnsNothing)
+    {
+        auto clipped = numericCoarseResult({.min = {0.0f, 0.0f, 0.0f}, .max = {1.0f, 1.0f, 1.0f}},
+                                           1.0f);
+        clipped.touchesProbeDomain = true;
+        EXPECT_FALSE(tightenedProbeDomain(clipped).has_value());
+
+        BoundsResult empty;
+        EXPECT_FALSE(tightenedProbeDomain(empty).has_value());
+
+        auto noErrorBound =
+          numericCoarseResult({.min = {0.0f, 0.0f, 0.0f}, .max = {1.0f, 1.0f, 1.0f}}, 0.0f);
+        noErrorBound.errorBound = std::numeric_limits<float>::quiet_NaN();
+        EXPECT_FALSE(tightenedProbeDomain(noErrorBound).has_value());
+    }
+
+    TEST(TightenedProbeDomain, HintSpanningTheDefaultDomain_ReturnsNothing)
+    {
+        auto const coarse = numericCoarseResult(
+          {.min = {-400.0f, -400.0f, -400.0f}, .max = {800.0f, 800.0f, 800.0f}}, 200.0f);
+
+        EXPECT_FALSE(tightenedProbeDomain(coarse).has_value());
+    }
+
     TEST(CoarseSurfaceThreshold, DefaultDomainAtCoarseResolution_KeepsOneWholeCell)
     {
         BoundsRequest const request{.freshness = {.sceneGeneration = 1u}};

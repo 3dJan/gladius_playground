@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -354,4 +355,37 @@ namespace gladius::compute
             return status != BoundsResultStatus::Pending && status != BoundsResultStatus::Stale;
         }
     };
+
+    /**
+     * @brief Probe domain for an authoritative pass derived from a coarse hint.
+     * @details The coarse box can fall short of the true surface by up to its own error bound, so
+     *          it is padded by that amount before being trusted, then clamped to the default
+     *          domain. Returns nullopt when the hint is unusable (no numeric box, clipped, or no
+     *          finite error bound) or when it already spans the default domain.
+     */
+    [[nodiscard]] inline std::optional<RenderEvaluationDomain>
+    tightenedProbeDomain(BoundsResult const & coarse,
+                         RenderEvaluationDomain const & defaultDomain = {
+                           .min = {-400.0f, -400.0f, -400.0f},
+                           .max = {800.0f, 800.0f, 800.0f}})
+    {
+        if (!coarse.isNumeric() || coarse.touchesProbeDomain || !std::isfinite(coarse.errorBound))
+        {
+            return std::nullopt;
+        }
+        float const padding = std::max(coarse.errorBound, 1.0f) * 1.5f;
+        RenderEvaluationDomain const tightened{
+          .min = {std::max(coarse.modelBounds->min[0] - padding, defaultDomain.min[0]),
+                  std::max(coarse.modelBounds->min[1] - padding, defaultDomain.min[1]),
+                  std::max(coarse.modelBounds->min[2] - padding, defaultDomain.min[2])},
+          .max = {std::min(coarse.modelBounds->max[0] + padding, defaultDomain.max[0]),
+                  std::min(coarse.modelBounds->max[1] + padding, defaultDomain.max[1]),
+                  std::min(coarse.modelBounds->max[2] + padding, defaultDomain.max[2])}};
+        if (!tightened.isValid() ||
+            (tightened.min == defaultDomain.min && tightened.max == defaultDomain.max))
+        {
+            return std::nullopt;
+        }
+        return tightened;
+    }
 }

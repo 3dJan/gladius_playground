@@ -105,6 +105,41 @@ namespace gladius::design::tests
         EXPECT_DOUBLE_EQ(result.evidence.at("headroomMm").get<double>(), 10.0);
     }
 
+    TEST(CadGates_DomainBounds, GeometryPlacedOnTheBuildPlate_PassesInItsOwnFrame)
+    {
+        // The template places the model at (200, 200, 100); the domain moves with it.
+        auto const result = checkDomainBounds(
+          factsWithBounds({184.1, 192.1, 100.0, 215.9, 207.9, 109.6}),
+          {150.0, 150.0, 50.0},
+          {250.0, 250.0, 150.0});
+
+        EXPECT_TRUE(result.passed) << result.message;
+    }
+
+    TEST(CadGates_DomainBounds, ExtentLargerThanDomain_FailsWithExtentOverflow)
+    {
+        auto const result = checkDomainBounds(
+          factsWithBounds({-60.0, -10.0, -10.0, 60.0, 10.0, 10.0}),
+          {-50.0, -50.0, -50.0},
+          {50.0, 50.0, 50.0});
+
+        EXPECT_FALSE(result.passed);
+        EXPECT_NE(result.message.find("extent exceeds"), std::string::npos);
+        EXPECT_GT(result.evidence.at("extentOverflowMm").get<double>(), 0.0);
+    }
+
+    TEST(CadGates_DomainBounds, GeometryCrossingOneFace_FailsWithBoundaryMessage)
+    {
+        auto const result = checkDomainBounds(
+          factsWithBounds({-10.0, -10.0, -10.0, 10.0, 10.0, 60.0}),
+          {-50.0, -50.0, -50.0},
+          {50.0, 50.0, 50.0});
+
+        EXPECT_FALSE(result.passed);
+        EXPECT_NE(result.message.find("boundary"), std::string::npos);
+        EXPECT_GT(result.evidence.at("overflowMm").get<double>(), 0.0);
+    }
+
     // --- Dimensions ------------------------------------------------------------
 
     /// @brief A dimensions checklist entry with the given specification

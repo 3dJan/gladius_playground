@@ -13,6 +13,9 @@ struct FrameUniforms {
     camera_projection_and_reserved: vec4<u32>,
     plane_origin_and_grid_spacing: vec4<f32>,
     plane_normal_and_reserved: vec4<f32>,
+    ambient_occlusion_params: vec4<f32>,
+    shadow_params: vec4<f32>,
+    field_params: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -604,6 +607,9 @@ struct SceneSample {
     object_type: f32,
 };
 
+/// Edge length of the default build plate, used as the scale reference for distance effects.
+const BUILD_PLATE_SPAN_MM: f32 = 400.0f;
+
 fn signed_box(position: vec3<f32>, half_size: vec3<f32>) -> f32 {
     let distance = abs(position) - half_size;
     return length(max(distance, vec3<f32>(0.0))) + min(max(distance.x, max(distance.y, distance.z)), 0.0);
@@ -647,8 +653,8 @@ fn signed_cylinder_from_to(position: vec3<f32>, start: vec3<f32>, end: vec3<f32>
 }
 
 fn build_platform(position: vec3<f32>) -> f32 {
-    let width = 400.0f;
-    let depth = 400.0f;
+    let width = BUILD_PLATE_SPAN_MM;
+    let depth = BUILD_PLATE_SPAN_MM;
     let height = 20.0f;
     var local_position = position - vec3<f32>(0.5f * width, 0.5f * depth, 0.0f);
     local_position.x = abs(local_position.x);
@@ -674,10 +680,29 @@ fn build_platform(position: vec3<f32>) -> f32 {
     return platform;
 }
 
+// Field-overlay uniforms (x slice thickness, y stack repeat height, z stack slab thickness).
+// A shader that predates the uniforms reads zeros here, so fall back to the sizes that were
+// hardcoded before they existed rather than collapsing the overlay to a degenerate slab.
+fn field_slice_thickness() -> f32 {
+    let thickness = frame.field_params.x;
+    return select(1.0f, thickness, thickness > 0.0f);
+}
+
+fn field_stack_height() -> f32 {
+    let height = frame.field_params.y;
+    return select(2.5f, height, height > 0.0f);
+}
+
+fn field_stack_thickness() -> f32 {
+    let thickness = frame.field_params.z;
+    return select(0.5f, thickness, thickness > 0.0f);
+}
+
 fn field_overlay(position: vec3<f32>, slice_height: f32) -> f32 {
+    let thickness = field_slice_thickness();
     let minimum = vec3<f32>(frame.clipping_box_min.x,
                             frame.clipping_box_min.y,
-                            slice_height - 1.0f);
+                            slice_height - thickness);
     let maximum = vec3<f32>(frame.clipping_box_max.x,
                             frame.clipping_box_max.y,
                             slice_height);
@@ -685,10 +710,11 @@ fn field_overlay(position: vec3<f32>, slice_height: f32) -> f32 {
 }
 
 fn stack_overlay(position: vec3<f32>, slice_height: f32) -> f32 {
-    let stack_height = 2.5f;
+    let stack_height = field_stack_height();
+    let stack_thickness = field_stack_thickness();
     let stack_position = position.z - round(position.z / stack_height) * stack_height;
     let minimum = vec3<f32>(frame.clipping_box_min.x, frame.clipping_box_min.y, 0.0f);
-    let maximum = vec3<f32>(frame.clipping_box_max.x, frame.clipping_box_max.y, 0.5f);
+    let maximum = vec3<f32>(frame.clipping_box_max.x, frame.clipping_box_max.y, stack_thickness);
     let stack_distance = bounding_box_distance(
       vec3<f32>(position.x, position.y, stack_position), minimum, maximum);
     return max(clipping_box_distance(position, slice_height), stack_distance);
@@ -1004,9 +1030,9 @@ fn evaluate_surface_from_model(position: vec3<f32>, model: vec4<f32>) -> SceneSa
 
     if ((flags & RF_SHOW_COORDINATE_SYSTEM) != 0u) {
         let axis_radius = 0.1f;
-        let x_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(400.0f, 0.0, 0.0), axis_radius);
-        let y_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(0.0, 400.0f, 0.0), axis_radius);
-        let z_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 400.0f), axis_radius);
+        let x_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(BUILD_PLATE_SPAN_MM, 0.0, 0.0), axis_radius);
+        let y_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(0.0, BUILD_PLATE_SPAN_MM, 0.0), axis_radius);
+        let z_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(0.0, 0.0, BUILD_PLATE_SPAN_MM), axis_radius);
         if (x_axis < sample.distance) {
             sample.distance = x_axis;
             sample.color = vec3<f32>(1.0, 0.0, 0.0);
@@ -1068,125 +1094,70 @@ fn calc_soft_shadow(position: vec3<f32>, direction: vec3<f32>) -> f32 {
         }
     }
 
-    let fast = (frame.flags_mode_reserved.x & RF_FAST_SHADOW) != 0u;
-    let max_taps = select(32u, 10u, fast);
-    let minimum_step = select(0.5f, 1.5f, fast);
-    let maximum_step = select(1.0f, 3.0f, fast);
-    let exit_threshold = select(0.005f, 0.02f, fast);
+    // Soft-shadow uniforms (x penumbra softness k in mm, y exit threshold, z tap count). A shader
+    // that predates the uniforms reads zeros here, so fall back to the values the knobs replaced.
+    var softness = frame.shadow_params.x;
+    var exit_threshold = frame.shadow_params.y;
+    var taps = frame.shadow_params.z;
+    if (softness <= 0.0f || taps < 1.0f) {
+        softness = 4.0f;
+        exit_threshold = 0.005f;
+        taps = 32.0f;
+    }
 
-    var result = 20.0f;
-    var distance = 0.002f;
-    var taps = 0u;
-    for (var step = 0u; step < max_taps; step++) {
-        taps = taps + 1u;
+    // Penumbra estimation from https://iquilezles.org/articles/rmshadows/ : the step is driven by
+    // the SDF reading itself, so no fixed min/max step knobs exist and clamped steps cannot band.
+    // The softness k divides the closest-approach ratio, so larger k means softer shadows.
+    var result = 1.0f;
+    var distance = 0.02f;
+    var march_taps = 0u;
+    for (var step = 0u; step < u32(taps); step++) {
+        march_taps = march_taps + 1u;
         let sample_position = position + direction * distance;
         let sample_distance = evaluate_surface(sample_position).distance;
-        result = min(result, 8.0f * sample_distance / distance);
-        distance = distance + clamp(sample_distance, minimum_step, maximum_step);
+        if (sample_distance < 0.001f) {
+            return 0.0f;
+        }
+        result = min(result, softness * sample_distance / distance);
+        distance = distance + clamp(sample_distance, 0.01f, 0.5f);
         if (result < exit_threshold || distance > maximum_distance) {
             break;
         }
     }
-    recordMetric(5u, taps);
+    recordMetric(5u, march_taps);
     return clamp(result, 0.0f, 1.0f);
 }
 
-/// Blue noise dithering using a hash function to break up banding artifacts
-fn blue_noise_dither(position: vec3<f32>) -> f32 {
-    // Hash function for pseudo-random dithering
-    let hash = dot(position, vec3<f32>(12.9898, 78.233, 37.719));
-    let noise = fract(sin(hash) * 43758.5453);
-    
-    // Interleaved gradient noise for better distribution
-    let screen_pos = vec2<f32>(position.x + position.z * 0.1, position.y + position.z * 0.1);
-    let ig_noise = fract(52.9829189 * fract(dot(screen_pos, vec2<f32>(0.06711056, 0.00583715))));
-    
-    // Combine for better quality
-    return mix(noise, ig_noise, 0.5) * 2.0 - 1.0; // Range [-1, 1]
-}
-
 fn calc_ambient_occlusion(position: vec3<f32>, normal: vec3<f32>) -> f32 {
-    let fast = (frame.flags_mode_reserved.x & RF_FAST_AO) != 0u;
-    
-    // Quality settings: more taps and better distribution for high quality
-    let tap_count = select(12u, 6u, fast);
-    let radius = 0.15f;  // Slightly larger radius for better detail capture
-    
-    // Build a local coordinate system for hemisphere sampling
-    var tangent = vec3<f32>(1.0f, 0.0f, 0.0f);
-    if (abs(normal.x) > 0.9f) {
-        tangent = vec3<f32>(0.0f, 1.0f, 0.0f);
+    // Ambient-occlusion uniforms (x start distance, y tap spacing, z intensity, w tap count).
+    // A shader that predates the uniforms reads zeros here, so fall back to the values that were
+    // hardcoded before they existed rather than marching with a zero radius.
+    var start = frame.ambient_occlusion_params.x;
+    var spacing = frame.ambient_occlusion_params.y;
+    var intensity = frame.ambient_occlusion_params.z;
+    var taps = frame.ambient_occlusion_params.w;
+    if (spacing <= 0.0f || taps < 1.0f) {
+        start = 0.01f;
+        spacing = 0.03f;
+        intensity = 3.0f;
+        taps = 8.0f;
     }
-    let bitangent = normalize(cross(normal, tangent));
-    let corrected_tangent = cross(bitangent, normal);
-    
-    // Add dithering offset to break up banding
-    let dither = blue_noise_dither(position) * 0.02f;
-    let dithered_position = position + normal * dither;
-    
+
+    var tap_count = u32(taps);
+    if (start <= 0.0f) {
+        start = 0.001f;
+    }
+
     var occlusion = 0.0f;
-    var total_weight = 0.0f;
-    
-    // Sample along hemisphere using cosine-weighted distribution
-    for (var i = 0u; i < tap_count; i++) {
-        let fi = f32(i);
-        let fraction = fi / f32(tap_count - 1u);
-        
-        // Golden angle spiral for better distribution
-        let golden_angle = 2.39996f; // 137.5 degrees in radians
-        let theta = fi * golden_angle;
-        let phi = fraction * 0.5f; // Limit to upper hemisphere
-        
-        // Sample direction in local coordinates
-        let sin_phi = sin(phi);
-        let cos_phi = cos(phi);
-        let sin_theta = sin(theta);
-        let cos_theta = cos(theta);
-        
-        let sample_dir = normalize(
-            corrected_tangent * (sin_phi * cos_theta) +
-            bitangent * (sin_phi * sin_theta) +
-            normal * cos_phi
-        );
-        
-        // Multi-distance sampling for better accuracy
-        let sample_distances = array<f32, 3>(0.01f, 0.05f, radius);
-        var sample_occlusion = 0.0f;
-        var sample_weight = 0.0f;
-        
-        for (var d = 0u; d < 3u; d++) {
-            let distance = sample_distances[d];
-            let sample_pos = dithered_position + sample_dir * distance;
-            let surface_dist = evaluate_surface(sample_pos).distance;
-            
-            // Occlusion contribution based on how much closer the surface is
-            let contribution = max(0.0f, distance - surface_dist) / distance;
-            let weight = 1.0f - f32(d) / 3.0f; // Weight closer samples more
-            
-            sample_occlusion += contribution * weight;
-            sample_weight += weight;
-        }
-        
-        sample_occlusion /= sample_weight;
-        
-        // Cosine-weighted importance
-        let cos_weight = max(0.0f, dot(sample_dir, normal));
-        occlusion += sample_occlusion * cos_weight;
-        total_weight += cos_weight;
+    var scale = 1.0f;
+    for (var step = 0u; step < tap_count; step++) {
+        let distance = start + spacing * f32(step);
+        let sample_distance = evaluate_surface(position + normal * distance).distance;
+        occlusion = occlusion - (sample_distance - distance) * scale;
+        scale = scale * 0.95f;
     }
-    
-    occlusion /= max(total_weight, 0.001f);
-    
-    // Smooth falloff curve for better visual quality
-    let ao_factor = 1.0f - clamp(occlusion * 2.5f, 0.0f, 1.0f);
-    let smoothed = ao_factor * ao_factor * (3.0f - 2.0f * ao_factor); // Smoothstep
-    
-    // Add subtle temporal variation to further reduce banding
-    let temporal_dither = blue_noise_dither(position + vec3<f32>(frame.time_slice_quality_normal.w * 0.001)) * 0.015f;
-    let final_ao = smoothed + temporal_dither;
-    
     recordMetric(6u, tap_count);
-    return clamp(final_ao, 0.0f, 1.0f) * (0.5f + 0.5f * normal.y);
+    return clamp(1.0f - intensity * occlusion, 0.0f, 1.0f) * (0.5f + 0.5f * normal.y);
 }
 
 fn reflect_vector(in_vector: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
@@ -1468,6 +1439,21 @@ fn shade_for_hit(eye: vec3<f32>,
     return shade_surface(hit_position, ray_direction, hit_sample.color);
 }
 
+/// Distance attenuation toward the background colour.
+///
+/// The exponent is cubic in the ray distance and the coefficient is scaled by the build-plate
+/// span, so the falloff tracks the model scale instead of the absolute millimetre count. The
+/// previous bare `1.0e-10` constant saturated to the background at roughly 3.6 m of eye
+/// distance, which made a zoomed-out perspective camera erase the model entirely; anchoring the
+/// half-opacity point to the build plate keeps it far outside any legitimate viewing distance.
+fn distance_attenuation(distance: f32) -> f32 {
+    // 50% attenuation at ten build-plate spans (~4 m). Well beyond a fitted eye distance, so
+    // framing changes only ever tint the result instead of hiding it.
+    let half_opaque_distance = BUILD_PLATE_SPAN_MM * 10.0f;
+    let coefficient = 0.6931472f / (half_opaque_distance * half_opaque_distance * half_opaque_distance);
+    return 1.0f - exp(-coefficient * distance * distance * distance);
+}
+
 fn evaluate_plane_distance_field(position: vec3<f32>) -> vec3<f32> {
     let sdf = evaluateModel(position).w;
     let abs_sdf = abs(sdf);
@@ -1586,8 +1572,8 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         recordMetric(2u, 1u);
         let hit_sample = evaluate_surface_exact(ray_origin + ray_direction * march.distance);
         let shaded = shade_for_hit(ray_origin, ray_direction, march.distance, hit_sample);
-        let fog = 1.0f - exp(-1.0e-10f * march.distance * march.distance * march.distance);
-        output_pixels[pixel_index] = pack_rgba8(vec4<f32>(mix(shaded, background, fog), 1.0));
+        let attenuation = distance_attenuation(march.distance);
+        output_pixels[pixel_index] = pack_rgba8(vec4<f32>(mix(shaded, background, attenuation), 1.0));
         return;
     }
 
@@ -1607,8 +1593,8 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         recordMetric(2u, 1u);
         let hit_sample = evaluate_surface_exact(ray_origin + ray_direction * march.distance);
         let shaded = shade_for_hit(ray_origin, ray_direction, march.distance, hit_sample);
-        let fog = 1.0f - exp(-1.0e-10f * march.distance * march.distance * march.distance);
-        accumulated = accumulated + transmittance * mix(shaded, background, fog);
+        let attenuation = distance_attenuation(march.distance);
+        accumulated = accumulated + transmittance * mix(shaded, background, attenuation);
         // The build plate and helper geometry are solid terminal surfaces, not model volume.
         if (hit_sample.object_type != 1.0f) {
             break;

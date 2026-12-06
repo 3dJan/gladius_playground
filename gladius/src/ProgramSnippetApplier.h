@@ -35,11 +35,16 @@ namespace gladius
         std::vector<ProgramFunctionApplyResult> parsed;
         std::vector<ProgramFunctionApplyResult> failed;
         std::vector<ProgramFunctionApplyResult> skipped;
+        /// @brief Blocks whose body already existed unchanged; resourceId is the existing function
+        std::vector<ProgramFunctionApplyResult> unchanged;
+        /// @brief Advisory notes, e.g. that a body duplicates another function under a new name
+        std::vector<std::string> hints;
 
-        /// True when at least one function was applied and none failed or was skipped.
+        /// True when at least one function was applied or already existed and none failed or was
+        /// skipped.
         [[nodiscard]] bool isComplete() const
         {
-            return !parsed.empty() && failed.empty() && skipped.empty();
+            return (!parsed.empty() || !unchanged.empty()) && failed.empty() && skipped.empty();
         }
     };
 

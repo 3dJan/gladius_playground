@@ -3571,33 +3571,75 @@ namespace gladius
             }
         } const restorer{boundsService, previousSnapshot};
 
-        compute::BoundsRequest boundsRequest;
-        boundsRequest.freshness = freshness;
-        boundsRequest.probeSettings.resolution = {256u, 256u, 256u};
-        boundsRequest.probeSettings.tileSize = {64u, 64u, 64u};
-        boundsRequest.probeSettings.allowMetadataFallback = false;
+        compute::BoundsRequest baseRequest;
+        baseRequest.freshness = freshness;
+        baseRequest.probeSettings.tileSize = {64u, 64u, 64u};
+        baseRequest.probeSettings.allowMetadataFallback = false;
 
 #ifdef __EMSCRIPTEN__
         // Single-threaded browser builds cannot block waiting for GPU readback callbacks;
         // asynchronous bounds are driven per-frame by RenderWindow::updateNeutralModelBounds().
-        (void) boundsRequest;
+        (void) baseRequest;
         return std::nullopt;
 #else
-        auto submission = boundsService->submit(std::move(boundsRequest));
-        if (!submission)
+        auto runProbe = [&](compute::BoundsRequest request) -> std::optional<compute::BoundsResult>
+        {
+            auto submission = boundsService->submit(std::move(request));
+            if (!submission)
+            {
+                return std::nullopt;
+            }
+            while (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+            {
+                submission->progress();
+                context->processEvents();
+            }
+            submission->wait();
+            return submission->takeResult();
+        };
+
+        // Stage 1: a coarse probe over the default domain. Its cell is ~9 mm at the highest
+        // interim resolution, so the box is only a hint, but it is enough to shrink the region the
+        // authoritative probe has to sample. That pass costs 1/8 of the authoritative probe.
+        compute::BoundsRequest coarseRequest = baseRequest;
+        coarseRequest.density = compute::BoundsProbeDensity::InterimCoarse;
+        coarseRequest.interimResolution = compute::MAX_INTERIM_BOUNDS_RESOLUTION;
+        auto const coarse = runProbe(std::move(coarseRequest));
+
+        compute::BoundsRequest boundsRequest = baseRequest;
+        boundsRequest.probeSettings.resolution = {256u, 256u, 256u};
+        bool tightenedDomain = false;
+        if (coarse.has_value())
+        {
+            // The coarse box can fall short of the true surface by up to its own error bound, so
+            // it is padded by that before being trusted. A part is usually far smaller than the
+            // 1200 mm default domain, and the sample error scales with the domain, so this is what
+            // turns an 8 mm error bound into a sub-millimetre one.
+            if (auto const tightened =
+                  compute::tightenedProbeDomain(*coarse, boundsRequest.probeDomain);
+                tightened.has_value())
+            {
+                boundsRequest.probeDomain = *tightened;
+                tightenedDomain = true;
+            }
+        }
+
+        auto result = runProbe(boundsRequest);
+        // A tightened domain that clips (or measures nothing) means the coarse hint missed
+        // geometry: retry on the default domain rather than reporting a clipped extent.
+        if (tightenedDomain &&
+            (!result.has_value() || !result->isNumeric() || result->touchesProbeDomain))
+        {
+            boundsRequest.probeDomain = baseRequest.probeDomain;
+            result = runProbe(boundsRequest);
+        }
+        if (!result.has_value())
         {
             return std::nullopt;
         }
-        while (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
-        {
-            submission->progress();
-            context->processEvents();
-        }
-        submission->wait();
         // See computeModelBoundsAsync: the clipped outcome is returned so callers can report why
         // the extent is not trustworthy instead of losing the measurement.
-        auto const result = submission->takeResult();
-        rememberBoundsFailure(result);
+        rememberBoundsFailure(*result);
         return result;
 #endif
 #endif

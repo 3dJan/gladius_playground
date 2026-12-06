@@ -872,15 +872,6 @@ namespace gladius::design::detail
                                    std::string const & nodeId,
                                    std::string const & nodeName)
     {
-        std::size_t index = 0;
-        for (auto const & [id, node] : graph.nodes())
-        {
-            ++index;
-            if (id == nodeId)
-            {
-                break;
-            }
-        }
         std::string slug;
         for (unsigned char c : nodeName)
         {
@@ -901,7 +892,26 @@ namespace gladius::design::detail
         {
             slug = "part";
         }
-        return "node_" + std::to_string(index) + "_" + slug;
+        // No graph index in the name: it changed whenever a node was inserted before this one,
+        // so reusing a function from an earlier run became a guessing game. A numeric suffix is
+        // only added when another component already owns the name.
+        auto const isTaken = [&graph, &nodeId](std::string const & candidate)
+        {
+            for (auto const & [id, node] : graph.nodes())
+            {
+                if (id != nodeId && node.functionNamespace == candidate)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+        std::string candidate = slug;
+        for (std::size_t suffix = 2; isTaken(candidate); ++suffix)
+        {
+            candidate = slug + "_" + std::to_string(suffix);
+        }
+        return candidate;
     }
 
     namespace

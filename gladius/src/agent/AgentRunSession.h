@@ -96,7 +96,10 @@ namespace gladius::agent::detail
         handleProviderFailure(CompletionResponse const & response, ContextBuildStats const & stats);
         [[nodiscard]] coro::task<TurnOutcome> handleEmptyCompletion(CompletionResponse const & response,
                                                                   std::string const & providerName);
-        [[nodiscard]] coro::task<TurnOutcome> finishTextOnlyTurn(bool truncated);
+        /// @brief `truncated` reports a provider stop reason at the output limit; `cutOffMidSentence`
+        ///        detects a cut-off even when the provider did not report it.
+        [[nodiscard]] coro::task<TurnOutcome> finishTextOnlyTurn(bool truncated,
+                                                                 bool cutOffMidSentence);
         [[nodiscard]] coro::task<TurnOutcome> executeToolCalls(std::vector<ToolCall> const & calls,
                                                               TurnContext const & turn,
                                                               bool & turnHadFailure);

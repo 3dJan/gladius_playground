@@ -16,6 +16,7 @@
 #include "../nodes/Assembly.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <memory>
 #include <string>
@@ -1064,7 +1065,7 @@ namespace gladius::design::detail
 
         registry.registerSyncTool(
           {"get_bounding_box",
-           "Return the current model bounding box and overall dimensions in millimetres.",
+           "Return the current model bounding box, overall dimensions and placement in millimetres (world coordinates).",
            {{"type", "object"}, {"properties", nlohmann::json::object()}},
            tools::ToolPolicy::ReadOnly},
           [&ctx](nlohmann::json const &) -> nlohmann::json
@@ -1080,12 +1081,19 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "Bounding box is empty or invalid"}};
               }
+              double const centerX = 0.5 * (static_cast<double>(bbox.min.x) + bbox.max.x);
+              double const centerY = 0.5 * (static_cast<double>(bbox.min.y) + bbox.max.y);
+              double const centerZ = 0.5 * (static_cast<double>(bbox.min.z) + bbox.max.z);
               nlohmann::json res = {{"success", true},
                                     {"min", {bbox.min.x, bbox.min.y, bbox.min.z}},
                                     {"max", {bbox.max.x, bbox.max.y, bbox.max.z}},
                                     {"dimensionsMm",
                                      {bbox.max.x - bbox.min.x, bbox.max.y - bbox.min.y,
-                                      bbox.max.z - bbox.min.z}}};
+                                      bbox.max.z - bbox.min.z}},
+                                    // The offset is what most often makes a correct model look
+                                    // wrong: geometry sits where the document placed it.
+                                    {"centerMm", {centerX, centerY, centerZ}},
+                                    {"offsetFromOriginMm", {centerX, centerY, centerZ}}};
               // A placeholder box is not a measurement: unlabelled, it reads as if the model really
               // is 400 mm across, which hides the out-of-bounds case entirely.
               compute::RenderBounds const asRenderBounds{
@@ -1103,11 +1111,21 @@ namespace gladius::design::detail
                   res["errorBoundMm"] = probe->errorBound;
                   res["authoritative"] = probe->authoritative;
                   res["guarantee"] = toString(probe->guarantee);
+                  res["probeDomainMm"] = {{"min",
+                                           {probe->probeDomain.min[0],
+                                            probe->probeDomain.min[1],
+                                            probe->probeDomain.min[2]}},
+                                          {"max",
+                                           {probe->probeDomain.max[0],
+                                            probe->probeDomain.max[1],
+                                            probe->probeDomain.max[2]}}};
                   res["interpretation"] =
-                    std::string{"probe result: expect per-axis dimensional error up to +/-"} +
+                    std::string{"probe result: min/max are world coordinates, so the model may "
+                                "sit away from the origin (see offsetFromOriginMm) without being "
+                                "wrong; expect per-axis dimensional error up to +/-"} +
                     std::to_string(probe->errorBound) +
-                    " mm; treat the model as matching a nominal size when the measured size is "
-                    "within the error margin plus the checklist tolerance";
+                    " mm from the voxel grid; treat the model as matching a nominal size when "
+                    "the measured size is within the error margin plus the checklist tolerance";
               }
               return res;
           });
@@ -1209,7 +1227,18 @@ namespace gladius::design::detail
               std::string const procStr = args.value("process", "fdm");
               ManufacturingProcess const process = manufacturingProcessFromString(procStr);
               ctx.graph.setManufacturingProcess(process);
+              // Echo the active rule set's limits, not leftover per-graph defaults, so the
+              // response never contradicts the rule set validation will use (e.g. FDM numbers
+              // under "unconstrained"). The catalogue has the last word; the per-graph limits
+              // are the fallback.
               PrintabilityLimits limits = ctx.graph.printabilityLimits();
+              if (auto const * preset =
+                    ctx.manufacturingRules != nullptr
+                      ? ctx.manufacturingRules->find(ctx.graph.ruleSetId())
+                      : nullptr)
+              {
+                  limits = preset->limits;
+              }
               limits.minWallThicknessMm =
                 args.value("minWallThicknessMm", limits.minWallThicknessMm);
               limits.maxOverhangAngleDeg =

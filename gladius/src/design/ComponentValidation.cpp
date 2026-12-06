@@ -1,6 +1,7 @@
 #include "ComponentValidation.h"
 
 #include "../Document.h"
+#include "DesignDomain.h"
 
 namespace gladius::design
 {
@@ -19,7 +20,14 @@ namespace gladius::design
 
         if (includeBounds || result.facts.boundsNumeric)
         {
-            result.domainGate = checkDomainBounds(result.facts, halfExtentMm);
+            // The measured bounds are world coordinates, so the domain has to be expressed in the
+            // same frame: a template-placed model sits on the build plate, not at the origin.
+            auto const origin = designOriginMm(document);
+            std::array<double, 3> const domainMin{
+              origin[0] - halfExtentMm, origin[1] - halfExtentMm, origin[2] - halfExtentMm};
+            std::array<double, 3> const domainMax{
+              origin[0] + halfExtentMm, origin[1] + halfExtentMm, origin[2] + halfExtentMm};
+            result.domainGate = checkDomainBounds(result.facts, domainMin, domainMax);
             if (!result.domainGate.passed)
             {
                 result.error = result.domainGate.message;

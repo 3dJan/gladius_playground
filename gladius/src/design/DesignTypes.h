@@ -438,8 +438,17 @@ namespace gladius::design
         switch (process)
         {
         case ManufacturingProcess::None:
-            // Concept design never gates on these numbers; the defaults only keep the struct
-            // well-formed for tools that echo the active limits back to the caller.
+            // Concept design never gates on these numbers, but they must still mirror the
+            // "unconstrained-default" rule set instead of the FDM defaults: the values are
+            // echoed back by the design tools and persisted with the graph, where FDM numbers
+            // next to "unconstrained" mislead both the agent and any reader.
+            limits.maxBuildVolumeMm = {1000.0, 1000.0, 1000.0};
+            limits.minWallThicknessMm = 0.0;
+            limits.maxOverhangAngleDeg = 90.0;
+            limits.maxUnsupportedOverhangRatio = 1.0;
+            limits.maxBridgeLengthMm = 1000.0;
+            limits.minClearanceMm = 0.0;
+            limits.minEvacuationOpeningAreaMm2 = 0.0;
             break;
         case ManufacturingProcess::FDM:
             break;

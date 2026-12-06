@@ -13,7 +13,9 @@
 
 namespace gladius::design
 {
-    GateResult checkDomainBounds(RenderabilityFacts const & facts, double halfExtentMm)
+    GateResult checkDomainBounds(RenderabilityFacts const & facts,
+                                 std::array<double, 3> const & domainMin,
+                                 std::array<double, 3> const & domainMax)
     {
         if (!facts.boundsNumeric)
         {
@@ -24,25 +26,37 @@ namespace gladius::design
         nlohmann::json evidence = {
           {"min", {facts.boundsMinMax[0], facts.boundsMinMax[1], facts.boundsMinMax[2]}},
           {"max", {facts.boundsMinMax[3], facts.boundsMinMax[4], facts.boundsMinMax[5]}},
-          {"halfExtentMm", halfExtentMm}};
+          {"domainMin", {domainMin[0], domainMin[1], domainMin[2]}},
+          {"domainMax", {domainMax[0], domainMax[1], domainMax[2]}}};
 
         double overflow = std::numeric_limits<double>::lowest();
+        double extentOverflow = std::numeric_limits<double>::lowest();
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            overflow = std::max(overflow,
-                                std::abs(facts.boundsMinMax[axis]) - halfExtentMm);
-            overflow = std::max(overflow,
-                                std::abs(facts.boundsMinMax[axis + 3]) - halfExtentMm);
+            overflow = std::max(overflow, domainMin[axis] - facts.boundsMinMax[axis]);
+            overflow = std::max(overflow, facts.boundsMinMax[axis + 3] - domainMax[axis]);
+            extentOverflow = std::max(extentOverflow,
+                                      (facts.boundsMinMax[axis + 3] - facts.boundsMinMax[axis]) -
+                                        (domainMax[axis] - domainMin[axis]));
         }
 
+        // A part larger than the domain is a different problem from a part that is merely placed
+        // off-centre, and only the first one cannot be fixed by moving the domain.
+        if (extentOverflow > 0.0)
+        {
+            evidence["extentOverflowMm"] = extentOverflow;
+            return GateResult::fail(
+              "The model extent exceeds the evaluation domain, so it is clipped to flat faces",
+              std::move(evidence));
+        }
         if (overflow >= 0.0)
         {
             evidence["overflowMm"] = overflow;
-            return GateResult::fail("Geometry reaches the evaluation domain at +/-" + std::to_string(halfExtentMm) +
-                                      "mm, so it is clipped to flat faces there",
+            return GateResult::fail("Geometry crosses the evaluation-domain boundary, so it is "
+                                    "clipped to flat faces there",
                                     std::move(evidence));
         }
-        evidence["headroomMm"] = -overflow;
+        evidence["headroomMm"] = -std::max(overflow, extentOverflow);
         return GateResult::pass(std::move(evidence));
     }
 

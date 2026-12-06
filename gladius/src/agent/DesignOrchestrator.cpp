@@ -864,6 +864,9 @@ namespace gladius::agent
         // other components' geometry (and could lock a bad one in forever).
         double const designHalfExtent = design::designDomainHalfExtent(m_graph);
         auto const halfExtent = static_cast<float>(designHalfExtent);
+        // The level-set domain mesh is written in object space; the build-item transform places
+        // it in the world, which is why the gate compares against designOriginMm +/- the same
+        // half extent instead of assuming the model is centred at the origin.
         std::array<float, 3> const domainMin{-halfExtent, -halfExtent, -halfExtent};
         std::array<float, 3> const domainMax{halfExtent, halfExtent, halfExtent};
         // The scope guard restores the document root even if validation below throws.

@@ -47,6 +47,116 @@ namespace gladius
             return ArgumentType::Scalar;
         }
 
+        /// @brief Strict value equality of two parameters' constants
+        bool sameValue(nodes::VariantParameter const & lhs, nodes::VariantParameter const & rhs)
+        {
+            auto const lhsValue = lhs.getValue();
+            auto const rhsValue = rhs.getValue();
+            if (lhsValue.index() != rhsValue.index())
+            {
+                return false;
+            }
+            if (auto const * value = std::get_if<float>(&lhsValue))
+            {
+                return *value == std::get<float>(rhsValue);
+            }
+            if (auto const * value = std::get_if<nodes::float3>(&lhsValue))
+            {
+                auto const & other = std::get<nodes::float3>(rhsValue);
+                return value->x == other.x && value->y == other.y && value->z == other.z;
+            }
+            if (auto const * value = std::get_if<nodes::Matrix4x4>(&lhsValue))
+            {
+                return *value == std::get<nodes::Matrix4x4>(rhsValue);
+            }
+            if (auto const * value = std::get_if<int>(&lhsValue))
+            {
+                return *value == std::get<int>(rhsValue);
+            }
+            if (auto const * value = std::get_if<std::string>(&lhsValue))
+            {
+                return *value == std::get<std::string>(rhsValue);
+            }
+            if (auto const * value = std::get_if<ResourceId>(&lhsValue))
+            {
+                return *value == std::get<ResourceId>(rhsValue);
+            }
+            if (auto const * value = std::get_if<ResourceKey>(&lhsValue))
+            {
+                return *value == std::get<ResourceKey>(rhsValue);
+            }
+            return true;
+        }
+
+        bool sameParameter(nodes::IParameter const & lhs, nodes::IParameter const & rhs)
+        {
+            auto const & lhsSource = lhs.getConstSource();
+            auto const & rhsSource = rhs.getConstSource();
+            if (lhsSource.has_value() != rhsSource.has_value())
+            {
+                return false;
+            }
+            if (lhsSource.has_value())
+            {
+                return lhsSource->nodeId == rhsSource->nodeId
+                       && lhsSource->portId == rhsSource->portId;
+            }
+            return sameValue(static_cast<nodes::VariantParameter const &>(lhs),
+                             static_cast<nodes::VariantParameter const &>(rhs));
+        }
+
+        /**
+         * @brief Structural equality of two function graphs, including input wiring.
+         * @details nodes::FunctionalEquality compares node types and constant values but treats
+         *          any two connected inputs as equal, so it cannot tell pos.x from pos.y. Deciding
+         *          whether a snippet is a re-application must not have that blind spot.
+         */
+        bool sameFunction(nodes::Model const & lhs, nodes::Model const & rhs)
+        {
+            if (lhs.getSize() != rhs.getSize())
+            {
+                return false;
+            }
+            auto const & lhsOrder = lhs.getOutputOrder();
+            auto const & rhsOrder = rhs.getOutputOrder();
+            if (lhsOrder.size() != rhsOrder.size())
+            {
+                return false;
+            }
+            for (std::size_t index = 0; index < lhsOrder.size(); ++index)
+            {
+                auto const lhsNode = lhs.getNode(lhsOrder[index]);
+                auto const rhsNode = rhs.getNode(rhsOrder[index]);
+                if (!lhsNode.has_value() || !rhsNode.has_value())
+                {
+                    if (lhsNode.has_value() != rhsNode.has_value())
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                if ((*lhsNode)->name() != (*rhsNode)->name())
+                {
+                    return false;
+                }
+                auto const & lhsParams = (*lhsNode)->constParameter();
+                auto const & rhsParams = (*rhsNode)->constParameter();
+                if (lhsParams.size() != rhsParams.size())
+                {
+                    return false;
+                }
+                for (auto const & [name, lhsParam] : lhsParams)
+                {
+                    auto const rhsIt = rhsParams.find(name);
+                    if (rhsIt == rhsParams.end() || !sameParameter(lhsParam, rhsIt->second))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
         std::string trimmed(std::string const & text)
         {
             auto const first = text.find_first_not_of(" \t");
@@ -346,43 +456,6 @@ namespace gladius
                                     }),
                      blocks.end());
 
-        // A function is identified by its id, but the agent reasons in names: re-applying a
-        // snippet under a new id used to leave several functions with the same display name,
-        // which inflated every later listing and made calls ambiguous. Refuse the duplicate
-        // instead and point at the existing id.
-        for (auto it = blocks.begin(); it != blocks.end();)
-        {
-            bool duplicate = false;
-            // Only a new function can be a duplicate: editing an existing id is always allowed,
-            // even when another imported function happens to share its display name.
-            if (!it->displayName.empty() && !assembly.findModel(it->resourceId))
-            {
-                for (auto const & [existingId, existingModel] : assembly.getFunctions())
-                {
-                    if (existingId != it->resourceId && existingModel
-                        && existingModel->getDisplayName().value_or("") == it->displayName)
-                    {
-                        report.failed.push_back(
-                          {it->resourceId,
-                           it->displayName,
-                           "A function named '" + it->displayName + "' already exists (ID "
-                             + std::to_string(existingId)
-                             + "). Edit that function by its id instead of creating a duplicate."});
-                        duplicate = true;
-                        break;
-                    }
-                }
-            }
-            if (duplicate)
-            {
-                it = blocks.erase(it);
-            }
-            else
-            {
-                ++it;
-            }
-        }
-
         // First pass: make sure every function exists so cross-function calls can resolve,
         // and remember the previous graph of every model we are about to touch. Any failure
         // later on restores those graphs, so the assembly is never left half updated.
@@ -493,6 +566,83 @@ namespace gladius
                 continue;
             }
 
+            // A function is identified by its id, but the agent reasons in names: re-applying a
+            // snippet under a new id used to leave several functions with the same display name,
+            // which inflated every later listing and made calls ambiguous. Compare the parsed
+            // body against the existing functions instead of blindly creating a copy.
+            bool const isNewFunction =
+              std::find(createdIds.begin(), createdIds.end(), block.resourceId) != createdIds.end();
+            if (isNewFunction && !block.displayName.empty())
+            {
+                bool unchanged = false;
+                bool duplicateName = false;
+                for (auto const & [existingId, existingModel] : assembly.getFunctions())
+                {
+                    if (existingId == block.resourceId || !existingModel)
+                    {
+                        continue;
+                    }
+                    if (existingModel->getDisplayName().value_or("") != block.displayName)
+                    {
+                        continue;
+                    }
+                    if (sameFunction(*existingModel, candidate))
+                    {
+                        // Re-applying the same snippet is a no-op, not a second function.
+                        report.unchanged.push_back(
+                          {existingId,
+                           block.displayName,
+                           "Identical function already exists; nothing was changed."});
+                        unchanged = true;
+                    }
+                    else
+                    {
+                        report.failed.push_back(
+                          {block.resourceId,
+                           block.displayName,
+                           "A different function named '" + block.displayName
+                             + "' already exists (ID " + std::to_string(existingId)
+                             + "). Edit that function by its id instead of creating a duplicate."});
+                        duplicateName = true;
+                    }
+                    break;
+                }
+                if (unchanged)
+                {
+                    assembly.deleteModel(block.resourceId);
+                    createdIds.erase(
+                      std::find(createdIds.begin(), createdIds.end(), block.resourceId));
+                    continue;
+                }
+                if (duplicateName)
+                {
+                    // The rollback below removes the model created for this block.
+                    continue;
+                }
+            }
+            if (isNewFunction)
+            {
+                // A copy under another name is legal, but the agent usually did not know the
+                // original existed: say so while still applying what it asked for.
+                for (auto const & [existingId, existingModel] : assembly.getFunctions())
+                {
+                    if (existingId == block.resourceId || !existingModel)
+                    {
+                        continue;
+                    }
+                    if (sameFunction(*existingModel, candidate))
+                    {
+                        report.hints.push_back(
+                          "'" + block.displayName + "' (ID "
+                          + std::to_string(block.resourceId) + ") is identical to '"
+                          + existingModel->getDisplayName().value_or("")
+                          + "' (ID " + std::to_string(existingId)
+                          + "); call the existing function instead of keeping a copy.");
+                        break;
+                    }
+                }
+            }
+
             // Commit right away: later blocks may call this function and need its
             // resolved output types. A failure rolls back every previous commit.
             *model = std::move(candidate);
@@ -520,7 +670,7 @@ namespace gladius
     {
         auto const report = apply(program, assembly, parser);
 
-        if (report.parsed.empty())
+        if (report.parsed.empty() && report.unchanged.empty())
         {
             std::string reason = "no function could be applied";
             if (!report.failed.empty())

@@ -14,13 +14,119 @@
 #include "../nodes/GraphOptimizer.h"
 
 #include <array>
+#include <cmath>
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <typeindex>
 #include <vector>
 
 namespace gladius::design::detail
 {
+    namespace
+    {
+        /// @brief Snippet type name of a parameter, matching the program listing syntax
+        std::string parameterTypeName(std::type_index const & type)
+        {
+            if (type == nodes::ParameterTypeIndex::Float3)
+            {
+                return "vec3";
+            }
+            if (type == nodes::ParameterTypeIndex::Matrix4)
+            {
+                return "mat4";
+            }
+            if (type == nodes::ParameterTypeIndex::Int)
+            {
+                return "int";
+            }
+            if (type == nodes::ParameterTypeIndex::String)
+            {
+                return "string";
+            }
+            return "float";
+        }
+
+        /// @brief Callable signature, e.g. box(dim: vec3, pos: vec3) -> float
+        /// @details A listing that only shows names forces the model to re-read the program to
+        ///          learn what a function takes, so it re-implements primitives it already has.
+        std::string functionSignature(nodes::Model & model)
+        {
+            std::string signature = model.getDisplayName().value_or("function") + "(";
+            bool first = true;
+            if (auto * beginNode = model.getBeginNode(); beginNode != nullptr)
+            {
+                for (auto const & [paramName, param] : beginNode->constParameter())
+                {
+                    if (!first)
+                    {
+                        signature += ", ";
+                    }
+                    first = false;
+                    signature += paramName + ": " + parameterTypeName(param.getTypeIndex());
+                }
+            }
+            signature += ") -> ";
+            bool firstOutput = true;
+            if (auto * endNode = model.getEndNode(); endNode != nullptr)
+            {
+                auto const & endParams = endNode->constParameter();
+                for (auto const & [paramName, param] : endParams)
+                {
+                    if (!firstOutput)
+                    {
+                        signature += ", ";
+                    }
+                    firstOutput = false;
+                    if (endParams.size() > 1)
+                    {
+                        signature += paramName + ": ";
+                    }
+                    signature += parameterTypeName(param.getTypeIndex());
+                }
+            }
+            if (firstOutput)
+            {
+                signature += "void";
+            }
+            return signature;
+        }
+
+        std::vector<std::pair<std::string, std::string>> functionOutputs(nodes::Model & model)
+        {
+            std::vector<std::pair<std::string, std::string>> outputs;
+            if (auto * endNode = model.getEndNode(); endNode != nullptr)
+            {
+                for (auto const & [paramName, param] : endNode->constParameter())
+                {
+                    outputs.emplace_back(paramName, parameterTypeName(param.getTypeIndex()));
+                }
+            }
+            return outputs;
+        }
+
+        /// @brief Idempotency outcome of a snippet application, ready to merge into a tool result
+        nlohmann::json applyReportExtras(ProgramSnippetApplyReport const & report)
+        {
+            nlohmann::json extras = nlohmann::json::object();
+            if (!report.unchanged.empty())
+            {
+                nlohmann::json unchanged = nlohmann::json::array();
+                for (auto const & entry : report.unchanged)
+                {
+                    unchanged.push_back(
+                      {{"name", entry.displayName}, {"id", entry.resourceId}});
+                }
+                extras["unchangedFunctions"] = std::move(unchanged);
+            }
+            if (!report.hints.empty())
+            {
+                extras["hints"] = report.hints;
+            }
+            return extras;
+        }
+    } // namespace
+
     void registerDesignModelTools(tools::ToolRegistry & registry, DesignToolContext & ctx)
     {
         registry.registerSyncTool(
@@ -146,7 +252,7 @@ namespace gladius::design::detail
 
         registry.registerSyncTool(
           {"get_model_summary",
-           "Inspect the currently open 3MF document's functions, node counts, and build items.",
+           "Inspect the currently open 3MF document's functions (each with its callable signature), node counts, and build items.",
            {{"type", "object"}, {"properties", {{"bounds", {{"type", "boolean"}}}}}},
            tools::ToolPolicy::ReadOnly},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
@@ -175,8 +281,16 @@ namespace gladius::design::detail
                       {
                           continue;
                       }
+                      nlohmann::json outputs = nlohmann::json::array();
+                      for (auto const & [outputName, outputType] : functionOutputs(*model))
+                      {
+                          outputs.push_back(
+                            {{"name", outputName}, {"type", outputType}});
+                      }
                       funcs.push_back({{"id", fid},
                                        {"name", model->getDisplayName().value_or("")},
+                                       {"signature", functionSignature(*model)},
+                                       {"outputs", std::move(outputs)},
                                        {"nodeCount", model->getSize()}});
                   }
               }
@@ -197,6 +311,10 @@ namespace gladius::design::detail
               {
                   res["bounds"] = facts.modelBounds;
                   res["boundsUsable"] = facts.boundsUsable;
+                  if (std::isfinite(facts.boundsErrorBound))
+                  {
+                      res["boundsErrorBoundMm"] = facts.boundsErrorBound;
+                  }
               }
               if (facts.boundsFailure.has_value())
               {
@@ -507,6 +625,7 @@ namespace gladius::design::detail
                   std::string normalizedSnippet;
                   std::size_t appliedCount = 0;
                   std::vector<std::string> appliedNames;
+                  nlohmann::json reportExtras = nlohmann::json::object();
                   {
                       auto const token = ctx.document->waitForAssemblyToken();
                       auto assembly = ctx.document->getAssembly();
@@ -555,6 +674,7 @@ namespace gladius::design::detail
                           }
                       }
                       appliedCount = report.parsed.size();
+                      reportExtras = applyReportExtras(report);
                       for (auto const & parsed : report.parsed)
                       {
                           appliedNames.push_back(parsed.displayName);
@@ -611,9 +731,14 @@ namespace gladius::design::detail
                   // The snippet is not echoed back on success: the model just wrote it, and the copy
                   // would sit in history and be re-prefilled for every later turn.
                   notifyDesignStateChanged(ctx, DesignPhase::DevelopComponents);
-                  return {{"success", true},
-                          {"appliedFunctions", appliedCount},
-                          {"appliedNames", appliedNames}};
+                  nlohmann::json res = {{"success", true},
+                                        {"appliedFunctions", appliedCount},
+                                        {"appliedNames", appliedNames}};
+                  for (auto const & [key, value] : reportExtras.items())
+                  {
+                      res[key] = value;
+                  }
+                  return res;
               }
               catch (std::exception const & ex)
               {
@@ -694,6 +819,7 @@ namespace gladius::design::detail
                   std::string normalizedSnippet;
                   std::size_t appliedCount = 0;
                   std::vector<std::string> appliedNames;
+                  nlohmann::json reportExtras = nlohmann::json::object();
                   {
                       auto const token = ctx.document->waitForAssemblyToken();
                       auto assembly = ctx.document->getAssembly();
@@ -721,6 +847,7 @@ namespace gladius::design::detail
                           }
                       }
                       appliedCount = report.parsed.size();
+                      reportExtras = applyReportExtras(report);
                       for (auto const & parsed : report.parsed)
                       {
                           appliedNames.push_back(parsed.displayName);
@@ -856,6 +983,10 @@ namespace gladius::design::detail
                   nlohmann::json res = {{"success", true},
                                         {"appliedFunctions", appliedCount},
                                         {"appliedNames", appliedNames}};
+                  for (auto const & [key, value] : reportExtras.items())
+                  {
+                      res[key] = value;
+                  }
                   if (args.value("ensureOutputChain", false))
                   {
                       res["outputChainWired"] = chainWired;

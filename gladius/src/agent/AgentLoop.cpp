@@ -135,6 +135,32 @@ namespace gladius::agent
         {
             return response.toolCalls.empty() && response.text.empty();
         }
+
+        /**
+         * @brief True when the text looks like the opening of an answer that was cut off
+         * @details Cut-off text without a stop reason typically ends mid-sentence ("I'll create
+         *          the variants:" or "...is essentially a block with"). A complete short answer
+         *          ("Done") is not treated as cut off. Used only to nudge autonomous runs, which
+         *          have nothing to lose by asking for the next tool call again.
+         */
+        [[nodiscard]] bool endsMidWord(std::string const & text)
+        {
+            std::string_view const view(text);
+            auto const trimmed = view.substr(0, view.find_last_not_of(" \t\r\n") + 1);
+            if (trimmed.empty())
+            {
+                return false;
+            }
+            char const last = trimmed.back();
+            // A sentence-shaped opener: an unfinished clause ending on a colon or dash, or a
+            // trailing word of at least three words with no sentence-ending punctuation.
+            if (last == ':' || last == '-' || last == ',')
+            {
+                return true;
+            }
+            return !std::ispunct(static_cast<unsigned char>(last))
+                   && (std::count(trimmed.begin(), trimmed.end(), ' ') >= 2);
+        }
     } // namespace
 
     namespace detail
@@ -528,16 +554,20 @@ namespace gladius::agent
             co_return TurnOutcome::End;
         }
 
-        coro::task<TurnOutcome> RunSession::finishTextOnlyTurn(bool truncated)
+        coro::task<TurnOutcome> RunSession::finishTextOnlyTurn(bool truncated, bool cutOffMidSentence)
         {
             // In autonomous mode a question is never a stopping point: either the model asked
             // something or the design is still unfinished, and both mean "decide and continue".
+            // A turn cut off at the output limit is never a valid stopping point either: it may
+            // end mid-sentence before the tool call that advances the phase (or that signals
+            // finish_design), so in autonomous mode the run must be nudged to re-issue the call.
             bool const asksSomething = isRequestForUserInput(m_result.finalMessage);
             bool const designPending =
               m_options.isDesignComplete != nullptr && !m_initiallyComplete;
+            bool const cutOff = truncated || cutOffMidSentence;
             if (m_policy.autonomy() == AutonomyLevel::WorkAutonomously
                 && !becameDesignComplete() && m_autonomousNudges < MAX_AUTONOMOUS_NUDGES
-                && (asksSomething || designPending))
+                && (asksSomething || designPending || cutOff))
             {
                 ++m_autonomousNudges;
                 recordNote("autonomous_nudge",
@@ -546,7 +576,7 @@ namespace gladius::agent
                   std::string("The user is away in autonomous mode. Do not wait for user input or "
                               "ask permission. Decide autonomously, execute the next tools, and "
                               "call finish_design when validated.")
-                  + (truncated ? std::string(TRUNCATION_GUIDANCE) : std::string()));
+                  + (cutOff ? std::string(TRUNCATION_GUIDANCE) : std::string()));
                 co_return TurnOutcome::Retry;
             }
             m_result.completed = true;
@@ -689,7 +719,11 @@ namespace gladius::agent
 
                 if (response.toolCalls.empty())
                 {
-                    switch (co_await finishTextOnlyTurn(turn.truncated))
+                    // A cut-off turn is not only detectable via stopReason: some providers (or
+                    // proxies that flatten streaming deltas) never report finish_reason, yet the
+                    // text stops mid-word. The last token ending mid-identifier is a strong signal
+                    // that the answer was cut off, so autonomous runs re-ask instead of completing.
+                    switch (co_await finishTextOnlyTurn(turn.truncated, endsMidWord(response.text)))
                     {
                         case TurnOutcome::Retry: continue;
                         case TurnOutcome::End: co_return finishRun();
