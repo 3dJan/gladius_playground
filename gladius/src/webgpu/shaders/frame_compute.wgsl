@@ -571,20 +571,78 @@ fn calc_soft_shadow(position: vec3<f32>, direction: vec3<f32>) -> f32 {
 
 fn calc_ambient_occlusion(position: vec3<f32>, normal: vec3<f32>) -> f32 {
     let fast = (frame.flags_mode_reserved.x & RF_FAST_AO) != 0u;
-    let tap_count = select(8u, 4u, fast);
-    let tap_spacing = select(0.03f, 0.06f, fast);
-    let decay = select(0.95f, 0.9f, fast);
-
-    var occlusion = 0.0f;
-    var scale = 1.0f;
-    for (var step = 0u; step < tap_count; step++) {
-        let distance = 0.01f + tap_spacing * f32(step);
-        let sample_distance = evaluate_surface(position + normal * distance).distance;
-        occlusion = occlusion - (sample_distance - distance) * scale;
-        scale = scale * decay;
+    
+    // Quality settings: more taps and better distribution for high quality
+    let tap_count = select(12u, 6u, fast);
+    let radius = 0.15f;  // Slightly larger radius for better detail capture
+    
+    // Build a local coordinate system for hemisphere sampling
+    var tangent = vec3<f32>(1.0f, 0.0f, 0.0f);
+    if (abs(normal.x) > 0.9f) {
+        tangent = vec3<f32>(0.0f, 1.0f, 0.0f);
     }
+    let bitangent = normalize(cross(normal, tangent));
+    let corrected_tangent = cross(bitangent, normal);
+    
+    var occlusion = 0.0f;
+    var total_weight = 0.0f;
+    
+    // Sample along hemisphere using cosine-weighted distribution
+    for (var i = 0u; i < tap_count; i++) {
+        let fi = f32(i);
+        let fraction = fi / f32(tap_count - 1u);
+        
+        // Golden angle spiral for better distribution
+        let golden_angle = 2.39996f; // 137.5 degrees in radians
+        let theta = fi * golden_angle;
+        let phi = fraction * 0.5f; // Limit to upper hemisphere
+        
+        // Sample direction in local coordinates
+        let sin_phi = sin(phi);
+        let cos_phi = cos(phi);
+        let sin_theta = sin(theta);
+        let cos_theta = cos(theta);
+        
+        let sample_dir = normalize(
+            corrected_tangent * (sin_phi * cos_theta) +
+            bitangent * (sin_phi * sin_theta) +
+            normal * cos_phi
+        );
+        
+        // Multi-distance sampling for better accuracy
+        let sample_distances = array<f32, 3>(0.01f, 0.05f, radius);
+        var sample_occlusion = 0.0f;
+        var sample_weight = 0.0f;
+        
+        for (var d = 0u; d < 3u; d++) {
+            let distance = sample_distances[d];
+            let sample_pos = position + sample_dir * distance;
+            let surface_dist = evaluate_surface(sample_pos).distance;
+            
+            // Occlusion contribution based on how much closer the surface is
+            let contribution = max(0.0f, distance - surface_dist) / distance;
+            let weight = 1.0f - f32(d) / 3.0f; // Weight closer samples more
+            
+            sample_occlusion += contribution * weight;
+            sample_weight += weight;
+        }
+        
+        sample_occlusion /= sample_weight;
+        
+        // Cosine-weighted importance
+        let cos_weight = max(0.0f, dot(sample_dir, normal));
+        occlusion += sample_occlusion * cos_weight;
+        total_weight += cos_weight;
+    }
+    
+    occlusion /= max(total_weight, 0.001f);
+    
+    // Smooth falloff curve for better visual quality
+    let ao_factor = 1.0f - clamp(occlusion * 2.5f, 0.0f, 1.0f);
+    let smoothed = ao_factor * ao_factor * (3.0f - 2.0f * ao_factor); // Smoothstep
+    
     recordMetric(6u, tap_count);
-    return clamp(1.0f - 3.0f * occlusion, 0.0f, 1.0f) * (0.5f + 0.5f * normal.y);
+    return smoothed * (0.5f + 0.5f * normal.y);
 }
 
 fn reflect_vector(in_vector: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
