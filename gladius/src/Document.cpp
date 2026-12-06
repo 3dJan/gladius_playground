@@ -569,7 +569,12 @@ namespace gladius
         }
 
         std::lock_guard<std::mutex> const lock(m_assemblyMutex);
+        return prepareAssemblyForRefreshLocked(context);
+    }
 
+    bool Document::prepareAssemblyForRefreshLocked(nodes::ValidationContext const context)
+    {
+        // The caller must hold the assembly mutex; the assembly mutex is not recursive.
         std::optional<std::string> syncError;
         try
         {
@@ -3436,36 +3441,41 @@ namespace gladius
             co_return std::nullopt;
         }
 
-        auto assemblyToken = waitForAssemblyToken();
-        updateFlatAssembly();
-        auto const flatAssembly = getFlatAssembly();
-        if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+        std::shared_ptr<const compute::RenderSceneSnapshot> boundsSnapshot;
+        std::uint64_t generation = 1u;
+        compute::RenderFreshnessStamp freshness{};
         {
-            co_return std::nullopt;
-        }
+            auto assemblyToken = waitForAssemblyToken();
+            updateFlatAssembly();
+            auto const flatAssembly = getFlatAssembly();
+            if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+            {
+                co_return std::nullopt;
+            }
 
-        auto const generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
-        compute::RenderFreshnessStamp const freshness{.sceneGeneration = generation,
+            generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            freshness = compute::RenderFreshnessStamp{.sceneGeneration = generation,
                                                       .viewGeneration = 0u,
                                                       .parameterGeneration = generation,
                                                       .resourceGeneration = generation,
                                                       .evaluationGeneration = generation};
-        // A cached failure is returned as-is: an unbounded model would otherwise re-sample the
-        // whole grid on every capture, and callers need the reason anyway.
-        if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
-        {
-            rememberBoundsFailure(cached);
-            co_return cached;
-        }
+            // A cached failure is returned as-is: an unbounded model would otherwise re-sample the
+            // whole grid on every capture, and callers need the reason anyway.
+            if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
+            {
+                rememberBoundsFailure(cached);
+                co_return cached;
+            }
 
-        auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
-          *flatAssembly->assemblyModel(), generation, getResourceManager());
-        if (!snapshot.isValid())
-        {
-            co_return std::nullopt;
+            auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
+              *flatAssembly->assemblyModel(), generation, getResourceManager());
+            if (!snapshot.isValid())
+            {
+                co_return std::nullopt;
+            }
+            boundsSnapshot =
+              std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
         }
-        auto const boundsSnapshot =
-          std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
 
         auto const previousSnapshot = renderSession->getSceneSnapshot();
         boundsService->setSceneSnapshot(boundsSnapshot);
@@ -3529,34 +3539,39 @@ namespace gladius
             return std::nullopt;
         }
 
-        auto assemblyToken = waitForAssemblyToken();
-        updateFlatAssembly();
-        auto const flatAssembly = getFlatAssembly();
-        if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+        std::shared_ptr<const compute::RenderSceneSnapshot> boundsSnapshot;
+        std::uint64_t generation = 1u;
+        compute::RenderFreshnessStamp freshness{};
         {
-            return std::nullopt;
-        }
+            auto assemblyToken = waitForAssemblyToken();
+            updateFlatAssembly();
+            auto const flatAssembly = getFlatAssembly();
+            if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+            {
+                return std::nullopt;
+            }
 
-        auto const generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
-        compute::RenderFreshnessStamp const freshness{.sceneGeneration = generation,
+            generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            freshness = compute::RenderFreshnessStamp{.sceneGeneration = generation,
                                                       .viewGeneration = 0u,
                                                       .parameterGeneration = generation,
                                                       .resourceGeneration = generation,
                                                       .evaluationGeneration = generation};
-        if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
-        {
-            rememberBoundsFailure(cached);
-            return cached;
-        }
+            if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
+            {
+                rememberBoundsFailure(cached);
+                return cached;
+            }
 
-        auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
-          *flatAssembly->assemblyModel(), generation, getResourceManager());
-        if (!snapshot.isValid())
-        {
-            return std::nullopt;
+            auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
+              *flatAssembly->assemblyModel(), generation, getResourceManager());
+            if (!snapshot.isValid())
+            {
+                return std::nullopt;
+            }
+            boundsSnapshot =
+              std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
         }
-        auto const boundsSnapshot =
-          std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
 
         auto const previousSnapshot = renderSession->getSceneSnapshot();
         boundsService->setSceneSnapshot(boundsSnapshot);
@@ -5184,13 +5199,39 @@ namespace gladius
             return false;
         }
 
+        // This runs on the UI frame loop, so it must never block on the assembly mutex:
+        // background threads (design tools, importers, save snapshots) hold it for the whole
+        // duration of their graph work. A failed acquire leaves the edit pending so the next
+        // frame retries, matching the re-arm behaviour when a compilation is in progress.
+        auto assemblyToken = requestAssemblyToken();
+        if (!assemblyToken.has_value())
+        {
+            m_structuralDebouncer.pending.store(true, std::memory_order_relaxed);
+            m_structuralDebouncer.lastEditTime = std::chrono::steady_clock::now();
+            return false;
+        }
+
         m_structuralDebouncer.pending.store(false, std::memory_order_relaxed);
-        return dispatchStructuralUpdate();
+        return dispatchStructuralUpdateWithAssemblyToken(std::move(assemblyToken));
     }
 
     bool Document::dispatchStructuralUpdate()
     {
-        if (!prepareAssemblyForRefresh())
+        auto assemblyToken = requestAssemblyToken();
+        if (!assemblyToken.has_value())
+        {
+            // Another thread holds the assembly mutex; keep the edit pending and retry later.
+            m_structuralDebouncer.pending.store(true, std::memory_order_relaxed);
+            m_structuralDebouncer.lastEditTime = std::chrono::steady_clock::now();
+            return false;
+        }
+        return dispatchStructuralUpdateWithAssemblyToken(std::move(assemblyToken));
+    }
+
+    bool Document::dispatchStructuralUpdateWithAssemblyToken(std::optional<AssemblyToken> && assemblyToken)
+    {
+        // The token is already held here; prepareAssemblyForRefresh() must not re-lock it.
+        if (!m_assembly || !prepareAssemblyForRefreshLocked(nodes::ValidationContext::Interactive))
         {
             return false;
         }

@@ -1,5 +1,6 @@
 #include "agent/AgentLoop.h"
 #include "agent/KnowledgeStore.h"
+#include "agent/ObservationStallDetector.h"
 #include "agent/SkillLoader.h"
 #include "design/DesignTools.h"
 #include "agent/providers/FallbackProvider.h"
@@ -429,6 +430,9 @@ namespace gladius::agent::tests
         AgentEventQueue queue;
         AgentLimits limits;
         limits.maxModelTurns = 0;
+        // The provider repeats one identical call on purpose: this test measures the turn cap,
+        // while repetition-stall detection has its own tests.
+        limits.stallRepeatThreshold = 0;
         io::CancellationToken cancel;
         AgentLoop loop;
 
@@ -557,6 +561,9 @@ namespace gladius::agent::tests
         AgentEventQueue queue;
         AgentLimits limits;
         limits.maxModelTurns = 3;
+        // The provider repeats one identical call on purpose: this test measures the lifted
+        // caps, while repetition-stall detection has its own tests.
+        limits.stallRepeatThreshold = 0;
         io::CancellationToken cancel;
         AgentRunControl runControl;
         AgentLoop loop;
@@ -2211,5 +2218,224 @@ namespace gladius::agent::tests
         {
             EXPECT_EQ(messageText(msg).find("CURRENT STATE"), std::string::npos);
         }
+    }
+
+    // --- Repetition-stall detection ------------------------------------------
+
+    TEST(AgentLoop, Run_RepeatedIdenticalToolCallWithoutProgress_EscalatesThenBlocksTodo)
+    {
+        // Arrange: a model that re-issues the same read-only inspection forever
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"inspect", "Inspect", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.customName = "looper";
+        for (int i = 0; i < 40; ++i)
+        {
+            provider.responses.push(CompletionResponse{
+              "Let me check the bounds again",
+              {ToolCall{"c" + std::to_string(i), "inspect", {{"offsetMm", 2}}}},
+              "tool_calls",
+              true,
+              ""});
+        }
+
+        Conversation conv;
+        conv.appendUserText("Check the vase");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.maxModelTurns = 30; // generous: the stall guard must fire first
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        bool blockedHookCalled = false;
+        std::string blockReason;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv,
+          provider,
+          registry,
+          executor,
+          ctxBuilder,
+          policy,
+          queue,
+          limits,
+          cancel,
+          AgentRunOptions{
+            .isDesignComplete = []() { return false; },
+            .onStallBlocked = [&](std::string const & reason)
+            {
+                blockedHookCalled = true;
+                blockReason = reason;
+            }}));
+
+        // Assert: the loop escalated and then blocked instead of burning the turn budget
+        EXPECT_GE(res.stallEscalations, 1u);
+        EXPECT_TRUE(res.stallBlocked);
+        EXPECT_TRUE(blockedHookCalled);
+        EXPECT_FALSE(blockReason.empty());
+        EXPECT_LT(res.modelTurns, 30u);
+    }
+
+    TEST(ObservationStallDetector, RepeatedIdenticalCalls_EscalateAtThresholdThenAllowBlock)
+    {
+        ObservationStallDetector detector{5};
+
+        for (int i = 0; i < 4; ++i)
+        {
+            detector.observeToolCall("inspect", {{"offsetMm", 2}});
+            EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+        }
+        detector.observeToolCall("inspect", {{"offsetMm", 2}});
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::Escalate);
+        EXPECT_FALSE(detector.hasEscalated());
+
+        detector.noteEscalation();
+        EXPECT_TRUE(detector.hasEscalated());
+        // The escalation resets the streaks, so the next check must be quiet again.
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+
+        for (int i = 0; i < 4; ++i)
+        {
+            detector.observeToolCall("inspect", {{"offsetMm", 2}});
+        }
+        // Below threshold after the reset: no verdict yet.
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+        detector.observeToolCall("inspect", {{"offsetMm", 2}});
+        // A streak that survives the escalation memory is what blocks the loop: once the
+        // detector has escalated, the caller escalates again and then blocks the todo.
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::Escalate);
+    }
+
+    TEST(ObservationStallDetector, MutationBetweenCalls_ResetsStreaks)
+    {
+        ObservationStallDetector detector{5};
+
+        for (int i = 0; i < 4; ++i)
+        {
+            detector.observeToolCall("inspect", nlohmann::json::object());
+        }
+        detector.noteMutation();
+        detector.observeToolCall("inspect", nlohmann::json::object());
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+    }
+
+    TEST(ObservationStallDetector, ZeroThreshold_DisablesDetection)
+    {
+        ObservationStallDetector detector{0};
+        for (int i = 0; i < 50; ++i)
+        {
+            detector.observeToolCall("inspect", nlohmann::json::object());
+            detector.observeText("same reasoning");
+        }
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+    }
+
+    TEST(AgentLoop, Run_VaryingToolCalls_NoStallEscalation)
+    {
+        // Arrange: a model that keeps changing what it inspects
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"inspect", "Inspect", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        bool finished = false;
+        registry.registerSyncTool(
+          {"finish_design", "Finish", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [&](nlohmann::json const &) {
+              finished = true;
+              return nlohmann::json{{"success", true}};
+          });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        for (int i = 0; i < 10; ++i)
+        {
+            provider.responses.push(CompletionResponse{
+              "Step " + std::to_string(i),
+              {ToolCall{"c" + std::to_string(i), "inspect", {{"offsetMm", i}}}},
+              "tool_calls",
+              true,
+              ""});
+        }
+        provider.responses.push(CompletionResponse{
+          "All done", {ToolCall{"cf", "finish_design", {}}}, "tool_calls", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Check the vase");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.maxModelTurns = 20;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
+          AgentRunOptions{.isDesignComplete = [&]() { return finished; }}));
+
+        // Assert: progress ends the run with no stall bookkeeping
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(res.stallEscalations, 0u);
+        EXPECT_FALSE(res.stallBlocked);
+    }
+
+    TEST(AgentLoop, Run_MutatingCallResetsStallStreaks)
+    {
+        // Arrange: alternating inspect / edit never repeats an observation five times
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"inspect", "Inspect", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        registry.registerSyncTool(
+          {"edit", "Edit", {{"type", "object"}}, tools::ToolPolicy::ModelModification},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        bool finished = false;
+        registry.registerSyncTool(
+          {"finish_design", "Finish", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [&](nlohmann::json const &) {
+              finished = true;
+              return nlohmann::json{{"success", true}};
+          });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        for (int i = 0; i < 8; ++i)
+        {
+            provider.responses.push(CompletionResponse{
+              "Inspecting", {ToolCall{"i" + std::to_string(i), "inspect", {}}}, "tool_calls", true,
+              ""});
+            provider.responses.push(CompletionResponse{
+              "Editing", {ToolCall{"e" + std::to_string(i), "edit", {}}}, "tool_calls", true, ""});
+        }
+        provider.responses.push(CompletionResponse{
+          "All done", {ToolCall{"cf", "finish_design", {}}}, "tool_calls", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Iterate");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.maxModelTurns = 20;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel,
+          AgentRunOptions{.isDesignComplete = [&]() { return finished; }}));
+
+        // Assert: the mutating calls keep resetting the streak, so no stall is reported
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(res.stallEscalations, 0u);
+        EXPECT_FALSE(res.stallBlocked);
     }
 } // namespace gladius::agent::tests

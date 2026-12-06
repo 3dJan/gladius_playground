@@ -424,7 +424,14 @@ namespace gladius::ui::async_rendering
                 m_boundingBoxStamp = result.stamp;
                 break;
             case RenderTaskType::SdfPrecomputation:
-                m_sdfStamp = result.stamp;
+                // Only a successful bake makes the precomputed SDF current.  A cancelled or
+                // failed result leaves the stamp unset so isSdfCurrent() stays false and the
+                // static catch-up reschedules the bake instead of marching against a stale
+                // (or invalidated) texture.
+                if (result.succeeded())
+                {
+                    m_sdfStamp = result.stamp;
+                }
                 break;
             case RenderTaskType::RealtimeFullFrame:
             case RenderTaskType::StaticFullFrameProbe:

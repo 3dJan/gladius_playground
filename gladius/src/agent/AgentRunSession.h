@@ -2,6 +2,8 @@
 
 #include "AgentLoop.h"
 
+#include "ObservationStallDetector.h"
+
 #include <chrono>
 #include <coro/coro.hpp>
 #include <cstddef>
@@ -89,7 +91,13 @@ namespace gladius::agent::detail
         void syncProviderConversation(DesignContextSnapshot const & snapshot);
         [[nodiscard]] DesignContextSnapshot latchedSnapshot(DesignContextSnapshot snapshot);
         [[nodiscard]] bool becameDesignComplete() const;
-        [[nodiscard]] bool planEscalation();
+        [[nodiscard]] bool planEscalation(bool stallRequested);
+        /**
+         * @brief Feeds one assistant turn into the stall detector and reacts to a streak
+         * @details Returns true when the detector demands escalation this turn; a streak that
+         *          survives escalation additionally fires `onStallBlocked` once.
+         */
+        [[nodiscard]] bool handleStallDetection(CompletionResponse const & response);
 
         // --- turn phases -----------------------------------------------------
         [[nodiscard]] coro::task<TurnOutcome>
@@ -158,6 +166,11 @@ namespace gladius::agent::detail
         bool m_previousTurnTruncated = false;
         std::size_t m_escalatedTurnsRemaining = 0;
         bool m_wasEscalated = false;
+
+        // Repetition-stall detection: counts identical observations between mutations
+        ObservationStallDetector m_stallDetector;
+        bool m_stallEscalationRequested = false;
+        bool m_stallBlockEndsRun = false; ///< Set when a blocked todo should end the run
 
         // Prompt-cache latch: `isIncremental` and `autonomy` are the only snapshot fields that
         // reach the system prompt, so the first turn's values hold for the rest of the run.

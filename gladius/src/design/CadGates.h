@@ -108,6 +108,12 @@ namespace gladius::design
         std::size_t maxFlatNodes = kDefaultFlatNodeBudget;
         /// @brief Shipped + user rule sets; when null, analysis falls back to legacy limits
         design::ManufacturingRuleCatalog const * ruleCatalogue = nullptr;
+        /**
+         * @brief Half extent of the evaluation domain the bounds gates measure against
+         * @details Zero makes the gate derive it from `graph` when available, or fall back to the
+         *          nominal domain; callers that preview over a custom envelope set it explicitly.
+         */
+        double domainHalfExtentMm = 0.0;
     };
 
     /**
@@ -147,7 +153,8 @@ namespace gladius::design
       std::size_t maxFlatNodes = kDefaultFlatNodeBudget,
       std::function<GateResult(ChecklistEntry const &)> visualEvaluator = {},
       std::function<GateResult(ChecklistEntry const &)> planeIntersectionEvaluator = {},
-      design::ManufacturingRuleCatalog const * ruleCatalogue = nullptr);
+      design::ManufacturingRuleCatalog const * ruleCatalogue = nullptr,
+      double domainHalfExtentMm = 0.0);
 
 #if defined(GLADIUS_ENABLE_WEBGPU)
     /// @brief Asynchronous plane-intersection checklist gate for WebGPU/browser builds

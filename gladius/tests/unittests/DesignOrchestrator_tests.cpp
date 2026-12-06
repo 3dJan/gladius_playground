@@ -124,6 +124,46 @@ namespace gladius::agent::tests
         EXPECT_FALSE(graph.isNodeFrozen(tyreId));
     }
 
+    TEST(DesignOrchestrator_StalledLeaf, StopsRetryingAndReportsTheBlock)
+    {
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const tyreId = graph.addNode(design::DesignNodeType::Component, "Tyre");
+
+        DesignOrchestrator orchestrator(graph, todos, nullptr);
+        std::size_t leafRuns = 0;
+        orchestrator.setLeafRunner(
+          [&leafRuns](ComponentTask const &,
+                      std::size_t,
+                      std::string const &,
+                      design::DesignGraph &,
+                      design::TodoStore &,
+                      io::CancellationToken const &)
+          {
+              ++leafRuns;
+              LeafExecutionOutcome outcome;
+              outcome.loopCompleted = true;
+              outcome.stallBlocked = true; // The leaf's detector blocked its todo
+              outcome.hasReport = false;
+              return outcome;
+          });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        cfg.maxRedesignsPerNode = 3;
+        io::CancellationToken cancellation;
+
+        auto const result =
+          orchestrator.run({ComponentTask{.nodeId = tyreId}}, cfg, cancellation);
+
+        EXPECT_FALSE(result.completed);
+        EXPECT_NE(result.error.find("repeated observations without progress"), std::string::npos)
+          << result.error;
+        // The stall stops the node immediately instead of spending the redesign budget.
+        EXPECT_EQ(leafRuns, 1u);
+        EXPECT_FALSE(graph.isNodeFrozen(tyreId));
+    }
+
     TEST(DesignOrchestrator_RetrySuccess, RedesignedLeafPassesAndFreezes)
     {
         design::DesignGraph graph;

@@ -6,6 +6,7 @@
 #include "DesignToolsInternal.h"
 
 #include "CadGates.h"
+#include "DesignDomain.h"
 #include "ManufacturingValidator.h"
 #include "Renderability.h"
 #include "../Document.h"
@@ -1094,6 +1095,48 @@ namespace gladius::design::detail
                                     // wrong: geometry sits where the document placed it.
                                     {"centerMm", {centerX, centerY, centerZ}},
                                     {"offsetFromOriginMm", {centerX, centerY, centerZ}}};
+              // The domain gates measure |min|/|max| per axis against the origin, so a box that
+              // sits far from the origin can touch the domain even when its extent is small.
+              // Without this context the agent sees two tools disagree and re-derives the same
+              // contradiction forever.
+              double const halfExtent = kDomainHalfExtentMm;
+              auto const absMin = std::array{std::abs(bbox.min.x), std::abs(bbox.min.y),
+                                             std::abs(bbox.min.z)};
+              auto const absMax = std::array{std::abs(bbox.max.x), std::abs(bbox.max.y),
+                                             std::abs(bbox.max.z)};
+              bool reachesDomain = false;
+              for (std::size_t axis = 0; axis < 3; ++axis)
+              {
+                  reachesDomain = reachesDomain || absMin[axis] >= halfExtent
+                                  || absMax[axis] >= halfExtent;
+              }
+              res["evaluationDomainHalfExtentMm"] = halfExtent;
+              res["reachesDomain"] = reachesDomain;
+              std::string domainInterpretation;
+              if (reachesDomain)
+              {
+                  domainInterpretation =
+                    "The box reaches or exceeds the nominal evaluation domain of +/-"
+                    + std::to_string(halfExtent)
+                    + " mm, so it is clipped to flat faces there. Bounds are world coordinates "
+                      "measured against the origin, not against the box's own center.";
+              }
+              else if (std::abs(bbox.min.x) > halfExtent * 0.5 || std::abs(bbox.max.x) > halfExtent * 0.5
+                       || std::abs(bbox.min.y) > halfExtent * 0.5
+                       || std::abs(bbox.max.y) > halfExtent * 0.5
+                       || std::abs(bbox.min.z) > halfExtent * 0.5
+                       || std::abs(bbox.max.z) > halfExtent * 0.5)
+              {
+                  domainInterpretation =
+                    "The box is offset from the origin; the domain gates compare each coordinate "
+                    "with +/-"
+                    + std::to_string(halfExtent)
+                    + " mm, not the box extent about its own center.";
+              }
+              if (!domainInterpretation.empty())
+              {
+                  res["interpretation"] = std::move(domainInterpretation);
+              }
               // A placeholder box is not a measurement: unlabelled, it reads as if the model really
               // is 400 mm across, which hides the out-of-bounds case entirely.
               compute::RenderBounds const asRenderBounds{
@@ -1119,13 +1162,19 @@ namespace gladius::design::detail
                                            {probe->probeDomain.max[0],
                                             probe->probeDomain.max[1],
                                             probe->probeDomain.max[2]}}};
-                  res["interpretation"] =
+                  std::string probeInterpretation =
                     std::string{"probe result: min/max are world coordinates, so the model may "
                                 "sit away from the origin (see offsetFromOriginMm) without being "
                                 "wrong; expect per-axis dimensional error up to +/-"} +
                     std::to_string(probe->errorBound) +
                     " mm from the voxel grid; treat the model as matching a nominal size when "
                     "the measured size is within the error margin plus the checklist tolerance";
+                  if (res.contains("interpretation"))
+                  {
+                      probeInterpretation =
+                        res["interpretation"].get<std::string>() + " " + probeInterpretation;
+                  }
+                  res["interpretation"] = std::move(probeInterpretation);
               }
               return res;
           });

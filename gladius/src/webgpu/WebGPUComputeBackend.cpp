@@ -2002,7 +2002,10 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                                   sizeof(prebakeDispatchUniforms));
 
                 m_bufferLease->resize(device, 1u, 1u, request.parameters.size());
-                m_bufferLease->ensureGpuFenceBuffer(device);
+                // A dedicated fence: the lease can be a pool slot also used by frame
+                // submissions (and retained after release), and a concurrent frame fence
+                // MapAsync/copy on the same buffer clobbers this bake's completion signal.
+                m_prebakeFenceBuffer = m_bufferLease->createDedicatedFenceBuffer(device);
                 m_bufferLease->writeParameters(queue, request.parameters);
                 if (!m_scenePayloads)
                 {
@@ -2147,7 +2150,7 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
                 pass.End();
                 encoder.CopyBufferToBuffer(m_bufferLease->getOutputBuffer(),
                                            0u,
-                                           m_bufferLease->getGpuFenceBuffer(),
+                                           m_prebakeFenceBuffer,
                                            0u,
                                            sizeof(std::uint32_t));
                 auto const commands = encoder.Finish();
@@ -2160,6 +2163,7 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
 
                 auto const state = m_state;
                 auto const bufferLease = m_bufferLease;
+                auto const fenceBuffer = m_prebakeFenceBuffer;
                 auto const precomputedSdf = m_precomputedSdf;
                 auto const context = m_context;
                 auto const epoch = m_epoch;
@@ -2169,18 +2173,18 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
 #else
                 auto const callbackMode = wgpu::CallbackMode::AllowProcessEvents;
 #endif
-                bufferLease->getGpuFenceBuffer().MapAsync(
+                fenceBuffer.MapAsync(
                   wgpu::MapMode::Read,
                   0u,
                   sizeof(std::uint32_t),
                   callbackMode,
-                  [state, bufferLease, precomputedSdf, context, epoch, finalUniforms, isFinalSlab](
+                  [state, fenceBuffer, bufferLease, precomputedSdf, context, epoch, finalUniforms, isFinalSlab](
                     wgpu::MapAsyncStatus const status,
                     wgpu::StringView const message)
                   {
                       if (status == wgpu::MapAsyncStatus::Success)
                       {
-                          bufferLease->getGpuFenceBuffer().Unmap();
+                          fenceBuffer.Unmap();
                           if (isFinalSlab)
                           {
                               {
@@ -2230,6 +2234,8 @@ fn evaluateModel(position: vec3<f32>) -> vec4<f32> {
             std::shared_ptr<WebGPUScenePayloadBuffers const> m_scenePayloads;
             std::shared_ptr<WebGPUFramePipelineCache::Pipeline> m_pipeline;
             wgpu::BindGroup m_bindGroup;
+            /// Dedicated completion fence; the pool lease's fence may be shared with frames.
+            wgpu::Buffer m_prebakeFenceBuffer;
             PrecomputedSdfUniforms m_uniforms{};
             std::uint32_t m_gridSize{128u};
             std::uint32_t m_voxelsPerSlab{0u};

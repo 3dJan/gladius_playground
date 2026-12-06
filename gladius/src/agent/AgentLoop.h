@@ -53,6 +53,14 @@ namespace gladius::agent
          *          immediate, which is what a headless host or test wants.
          */
         RetryPolicy retry{1, std::chrono::milliseconds(0)};
+        /**
+         * @brief Identical observations allowed before a stall is reported; 0 disables detection.
+         * @details A small model that cannot reconcile contradictory tool output can repeat the
+         *          same inspection call or reasoning text forever while the document stays
+         *          unchanged. The detector counts repeats between mutations and escalates on the
+         *          first streak; a streak that survives escalation blocks the current todo.
+         */
+        std::size_t stallRepeatThreshold = 5;
     };
 
     /// @brief Outcome of an AgentLoop execution
@@ -77,6 +85,10 @@ namespace gladius::agent
         std::size_t truncatedTurns = 0;
         /// @brief Model turns that returned neither text nor tool calls
         std::size_t emptyTurns = 0;
+        /// @brief Times a repetition stall was escalated to the stronger provider
+        std::size_t stallEscalations = 0;
+        /// @brief True when a stall persisted after escalation and the todo was blocked
+        bool stallBlocked = false;
         /// @brief Steering messages the user submitted mid-run that reached the model
         std::size_t steersApplied = 0;
         /// @brief Steering messages still queued when the run ended; the host must not lose them
@@ -115,6 +127,9 @@ namespace gladius::agent
         SteeringQueue * steering = nullptr;
         /// @brief Stronger model used after repeated failures; null disables escalation
         IAiProvider * problemSolverProvider = nullptr;
+        /// @brief Host hook invoked when a repetition stall survives escalation; receives the
+        ///        reason and should record it (e.g. by marking the current todo blocked)
+        std::function<void(std::string const &)> onStallBlocked;
     };
 
     /// @brief Bounded, policy-enforced iterative agent loop

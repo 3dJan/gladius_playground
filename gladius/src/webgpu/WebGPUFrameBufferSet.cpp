@@ -662,20 +662,21 @@ namespace gladius::webgpu
 
     void WebGPUFrameBufferSet::ensureGpuFenceBuffer(wgpu::Device const & device)
     {
-        if (m_gpuFenceBuffer)
-        {
-            return;
-        }
+        m_gpuFenceBuffer = createDedicatedFenceBuffer(device);
+    }
 
+    wgpu::Buffer WebGPUFrameBufferSet::createDedicatedFenceBuffer(wgpu::Device const & device)
+    {
         wgpu::BufferDescriptor fenceDescriptor;
         fenceDescriptor.label = "Gladius GPU completion fence";
         fenceDescriptor.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
         fenceDescriptor.size = sizeof(std::uint32_t);
-        m_gpuFenceBuffer = device.CreateBuffer(&fenceDescriptor);
-        if (!m_gpuFenceBuffer)
+        auto const buffer = device.CreateBuffer(&fenceDescriptor);
+        if (!buffer)
         {
             throw std::runtime_error("Unable to allocate WebGPU GPU completion fence buffer");
         }
+        return buffer;
     }
 
     void WebGPUFrameBufferSet::ensurePrecomputedSdfResources(wgpu::Device const & device,

@@ -3,6 +3,7 @@
 #include "../Document.h"
 #include "../compute/PlaneIntersection.h"
 #include "../nodes/GraphFlattener.h"
+#include "DesignDomain.h"
 #include "DesignGraph.h"
 #include "InterfaceCompliance.h"
 #include "ManufacturingValidator.h"
@@ -31,29 +32,65 @@ namespace gladius::design
 
         double overflow = std::numeric_limits<double>::lowest();
         double extentOverflow = std::numeric_limits<double>::lowest();
+        std::size_t overflowAxis = 0;
+        std::size_t extentOverflowAxis = 0;
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            overflow = std::max(overflow, domainMin[axis] - facts.boundsMinMax[axis]);
-            overflow = std::max(overflow, facts.boundsMinMax[axis + 3] - domainMax[axis]);
-            extentOverflow = std::max(extentOverflow,
-                                      (facts.boundsMinMax[axis + 3] - facts.boundsMinMax[axis]) -
-                                        (domainMax[axis] - domainMin[axis]));
+            double const axisOverflow = std::max(domainMin[axis] - facts.boundsMinMax[axis],
+                                                 facts.boundsMinMax[axis + 3] - domainMax[axis]);
+            if (axisOverflow > overflow)
+            {
+                overflow = axisOverflow;
+                overflowAxis = axis;
+            }
+            double const axisExtentOverflow =
+              (facts.boundsMinMax[axis + 3] - facts.boundsMinMax[axis]) - (domainMax[axis] - domainMin[axis]);
+            if (axisExtentOverflow > extentOverflow)
+            {
+                extentOverflow = axisExtentOverflow;
+                extentOverflowAxis = axis;
+            }
         }
+        constexpr char const * kAxisNames[3] = {"x", "y", "z"};
 
         // A part larger than the domain is a different problem from a part that is merely placed
         // off-centre, and only the first one cannot be fixed by moving the domain.
         if (extentOverflow > 0.0)
         {
             evidence["extentOverflowMm"] = extentOverflow;
-            return GateResult::fail(
-              "The model extent exceeds the evaluation domain, so it is clipped to flat faces",
-              std::move(evidence));
+            return GateResult::fail("The model extent exceeds the evaluation domain: the measured box ["
+                                      + std::to_string(facts.boundsMinMax[0]) + ", "
+                                      + std::to_string(facts.boundsMinMax[1]) + ", "
+                                      + std::to_string(facts.boundsMinMax[2]) + "]..["
+                                      + std::to_string(facts.boundsMinMax[3]) + ", "
+                                      + std::to_string(facts.boundsMinMax[4]) + ", "
+                                      + std::to_string(facts.boundsMinMax[5])
+                                      + "] is larger than the domain on the "
+                                      + kAxisNames[extentOverflowAxis] + " axis by "
+                                      + std::to_string(extentOverflow)
+                                      + " mm, so it is clipped to flat faces. Bounds are world coordinates "
+                                      "measured against the origin, not against the box's own center.",
+                                    std::move(evidence));
         }
         if (overflow >= 0.0)
         {
             evidence["overflowMm"] = overflow;
-            return GateResult::fail("Geometry crosses the evaluation-domain boundary, so it is "
-                                    "clipped to flat faces there",
+            // Name the measured box and the overflowing axis in the message: a bare "reaches the
+            // domain" verdict next to an offset bounding box reads as a contradiction, and the
+            // agent loops re-deriving the same wrong hypothesis instead of acting on it.
+            // The overflowing axis is the one whose farthest coordinate exceeds the domain most.
+            return GateResult::fail("Geometry crosses the evaluation-domain boundary: the measured box ["
+                                      + std::to_string(facts.boundsMinMax[0]) + ", "
+                                      + std::to_string(facts.boundsMinMax[1]) + ", "
+                                      + std::to_string(facts.boundsMinMax[2]) + "]..["
+                                      + std::to_string(facts.boundsMinMax[3]) + ", "
+                                      + std::to_string(facts.boundsMinMax[4]) + ", "
+                                      + std::to_string(facts.boundsMinMax[5])
+                                      + "] exceeds the domain on the " + kAxisNames[overflowAxis]
+                                      + " axis by " + std::to_string(overflow)
+                                      + " mm, so it is clipped to flat faces there. Bounds are world "
+                                      "coordinates measured against the origin, not against the box's "
+                                      "own center.",
                                     std::move(evidence));
         }
         evidence["headroomMm"] = -std::max(overflow, extentOverflow);
@@ -156,9 +193,16 @@ namespace gladius::design
             std::abs(facts.boundsMinMax[4]) >= kDomainHalfExtentMm ||
             std::abs(facts.boundsMinMax[5]) >= kDomainHalfExtentMm)
         {
+            // Repeat the measured box in the message: the verdict contradicts an offset
+            // get_bounding_box result unless both readings are stated together.
             return GateResult::fail(
-              "The measured box touches the evaluation domain, so it is clipped and proves nothing about the "
-              "true dimensions",
+              "The measured box [" + std::to_string(facts.boundsMinMax[0]) + ", "
+              + std::to_string(facts.boundsMinMax[1]) + ", " + std::to_string(facts.boundsMinMax[2])
+              + "]..[" + std::to_string(facts.boundsMinMax[3]) + ", "
+              + std::to_string(facts.boundsMinMax[4]) + ", " + std::to_string(facts.boundsMinMax[5])
+              + "] touches the evaluation domain of +/-" + std::to_string(kDomainHalfExtentMm)
+              + " mm, so it is clipped and proves nothing about the true dimensions. Bounds are "
+                "world coordinates measured against the origin, not against the box's own center.",
               std::move(evidence));
         }
 
@@ -572,7 +616,14 @@ namespace gladius::design
               return GateResult::fail(context.facts.blockersAsText(), {{"blockers", context.facts.blockersAsText()}});
 
           case ChecklistKind::DomainBounds:
-              return checkDomainBounds(context.facts);
+          {
+              double const halfExtent = context.domainHalfExtentMm > 0.0
+                                          ? context.domainHalfExtentMm
+                                          : kDomainHalfExtentMm;
+              return checkDomainBounds(context.facts,
+                                       {-halfExtent, -halfExtent, -halfExtent},
+                                       {halfExtent, halfExtent, halfExtent});
+          }
 
           case ChecklistKind::Dimensions:
               // evaluateGate has no checklist entry to read a specification from; the
@@ -668,7 +719,8 @@ namespace gladius::design
       std::size_t maxFlatNodes,
       std::function<GateResult(ChecklistEntry const &)> visualEvaluator,
       std::function<GateResult(ChecklistEntry const &)> planeIntersectionEvaluator,
-      design::ManufacturingRuleCatalog const * ruleCatalogue)
+      design::ManufacturingRuleCatalog const * ruleCatalogue,
+      double domainHalfExtentMm)
     {
         // The caller measured the facts once; every entry reuses them instead of probing the scene again.
         return [&graph,
@@ -678,18 +730,37 @@ namespace gladius::design
                 facts,
                 visualEvaluator,
                 planeIntersectionEvaluator,
-                ruleCatalogue](ChecklistEntry const & entry) {
+                ruleCatalogue,
+                domainHalfExtentMm](ChecklistEntry const & entry) {
             if (entry.kind == ChecklistKind::Visual && visualEvaluator)
             {
                 GateResult const result = visualEvaluator(entry);
                 return TodoStore::GateVerdict{
                   result.passed, result.message, std::move(result.evidence)};
             }
-            GateContext context{facts, document, &graph, &configuration, maxFlatNodes, ruleCatalogue};
+            GateContext context{facts,
+                                document,
+                                &graph,
+                                &configuration,
+                                maxFlatNodes,
+                                ruleCatalogue,
+                                domainHalfExtentMm};
             GateResult result = GateResult::fail("Checklist entry was not evaluated");
             if (entry.kind == ChecklistKind::Interface)
             {
                 result = checkScopedInterfaces(graph, configuration, entry.scopeNodeId);
+            }
+            else if (entry.kind == ChecklistKind::DomainBounds)
+            {
+                // Measure against the domain the design's interfaces actually declare (or the one
+                // the caller previewed over), so the verdict cannot contradict the model's own
+                // bounding box and trap the agent in an observation loop.
+                double const halfExtent = domainHalfExtentMm > 0.0
+                                            ? domainHalfExtentMm
+                                            : designDomainHalfExtent(graph);
+                result = checkDomainBounds(facts,
+                                           {-halfExtent, -halfExtent, -halfExtent},
+                                           {halfExtent, halfExtent, halfExtent});
             }
             else if (entry.kind == ChecklistKind::Dimensions)
             {

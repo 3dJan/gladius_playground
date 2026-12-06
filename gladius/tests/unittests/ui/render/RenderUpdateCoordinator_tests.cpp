@@ -58,6 +58,13 @@ namespace gladius::ui::async_rendering::tests
             return result;
         }
 
+        [[nodiscard]] RenderTaskResult cancelled(RenderTaskRequest const & request)
+        {
+            auto result = completed(request);
+            result.status = RenderTaskStatus::Cancelled;
+            return result;
+        }
+
         void completePreview(RenderUpdateCoordinator & coordinator, RenderUpdateDecision & decision)
         {
             auto const preview = findStartedTask(decision, RenderTaskType::LowResolutionPreview);
@@ -1150,5 +1157,70 @@ namespace gladius::ui::async_rendering::tests
         // Completing it still advances the pipeline, proving the entry was never reclaimed.
         decision = coordinator.completeTask(completed(*bbox));
         EXPECT_TRUE(hasStartedTask(decision, RenderTaskType::SdfPrecomputation));
+    }
+
+    TEST(RenderUpdateCoordinator, CompleteTask_CancelledSdfPrecomputation_DoesNotMarkSdfCurrentAndReschedules)
+    {
+        RenderUpdateCoordinator coordinator;
+        auto decision = coordinator.configureViewport(640, 480);
+        completePreview(coordinator, decision);
+        auto bbox = findStartedTask(decision, RenderTaskType::BoundingBoxUpdate);
+        ASSERT_TRUE(bbox.has_value());
+        decision = coordinator.completeTask(completed(*bbox));
+        auto sdf = findStartedTask(decision, RenderTaskType::SdfPrecomputation);
+        ASSERT_TRUE(sdf.has_value());
+
+        // A cancelled bake leaves the backend texture invalidated, so the coordinator must not
+        // treat it as current; the static catch-up reschedules the bake on the next tick.
+        decision = coordinator.completeTask(cancelled(*sdf));
+        EXPECT_FALSE(coordinator.isSdfCurrent());
+
+        decision = coordinator.tick();
+        auto rescheduled = findStartedTask(decision, RenderTaskType::SdfPrecomputation);
+        ASSERT_TRUE(rescheduled.has_value());
+        EXPECT_NE(rescheduled->requestId, sdf->requestId);
+
+        decision = coordinator.completeTask(completed(*rescheduled));
+        EXPECT_TRUE(coordinator.isSdfCurrent());
+        EXPECT_TRUE(hasStartedTask(decision, RenderTaskType::ProgressiveHighQualityChunk));
+    }
+
+    TEST(RenderUpdateCoordinator, CompleteTask_FailedSdfPrecomputation_DoesNotMarkSdfCurrentAndReschedules)
+    {
+        RenderUpdateCoordinator coordinator;
+        auto decision = coordinator.configureViewport(640, 480);
+        completePreview(coordinator, decision);
+        auto bbox = findStartedTask(decision, RenderTaskType::BoundingBoxUpdate);
+        ASSERT_TRUE(bbox.has_value());
+        decision = coordinator.completeTask(completed(*bbox));
+        auto sdf = findStartedTask(decision, RenderTaskType::SdfPrecomputation);
+        ASSERT_TRUE(sdf.has_value());
+
+        decision = coordinator.completeTask(failed(*sdf));
+        EXPECT_FALSE(coordinator.isSdfCurrent());
+
+        decision = coordinator.tick();
+        auto rescheduled = findStartedTask(decision, RenderTaskType::SdfPrecomputation);
+        ASSERT_TRUE(rescheduled.has_value());
+        EXPECT_NE(rescheduled->requestId, sdf->requestId);
+
+        decision = coordinator.completeTask(completed(*rescheduled));
+        EXPECT_TRUE(coordinator.isSdfCurrent());
+    }
+
+    TEST(RenderUpdateCoordinator, CompleteTask_CompletedSdfPrecomputation_MarksSdfCurrent)
+    {
+        RenderUpdateCoordinator coordinator;
+        auto decision = coordinator.configureViewport(640, 480);
+        completePreview(coordinator, decision);
+        auto bbox = findStartedTask(decision, RenderTaskType::BoundingBoxUpdate);
+        ASSERT_TRUE(bbox.has_value());
+        decision = coordinator.completeTask(completed(*bbox));
+        auto sdf = findStartedTask(decision, RenderTaskType::SdfPrecomputation);
+        ASSERT_TRUE(sdf.has_value());
+
+        decision = coordinator.completeTask(completed(*sdf));
+        EXPECT_TRUE(coordinator.isSdfCurrent());
+        EXPECT_FALSE(hasStartedTask(decision, RenderTaskType::SdfPrecomputation));
     }
 }

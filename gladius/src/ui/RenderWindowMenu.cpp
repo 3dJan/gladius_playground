@@ -204,6 +204,25 @@ namespace gladius::ui
                                   }
                               }
 
+                              // Separate from the snapshot flags: the gate is applied per frame
+                              // after the acceleration policy adds RF_USE_PRECOMPUTED_SDF.
+                              if (ImGui::Checkbox(
+                                    "Precomputed SDF Acceleration",
+                                    &m_precomputedSdfAccelerationEnabled))
+                              {
+                                  savePrecomputedSdfAccelerationEnabled(
+                                    m_precomputedSdfAccelerationEnabled);
+                                  settingsChanged = true;
+                                  invalidateViewDueToRenderSettingsChange();
+                              }
+                              if (ImGui::IsItemHovered())
+                              {
+                                  ImGui::SetTooltip(
+                                    "Let rendered frames sample the prebaked 3D SDF texture to "
+                                    "skip empty-space rays. Disable to force the exact analytic "
+                                    "march on every frame.");
+                              }
+
                               ImGui::Separator();
                               ImGui::SetNextItemWidth(150.f * m_uiScale);
                               bool const qualityChanged =

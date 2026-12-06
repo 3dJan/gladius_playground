@@ -933,29 +933,41 @@ namespace gladius::design::detail
                 errorOut = "The previewed function is not consumed by the root output";
                 return false;
             }
-            auto const assemblyToken = ctx.document->waitForAssemblyToken();
-            auto const model = ctx.document->get3mfModel();
-            if (!model)
+            // The graph inspection and mutation below run under the assembly token.
+            // updateDocumentFrom3mfModel() and refreshModelBlocking() acquire their own
+            // locks, so the token is scoped to this lambda: holding it across those calls
+            // would make the same thread re-lock the non-recursive assembly mutex.
+            auto wireResult = [&]()
             {
-                errorOut = "No 3MF model available";
+                auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                auto const model = ctx.document->get3mfModel();
+                if (!model)
+                {
+                    return false;
+                }
+                auto function = io::findFunctionResource(
+                  model, static_cast<ResourceId>(facts.rootFunctionId));
+                std::string const channel = functionGeometryChannel(*ctx.document->getAssembly(),
+                                                                    facts.rootFunctionId);
+                if (!function || channel.empty())
+                {
+                    return false;
+                }
+                (void) io::reconcileVolumetricOutputChain(model,
+                                                          function,
+                                                          minPoint,
+                                                          maxPoint,
+                                                          ctx.document->getSharedLogger(),
+                                                          /*replaceDomain=*/true,
+                                                          channel);
+                return true;
+            }();
+            if (!wireResult)
+            {
+                errorOut = "No 3MF model available or the previewed function has no scalar "
+                           "geometry output";
                 return false;
             }
-            auto function = io::findFunctionResource(
-              model, static_cast<ResourceId>(facts.rootFunctionId));
-            std::string const channel =
-              functionGeometryChannel(*ctx.document->getAssembly(), facts.rootFunctionId);
-            if (!function || channel.empty())
-            {
-                errorOut = "The previewed function has no scalar geometry output";
-                return false;
-            }
-            (void) io::reconcileVolumetricOutputChain(model,
-                                                      function,
-                                                      minPoint,
-                                                      maxPoint,
-                                                      ctx.document->getSharedLogger(),
-                                                      /*replaceDomain=*/true,
-                                                      channel);
             ctx.document->updateDocumentFrom3mfModel();
             ctx.document->rebuildResourceDependencyGraph();
             ctx.document->refreshModelBlocking();

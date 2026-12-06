@@ -88,6 +88,12 @@ namespace gladius::agent
         TokenUsage usage;
         std::size_t emptyTurns = 0;
         std::size_t truncatedTurns = 0;
+        /// @brief Times a repetition stall was escalated during the leaf run
+        std::size_t stallEscalations = 0;
+        /// @brief True when the leaf's stall detector blocked its todo
+        bool stallBlocked = false;
+        /// @brief Half extent of the evaluation domain the leaf was validated against
+        double domainHalfExtentMm = 0.0;
         bool hasReport = false;
         design::ComponentReport report;
         design::ComponentValidationResult componentValidation;

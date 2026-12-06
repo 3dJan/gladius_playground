@@ -601,7 +601,22 @@ namespace gladius::ui
                           return std::nullopt;
                       },
                       .steering = &m_steering,
-                      .problemSolverProvider = orchestratorProvider.get()}));
+                      .problemSolverProvider = orchestratorProvider.get(),
+                      .onStallBlocked =
+                        [this](std::string const & reason)
+                        {
+                            // A run that loops without changing the model gets its open todos
+                            // blocked with the reason instead of spinning until the budget ends.
+                            for (auto const & item : m_todos.items())
+                            {
+                                if (item.status == design::TodoStatus::Pending
+                                    || item.status == design::TodoStatus::InProgress)
+                                {
+                                    (void) m_todos.updateItem(
+                                      item.id, design::TodoStatus::Blocked, reason);
+                                }
+                            }
+                        }}));
               }
               if (m_toolCtx != nullptr)
               {
@@ -802,7 +817,22 @@ namespace gladius::ui
                 return std::nullopt;
             },
             .steering = &m_steering,
-            .problemSolverProvider = orchestratorProvider.get()});
+            .problemSolverProvider = orchestratorProvider.get(),
+            .onStallBlocked =
+              [this](std::string const & reason)
+              {
+                  // A run that loops without changing the model gets its open todos blocked with
+                  // the reason instead of spinning until the budget ends.
+                  for (auto const & item : m_todos.items())
+                  {
+                      if (item.status == design::TodoStatus::Pending
+                          || item.status == design::TodoStatus::InProgress)
+                      {
+                          (void) m_todos.updateItem(
+                            item.id, design::TodoStatus::Blocked, reason);
+                      }
+                  }
+              }});
         if (trace != nullptr)
         {
             agent::trace::SessionRunRecord runRec;
