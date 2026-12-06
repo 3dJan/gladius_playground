@@ -102,13 +102,13 @@ namespace gladius::compute
                        .aoIntensity = sourceSettings.aoIntensity,
                        .aoTapCount = static_cast<std::uint32_t>(std::max(sourceSettings.aoTapCount, 1.f)),
                        .aoFastTapCount = static_cast<std::uint32_t>(std::max(sourceSettings.aoTapCount, 1.f)),
+                       .shadowTapCount = static_cast<std::uint32_t>(std::max(sourceSettings.shadowTapCount, 1.f)),
+                       .shadowFastTapCount =
+                         static_cast<std::uint32_t>(std::max(sourceSettings.shadowTapCount, 1.f)),
                        .shadowSoftnessMm = sourceSettings.shadowSoftness,
                        .shadowFastSoftnessMm = sourceSettings.shadowSoftness,
                        .shadowExitThreshold = sourceSettings.shadowExitThreshold,
                        .shadowFastExitThreshold = sourceSettings.shadowExitThreshold,
-                       .shadowTapCount = static_cast<std::uint32_t>(std::max(sourceSettings.shadowTapCount, 1.f)),
-                       .shadowFastTapCount =
-                         static_cast<std::uint32_t>(std::max(sourceSettings.shadowTapCount, 1.f)),
                        .fieldSliceThicknessMm = sourceSettings.fieldSliceThickness,
                        .fieldStackHeightMm = sourceSettings.fieldStackHeight,
                        .fieldStackThicknessMm = sourceSettings.fieldStackThickness},

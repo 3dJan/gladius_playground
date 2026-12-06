@@ -205,6 +205,8 @@ namespace gladius::ui
             return;
         }
 
+        renderRemotePrivacyWarning();
+
         auto const headerCommands = m_header.render(uiGraph().goal());
         if (headerCommands.goalCommitRequested)
         {
@@ -285,6 +287,79 @@ namespace gladius::ui
         {
             ImGui::PopStyleVar();
         }
+    }
+
+    std::vector<std::string> AgentPanels::activeEndpointList() const
+    {
+        std::vector<std::string> endpoints;
+        auto const addEndpoint = [&](std::string const & endpoint) {
+            if (!endpoint.empty()
+                && std::find(endpoints.begin(), endpoints.end(), endpoint) == endpoints.end())
+            {
+                endpoints.push_back(endpoint);
+            }
+        };
+        addEndpoint(m_endpointBuf);
+        auto const addSelectionEndpoint = [&](agent::ModelSelection const & selection) {
+            auto pit = std::find_if(m_providerProfiles.begin(),
+                                    m_providerProfiles.end(),
+                                    [&](agent::ProviderProfile const & p) {
+                                        return p.id == selection.profileId;
+                                    });
+            if (pit != m_providerProfiles.end())
+            {
+                addEndpoint(pit->endpoint);
+            }
+        };
+        addSelectionEndpoint(m_primarySelection);
+        addSelectionEndpoint(m_orchestratorSelection);
+        for (auto const & fb : m_fallbackSelections)
+        {
+            addSelectionEndpoint(fb);
+        }
+        return endpoints;
+    }
+
+    void AgentPanels::renderRemotePrivacyWarning()
+    {
+        if (m_remotePrivacyAcknowledged)
+        {
+            return;
+        }
+        std::string remoteEndpoint;
+        for (auto const & endpoint : activeEndpointList())
+        {
+            if (!agent::isLocalEndpoint(endpoint))
+            {
+                remoteEndpoint = endpoint;
+                break;
+            }
+        }
+        if (remoteEndpoint.empty() || remoteEndpoint == m_remotePrivacyWarnedEndpoint)
+        {
+            return;
+        }
+        // Warn once per remote endpoint: nothing is sent anywhere until a run starts, so this is a
+        // notice, not a gate. Switching to a different remote endpoint re-arms the warning.
+        ImGui::PushStyleColor(ImGuiCol_Text, colorWarn());
+        ImGui::TextWrapped(ICON_FA_EXCLAMATION_TRIANGLE
+                           " Your provider endpoint \"%s\" is not local. Conversation text, "
+                           "validation results and images may be sent there according to the "
+                           "Privacy Controls in the provider settings.",
+                           remoteEndpoint.c_str());
+        ImGui::PopStyleColor();
+        if (ImGui::SmallButton("I understand"))
+        {
+            m_remotePrivacyAcknowledged = true;
+            m_remotePrivacyWarnedEndpoint = remoteEndpoint;
+            saveSettings();
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Open privacy settings"))
+        {
+            m_showSettings = true;
+        }
+        ImGui::Separator();
     }
 
     void AgentPanels::renderConversationSection()

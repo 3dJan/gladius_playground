@@ -866,24 +866,23 @@ namespace gladius::agent
         auto const halfExtent = static_cast<float>(designHalfExtent);
         std::array<float, 3> const domainMin{-halfExtent, -halfExtent, -halfExtent};
         std::array<float, 3> const domainMax{halfExtent, halfExtent, halfExtent};
-        bool previewed = false;
+        // The scope guard restores the document root even if validation below throws.
+        std::optional<design::detail::PreviewScope> previewScope;
         if (primaryId != 0 && !componentFunctionName.empty())
         {
             std::string previewError;
-            if (design::detail::applyPreview(ctx,
-                                             componentFunctionName,
-                                             primaryId,
-                                             domainMin,
-                                             domainMax,
-                                             previewError))
-            {
-                previewed = true;
-            }
-            else
+            previewScope.emplace(ctx,
+                                 componentFunctionName,
+                                 primaryId,
+                                 domainMin,
+                                 domainMax,
+                                 previewError);
+            if (!previewScope->applied())
             {
                 outcome.componentValidation.error = previewError;
             }
         }
+        bool const previewed = previewScope.has_value() && previewScope->applied();
         if (previewed || primaryId == 0)
         {
             outcome.componentValidation = design::validateComponentDocument(
@@ -976,14 +975,8 @@ namespace gladius::agent
                                                       planeIntersectionEvaluator));
             }
         }
-        if (previewed)
-        {
-            std::string restoreError;
-            if (!design::detail::restorePreview(ctx, restoreError) && outcome.error.empty())
-            {
-                outcome.error = restoreError;
-            }
-        }
+        // previewScope's destructor restores the root here (or on any early exit above).
+        previewScope.reset();
         return outcome;
     }
 
@@ -1001,6 +994,10 @@ namespace gladius::agent
         std::map<std::string, std::size_t> attempts;
         std::map<std::string, std::size_t> bestGatesPassed;
         std::map<std::string, std::string> retryFeedback;
+        /// @brief Iteration in which a node first failed review; used to grant each node a
+        /// fresh retry budget once per iteration (an earlier failed iteration counts as a
+        /// new signal, so the run ends via stalemate detection instead of an early abort).
+        std::map<std::string, std::size_t> lastFailureIteration;
         /// @brief Frozen leaf function per node, in freeze order
         std::map<std::string, std::string> functionByNode;
 
@@ -1307,6 +1304,10 @@ namespace gladius::agent
             }
             result.verdicts[nodeId] = verdict;
             verdictReasons[nodeId] = verdict.passed ? "accepted" : verdict.reason;
+            if (verdict.passed)
+            {
+                lastFailureIteration.erase(nodeId);
+            }
             if (!verdict.passed && m_targetDocument != nullptr)
             {
                 if (auto const logger = m_targetDocument->getSharedLogger(); logger)
@@ -1403,23 +1404,30 @@ namespace gladius::agent
                 }
             }
 
-            // Strictly-better progress guard on retries: if a redesign did not improve gate count,
-            // only allow up to maxRedesignsPerNode total retries before escalating.
-            if (attempt > 0 && verdict.gatesPassed <= bestGatesPassed[nodeId]
-                && attempt >= config.maxRedesignsPerNode)
+            // Strictly-better progress guard on retries: within one iteration, a redesign only
+            // counts while it improves the gate count, and at most maxRedesignsPerNode retries
+            // are spent per node. Each iteration grants a fresh budget, so an unwinnable node
+            // ends via stalemate detection at the iteration close instead of an early abort.
+            auto const failureIt = lastFailureIteration.find(nodeId);
+            if (failureIt != lastFailureIteration.end() && failureIt->second < iteration)
             {
-                result.error = "Component '" + nodeId + "' failed review after "
+                // A new iteration grants the node a fresh retry budget.
+                lastFailureIteration.erase(nodeId);
+                bestGatesPassed[nodeId] = 0;
+            }
+            bool const budgetExhausted =
+              attempt >= config.maxRedesignsPerNode
+              && (attempt == 0 || verdict.gatesPassed <= bestGatesPassed[nodeId]);
+            if (budgetExhausted)
+            {
+                lastFailureIteration[nodeId] = iteration;
+                result.error = "Design stalled: " + nodeId + " failed review after "
                                + std::to_string(attempt + 1) + " attempts: " + verdict.reason;
-                return result;
+                pending.clear();
+                break;
             }
             bestGatesPassed[nodeId] = std::max(bestGatesPassed[nodeId], verdict.gatesPassed);
-
-            if (attempt >= config.maxRedesignsPerNode)
-            {
-                result.error = "Redesign budget exhausted for component '" + nodeId
-                               + "': " + verdict.reason;
-                return result;
-            }
+            lastFailureIteration.erase(nodeId);
 
             ++result.redesigns;
             retryFeedback[nodeId] = verdict.reason;
@@ -1438,8 +1446,57 @@ namespace gladius::agent
                 ++acceptedNodes;
             }
         }
+        // No-progress detection: with no product owner (or when the owner adds no focus work) the
+        // fallback decision is "continue" while work remains, so a stalemate would burn every
+        // remaining iteration. An iteration that accepted nothing while every open node carries
+        // one shared failure reason is an unwinnable stalemate; stop there.
+        bool const acceptedInIteration = acceptedNodes > 0u;
+        bool stalemate = false;
+        if (!acceptedInIteration)
+        {
+            // Every open node must have a verdict in this iteration that shares one reason; a
+            // node without a verdict keeps the stalemate from being declared.
+            std::string firstReason;
+            bool sameReason = true;
+            bool allHaveReason = true;
+            for (auto const & task : tasks)
+            {
+                if (m_graph.isNodeFrozen(task.nodeId))
+                {
+                    continue;
+                }
+                auto const it = verdictReasons.find(task.nodeId);
+                if (it == verdictReasons.end())
+                {
+                    allHaveReason = false;
+                    break;
+                }
+                if (firstReason.empty())
+                {
+                    firstReason = it->second;
+                }
+                else if (it->second != firstReason)
+                {
+                    sameReason = false;
+                    break;
+                }
+            }
+            stalemate = allHaveReason && sameReason && !firstReason.empty();
+        }
+        if (stalemate)
+        {
+            decision.decision = "complete";
+            decision.rationale =
+              "No iteration accepted a component and every open component repeats the same "
+              "failure reason";
+            if (result.error.empty())
+            {
+                result.error = "Design stalled: " + decision.rationale;
+            }
+        }
+
         bool const budgetLeft = iteration < std::max<std::size_t>(1, config.hardMaxIterations);
-        if (acceptedNodes < totalNodes && budgetLeft
+        if (acceptedNodes < totalNodes && budgetLeft && !stalemate
             && (config.maxTotalModelTurns == 0
                 || result.totalModelTurns < config.maxTotalModelTurns))
         {

@@ -8,6 +8,9 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
+#include <stdexcept>
+
 namespace gladius::agent::tests
 {
     namespace
@@ -304,5 +307,40 @@ namespace gladius::agent::tests
         ASSERT_EQ(featIt->dependsOn.size(), 2u);
         EXPECT_EQ(featIt->dependsOn[0], compA);
         EXPECT_EQ(featIt->dependsOn[1], compB);
+    }
+
+    TEST(DesignSession_Run, ProviderThrowsDuringRolePhase_SubtaskGateIsCleared)
+    {
+        // Arrange: a provider that blows up mid-run while the requirements phase gate is armed
+        struct ThrowingProvider final : IAiProvider
+        {
+            [[nodiscard]] std::string name() const override
+            {
+                return "throwing";
+            }
+
+            coro::task<CompletionResponse> complete(CompletionRequest const &,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                throw std::runtime_error{"provider exploded"};
+                co_return CompletionResponse{};
+            }
+        };
+
+        SessionHarness harness;
+        DesignSession session(harness.ctx, harness.graph, harness.todos, nullptr);
+        session.setProviderFactory([]() -> std::unique_ptr<IAiProvider>
+                                   { return std::make_unique<ThrowingProvider>(); });
+
+        // Act: the throw escapes runRolePhase and propagates through run()
+        EXPECT_THROW({ (void) session.run("Design a bracket",
+                                          DesignSessionConfig{},
+                                          io::CancellationToken{}); },
+                     std::runtime_error);
+
+        // Assert: the phase gate must not outlive the failed run, otherwise a later phase
+        // would be gated by the requirements criteria installed for the dead run
+        EXPECT_FALSE(static_cast<bool>(harness.ctx.subtaskGate));
     }
 } // namespace gladius::agent::tests

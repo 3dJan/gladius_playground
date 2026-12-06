@@ -105,6 +105,10 @@ namespace gladius::ui
         privacy.allowRawGeometry =
           m_configManager->getValue<bool>("AgentPrivacy", "allowRawGeometry", false);
         m_policy.setPrivacy(privacy);
+        m_remotePrivacyAcknowledged =
+          m_configManager->getValue<bool>("AgentPrivacy", "remoteAcknowledged", false);
+        m_remotePrivacyWarnedEndpoint =
+          m_configManager->getValue<std::string>("AgentPrivacy", "remoteWarnedEndpoint", "");
 
         m_limits.maxWallTime =
           wallTimeFromMinutes(m_configManager->getValue<int>(
@@ -387,6 +391,15 @@ namespace gladius::ui
               "Agent", "requestTimeoutSeconds", m_requestTimeoutSeconds);
             m_configManager->setValue<std::string>(
               "Agent", "cacheBreakpoints", m_cacheBreakpointMode);
+            auto privacyNow = m_policy.privacy();
+            m_configManager->setValue<bool>("AgentPrivacy", "allowConversationText", privacyNow.allowConversationText);
+            m_configManager->setValue<bool>("AgentPrivacy", "allowModelMetadata", privacyNow.allowModelMetadata);
+            m_configManager->setValue<bool>("AgentPrivacy", "allowValidationResults", privacyNow.allowValidationResults);
+            m_configManager->setValue<bool>("AgentPrivacy", "allowViewportImages", privacyNow.allowViewportImages);
+            m_configManager->setValue<bool>("AgentPrivacy", "allowReferenceImages", privacyNow.allowReferenceImages);
+            m_configManager->setValue<bool>("AgentPrivacy", "allowRawGeometry", privacyNow.allowRawGeometry);
+            m_configManager->setValue<bool>("AgentPrivacy", "remoteAcknowledged", m_remotePrivacyAcknowledged);
+            m_configManager->setValue<std::string>("AgentPrivacy", "remoteWarnedEndpoint", m_remotePrivacyWarnedEndpoint);
             m_configManager->setValue<std::string>(
               "Agent", "primaryReasoningEffort", agent::toString(m_primaryReasoningEffort));
             m_configManager->setValue<std::string>(

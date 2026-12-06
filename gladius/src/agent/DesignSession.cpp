@@ -303,6 +303,16 @@ namespace gladius::agent
         m_ctx.subtaskReports = 0;
         m_ctx.lastSubtaskSummary.clear();
         m_ctx.subtaskGate = {};
+        // RAII guard: the gate lambda captures `this` and reads the shared context; if the run
+        // throws, the raw assignment below would leave a dangling gate installed on m_ctx.
+        struct SubtaskGateGuard
+        {
+            design::DesignToolContext & ctx;
+            ~SubtaskGateGuard()
+            {
+                ctx.subtaskGate = {};
+            }
+        } const gateGuard{m_ctx};
         if (role == AgentRole::Requirements)
         {
             m_ctx.subtaskGate = [this]() { return requirementsPhaseGate(m_graph, m_todos); };

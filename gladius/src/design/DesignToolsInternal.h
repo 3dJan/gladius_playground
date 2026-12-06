@@ -221,6 +221,56 @@ namespace gladius::design::detail
      */
     [[nodiscard]] bool restorePreview(DesignToolContext & ctx, std::string & errorOut);
 
+    /**
+     * @brief RAII wrapper that restores the document root whenever it leaves scope.
+     * @details applyPreview/restorePreview is a two-step protocol; an exception or early return
+     *          between the two steps would leave the design document rendering the preview as if
+     *          it were the real design. This guard makes the restore unconditional.
+     */
+    class PreviewScope
+    {
+      public:
+        PreviewScope(DesignToolContext & ctx,
+                     std::string const & functionName,
+                     unsigned functionId,
+                     std::optional<std::array<float, 3>> minPoint,
+                     std::optional<std::array<float, 3>> maxPoint,
+                     std::string & errorOut)
+          : m_ctx(ctx)
+          , m_errorOut(errorOut)
+        {
+            m_applied = applyPreview(
+              ctx, functionName, functionId, std::move(minPoint), std::move(maxPoint), errorOut);
+        }
+
+        ~PreviewScope()
+        {
+            if (!m_applied)
+            {
+                return;
+            }
+            std::string restoreError;
+            if (!restorePreview(m_ctx, restoreError) && m_errorOut.empty())
+            {
+                m_errorOut = restoreError;
+            }
+        }
+
+        PreviewScope(PreviewScope const &) = delete;
+        PreviewScope & operator=(PreviewScope const &) = delete;
+
+        /// @brief True when the preview was applied successfully
+        [[nodiscard]] bool applied() const noexcept
+        {
+            return m_applied;
+        }
+
+      private:
+        DesignToolContext & m_ctx;
+        std::string & m_errorOut;
+        bool m_applied = false;
+    };
+
     /// @brief Advances DesignGraph::phase() if appropriate and notifies the UI immediately.
     void notifyDesignStateChanged(DesignToolContext & ctx,
                                                 std::optional<DesignPhase> targetPhase = std::nullopt);

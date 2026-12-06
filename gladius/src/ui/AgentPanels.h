@@ -318,6 +318,12 @@ namespace gladius::ui
         void renderWorkflowPanel();
         void renderConversationSection();
         void renderDiagnosticsSection();
+        /// @brief One-time warning shown before the first run against a remote (non-local)
+        ///        provider; acknowledged through AgentPrivacy/remoteAcknowledged
+        void renderRemotePrivacyWarning();
+        /// @brief Endpoints of the profiles the current run would use (primary + fallbacks,
+        ///        plus the legacy endpoint), used to detect remote providers
+        [[nodiscard]] std::vector<std::string> activeEndpointList() const;
         [[nodiscard]] std::string buildDeveloperTrace() const;
 
         /// @brief Everything the pinned panel footer needs, measured once per frame
@@ -536,6 +542,10 @@ namespace gladius::ui
         bool m_transcriptExpanded = false;
         bool m_activityLogExpanded = false;
         bool m_diagnosticsExpanded = false;
+        /// @brief True once the user dismissed the remote-provider privacy warning
+        bool m_remotePrivacyAcknowledged = false;
+        /// @brief Endpoint the warning was shown for; a switch to another remote endpoint re-arms it
+        std::string m_remotePrivacyWarnedEndpoint;
         std::size_t m_lastActivePhaseIndex = kWorkflowPhaseCount;
 
         bool m_followUpRequest = false;

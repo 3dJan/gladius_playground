@@ -1,14 +1,19 @@
 #include "agent/AgentLoop.h"
 #include "agent/KnowledgeStore.h"
 #include "agent/SkillLoader.h"
+#include "design/DesignTools.h"
 #include "agent/providers/FallbackProvider.h"
 #include "agent/trace/AgentTraceProfile.h"
 
 #include <filesystem>
 #include <gtest/gtest.h>
 #include <chrono>
+#include <cctype>
+#include <algorithm>
 #include <optional>
 #include <queue>
+#include <set>
+#include <string>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -1436,6 +1441,115 @@ namespace gladius::agent::tests
         EXPECT_TRUE(loader.findSkill("library-reuse").has_value());
         EXPECT_TRUE(loader.findSkill("morphological-design").has_value());
         EXPECT_FALSE(loader.summarizeForPrompt().empty());
+    }
+
+    namespace
+    {
+        /// @brief Design tool names that may appear inside backticks without naming a tool
+        std::set<std::string> const kSkillNonToolBackticks{"envelope",
+                                                           "in_name",
+                                                           "in_paramName",
+                                                           "main",
+                                                           "max",
+                                                           "min",
+                                                           "name"};
+
+        /// @brief Extracts every backtick-quoted token that looks like a tool reference
+        /// @details Tokens of the form `name` or `name(arguments)`; parenthesised arguments are
+        ///          stripped before the comparison against the registered tool names.
+        std::set<std::string> extractBacktickedTokens(std::string const & content)
+        {
+            std::set<std::string> names;
+            std::size_t pos = 0;
+            while ((pos = content.find('`', pos)) != std::string::npos)
+            {
+                auto const end = content.find('`', pos + 1);
+                if (end == std::string::npos)
+                {
+                    break;
+                }
+                std::string token = content.substr(pos + 1, end - pos - 1);
+                pos = end + 1;
+                // Keep only bare identifiers with an optional `(argument list)` tail; anything
+                // else (code snippets such as `vec3 name = ...;` or math like `min(a, b)`) is
+                // not a tool reference.
+                if (token.empty())
+                {
+                    continue;
+                }
+                std::size_t nameEnd = 0;
+                while (nameEnd < token.size()
+                       && (std::isalnum(static_cast<unsigned char>(token[nameEnd]))
+                           || token[nameEnd] == '_'))
+                {
+                    ++nameEnd;
+                }
+                // Accept only a bare identifier or `<identifier>(argument list)`
+                if (nameEnd == 0)
+                {
+                    continue;
+                }
+                if (nameEnd != token.size() && token[nameEnd] != '(')
+                {
+                    continue;
+                }
+                token = token.substr(0, nameEnd);
+                if (kSkillNonToolBackticks.count(token) == 0)
+                {
+                    names.insert(std::move(token));
+                }
+            }
+            return names;
+        }
+    } // namespace
+
+    TEST(SkillLoader, BuiltInSkills_MentionedTools_ExistOnFullDesignSurface)
+    {
+        // Arrange: the full design tool surface is the reference set the skills may assume
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        design::TodoStore todos;
+        agent::KnowledgeStore knowledge(
+          std::filesystem::temp_directory_path() / "gladius_skill_consistency_test.json");
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      transactions,
+                                      checkpoints,
+                                      nullptr,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      &knowledge};
+        // capture_viewport must stay registered so skills may reference it
+        ctx.captureViewport =
+          [](int, int, std::string const &, compute::ProjectionMode) -> coro::task<
+            design::ViewportCaptureResult>
+        { co_return design::ViewportCaptureResult{}; };
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::Full);
+
+        std::set<std::string> registered;
+        for (auto const & def : registry.definitions())
+        {
+            registered.insert(def.name);
+        }
+
+        // Act + Assert: every tool-like backtick token in every built-in skill resolves
+        SkillLoader loader;
+        for (auto const & skill : loader.skills())
+        {
+            for (auto const & name : extractBacktickedTokens(skill.content))
+            {
+                EXPECT_TRUE(registered.contains(name))
+                  << "Skill '" << skill.name << "' references unknown tool '" << name << "'";
+            }
+        }
     }
     TEST(AgentLoop, Run_RepeatedToolFailures_EscalatesToProblemSolverProvider)
     {

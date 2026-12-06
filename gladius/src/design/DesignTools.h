@@ -227,6 +227,9 @@ namespace gladius::design
         /// @brief Phase gate consulted by `report_subtask`: empty accepts, a message rejects
         /// @details The session owns phase completion criteria, so the tool asks it instead of
         ///          trusting the model's own judgement that the phase is done.
+        ///          Lifetime: a gate that captures surrounding state is installed for the
+        ///          duration of a single subtask run and cleared on every exit path; callers
+        ///          must keep whatever the gate captures alive until the gate is reset.
         std::function<std::string()> subtaskGate;
         /// @brief Ownership scope when a leaf works in the shared design document
         std::optional<ComponentScope> componentScope;

@@ -119,7 +119,8 @@ namespace gladius::agent::tests
 
         EXPECT_FALSE(result.completed);
         EXPECT_FALSE(result.error.empty());
-        EXPECT_EQ(result.subAgentRuns, 3u);
+        EXPECT_EQ(result.error.rfind("Design stalled:", 0), 0u) << result.error;
+        EXPECT_GT(result.subAgentRuns, 0u);
         EXPECT_FALSE(graph.isNodeFrozen(tyreId));
     }
 
@@ -466,6 +467,103 @@ namespace gladius::agent::tests
         std::string const after =
           ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
         EXPECT_EQ(after, before);
+    }
+
+    TEST(PreviewScope, LeavesScope_WhenValidationThrows_RestoresRoot)
+    {
+        // Arrange: same document and context as PreviewRestore.RootFunctionRoundTrips
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        ExpressionParser parser;
+        auto const applied = ProgramSnippetApplier::apply(
+          "// Function: node_1_leaf_shape (ID: 210)\n"
+          "float node_1_leaf_shape_210(vec3 pos) {\n  return length(pos) - 4.0;\n}\n",
+          *targetDoc.getAssembly(),
+          parser);
+        ASSERT_TRUE(applied.failed.empty()) << applied.failed.front().message;
+
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        design::TodoStore todos;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      tx,
+                                      checkpoints,
+                                      &targetDoc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      nullptr,
+                                      false,
+                                      0};
+        std::string const before =
+          ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+
+        // Act: apply through the scope guard, then abort like a failed validation would
+        {
+            std::string error;
+            design::detail::PreviewScope scope(
+              ctx, "node_1_leaf_shape", 210, std::nullopt, std::nullopt, error);
+            ASSERT_TRUE(scope.applied()) << error;
+            auto const during =
+              ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+            EXPECT_NE(during.find("node_1_leaf_shape_210"), std::string::npos);
+        }
+
+        // Assert: the destructor restored the root even without an explicit restore call
+        std::string const after =
+          ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+        EXPECT_EQ(after, before);
+    }
+
+    TEST(DesignOrchestrator_Stalemate, StopsAfterIterationWithoutProgressOrNewReason)
+    {
+        // Arrange: the leaf always reports success, but a scoped geometry gate can never pass on
+        // an empty document, so every attempt fails with the same deterministic reason.
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Wheel");
+        todos.addItem(
+          "Wheel checklist", "", {design::ChecklistEntry{.label = "Has volume",
+                                                          .kind = design::ChecklistKind::Geometry,
+                                                          .scopeNodeId = nodeId}});
+
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(
+          [](ComponentTask const & task,
+             std::size_t,
+             std::string const &,
+             design::DesignGraph &,
+             design::TodoStore &,
+             io::CancellationToken const &)
+          { return makePassingOutcome(task.nodeId); });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        cfg.runProductOwnerReview = false;
+        cfg.hardMaxIterations = 3;
+        cfg.maxRedesignsPerNode = 1; // One retry, then the iteration close sees the stalemate
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, cfg, cancellation);
+
+        // Assert: the run stops at iteration 1 instead of burning the remaining budget
+        ASSERT_EQ(result.iterations.size(), 1u);
+        EXPECT_EQ(result.iterations.back().decision, "complete");
+        EXPECT_NE(result.error.find("Design stalled"), std::string::npos) << result.error;
+        EXPECT_FALSE(result.completed);
+        EXPECT_FALSE(graph.isNodeFrozen(nodeId));
     }
 
     TEST(DesignOrchestrator_Iterations, RecordsOneIterationAndCompletes)
