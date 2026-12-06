@@ -539,9 +539,20 @@ namespace gladius
                     }
                     return result;
                 }
+                std::string hint;
+                if (cleanStmt.find("if") != std::string::npos
+                    || cleanStmt.find("for") != std::string::npos
+                    || cleanStmt.find("while") != std::string::npos
+                    || cleanStmt.find('{') != std::string::npos)
+                {
+                    hint =
+                      ". The snippet language has no statements or control flow: write pure SDF "
+                      "expressions, put repeated work in helper functions, and use min/max/clamp "
+                      "instead of if, mod()/finiteRepetition() instead of loops";
+                }
                 throw std::runtime_error(
                   "Unrecognized statement (not an assignment, return, or single expression): '" +
-                  cleanStmt + "'");
+                  cleanStmt + "'" + hint);
             }
         }
 

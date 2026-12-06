@@ -1,7 +1,12 @@
 #include "DesignToolsInternal.h"
 
+#include "AgentToolOutput.h"
+#include "MainComposition.h"
 #include "Renderability.h"
 #include "../Document.h"
+#include "../ExpressionToGraphConverter.h"
+#include "../io/3mf/ResourceIdUtil.h"
+#include "../io/3mf/VolumetricScaffold.h"
 #include "../ExpressionParser.h"
 #include "../ProgramSnippetApplier.h"
 #include "../nodes/Assembly.h"
@@ -12,6 +17,7 @@
 #include <cmath>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string_view>
 
@@ -621,6 +627,185 @@ namespace gladius::design::detail
         return out;
     }
 
+    namespace
+    {
+        /// @brief One `// Function: name (ID: n)` header found in a snippet
+        struct SnippetHeader
+        {
+            std::size_t lineStart = 0;
+            std::size_t lineEnd = 0;
+            std::string name;
+            unsigned id = 0;
+        };
+
+        [[nodiscard]] std::vector<SnippetHeader> findHeaders(std::string const & snippet)
+        {
+            std::vector<SnippetHeader> headers;
+            std::size_t lineStart = 0;
+            while (lineStart < snippet.size())
+            {
+                auto const lineEnd = snippet.find('\n', lineStart);
+                std::string const line = snippet.substr(
+                  lineStart, lineEnd == std::string::npos ? std::string::npos : lineEnd - lineStart);
+                constexpr std::string_view marker = "// Function: ";
+                if (line.rfind(marker, 0) == 0)
+                {
+                    SnippetHeader header;
+                    header.lineStart = lineStart;
+                    header.lineEnd = lineEnd == std::string::npos ? snippet.size() : lineEnd;
+                    std::string const rest = line.substr(marker.size());
+                    auto const idPos = rest.rfind(" (ID: ");
+                    if (idPos == std::string::npos)
+                    {
+                        header.name = rest;
+                    }
+                    else
+                    {
+                        header.name = rest.substr(0, idPos);
+                        try
+                        {
+                            header.id = static_cast<unsigned>(
+                              std::stoul(rest.substr(idPos + 6)));
+                        }
+                        catch (std::exception const &)
+                        {
+                            header.id = 0;
+                        }
+                    }
+                    headers.push_back(std::move(header));
+                }
+                if (lineEnd == std::string::npos)
+                {
+                    break;
+                }
+                lineStart = lineEnd + 1;
+            }
+            return headers;
+        }
+
+        /// @brief True when `c` can be part of an identifier
+        [[nodiscard]] bool isIdentifierChar(char c)
+        {
+            return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+        }
+
+        /// @brief Replace every call `from(` that is not already part of a longer identifier
+        void replaceCalls(std::string & text, std::string const & from, std::string const & to)
+        {
+            std::size_t cursor = 0;
+            while ((cursor = text.find(from + "(", cursor)) != std::string::npos)
+            {
+                bool const qualified =
+                  cursor > 0 && isIdentifierChar(text[cursor - 1]);
+                if (!qualified)
+                {
+                    text.replace(cursor, from.size(), to);
+                    cursor += to.size();
+                }
+                else
+                {
+                    cursor += from.size();
+                }
+            }
+        }
+    } // namespace
+
+    std::string normalizeScopedSnippet(DesignToolContext & ctx, std::string const & snippet)
+    {
+        if (!ctx.componentScope.has_value() || ctx.componentScope->namespacePrefix.empty()
+            || ctx.document == nullptr || ctx.document->getAssembly() == nullptr)
+        {
+            return snippet;
+        }
+        std::string const & prefix = ctx.componentScope->namespacePrefix;
+        auto const assembly = ctx.document->getAssembly();
+
+        std::map<std::string, unsigned> idByName;
+        std::map<unsigned, std::string> nameById;
+        unsigned maxId = 0;
+        for (auto const & [fid, model] : assembly->getFunctions())
+        {
+            maxId = std::max(maxId, static_cast<unsigned>(fid));
+            if (!model)
+            {
+                continue;
+            }
+            auto const name = model->getDisplayName().value_or("");
+            if (name.empty())
+            {
+                continue;
+            }
+            nameById[fid] = name;
+            auto const it = idByName.find(name);
+            if (it == idByName.end() || fid > it->second)
+            {
+                idByName[name] = fid;
+            }
+        }
+
+        auto headers = findHeaders(snippet);
+        if (headers.empty())
+        {
+            return snippet;
+        }
+
+        std::string out = snippet;
+        std::map<std::string, unsigned> remapByName;
+        struct Remap
+        {
+            std::string name;
+            unsigned from = 0;
+            unsigned to = 0;
+        };
+        std::vector<Remap> remaps;
+        for (auto const & header : headers)
+        {
+            if (header.name.empty() || header.name == "main")
+            {
+                continue;
+            }
+            if (header.name.rfind(prefix, 0) != 0)
+            {
+                continue;
+            }
+            unsigned target = header.id;
+            if (auto const existing = idByName.find(header.name); existing != idByName.end())
+            {
+                target = existing->second;
+            }
+            else if (header.id == 0 || nameById.contains(header.id))
+            {
+                target = ++maxId;
+            }
+            remapByName[header.name] = target;
+            if (target != header.id)
+            {
+                remaps.push_back({header.name, header.id, target});
+                std::string const oldHeader =
+                  "// Function: " + header.name + " (ID: " + std::to_string(header.id) + ")";
+                std::string const newHeader =
+                  "// Function: " + header.name + " (ID: " + std::to_string(target) + ")";
+                auto const pos = out.find(oldHeader);
+                if (pos != std::string::npos)
+                {
+                    out.replace(pos, oldHeader.size(), newHeader);
+                }
+            }
+        }
+        for (auto const & remap : remaps)
+        {
+            if (remap.from != 0)
+            {
+                replaceCalls(out, remap.name + "_" + std::to_string(remap.from), remap.name);
+            }
+        }
+        for (auto const & [name, target] : remapByName)
+        {
+            replaceCalls(out, name, name + "_" + std::to_string(target));
+        }
+        return out;
+    }
+
     std::string componentNamespace(DesignGraph const & graph,
                                    std::string const & nodeId,
                                    std::string const & nodeName)
@@ -657,6 +842,164 @@ namespace gladius::design::detail
         return "node_" + std::to_string(index) + "_" + slug;
     }
 
+    namespace
+    {
+        /// @brief Wire the level set/domain to the root function at the given corners
+        bool wirePreviewDomain(DesignToolContext & ctx,
+                               std::array<float, 3> const & minPoint,
+                               std::array<float, 3> const & maxPoint,
+                               std::string & errorOut)
+        {
+            if (ctx.document == nullptr || ctx.document->getAssembly() == nullptr)
+            {
+                errorOut = "No active document";
+                return false;
+            }
+            auto const facts = collectRenderabilityFacts(ctx.document);
+            if (facts.rootFunctionId == 0)
+            {
+                errorOut = "The previewed function is not consumed by the root output";
+                return false;
+            }
+            auto const assemblyToken = ctx.document->waitForAssemblyToken();
+            auto const model = ctx.document->get3mfModel();
+            if (!model)
+            {
+                errorOut = "No 3MF model available";
+                return false;
+            }
+            auto function = io::findFunctionResource(
+              model, static_cast<ResourceId>(facts.rootFunctionId));
+            std::string const channel =
+              functionGeometryChannel(*ctx.document->getAssembly(), facts.rootFunctionId);
+            if (!function || channel.empty())
+            {
+                errorOut = "The previewed function has no scalar geometry output";
+                return false;
+            }
+            (void) io::reconcileVolumetricOutputChain(model,
+                                                      function,
+                                                      minPoint,
+                                                      maxPoint,
+                                                      ctx.document->getSharedLogger(),
+                                                      /*replaceDomain=*/true,
+                                                      channel);
+            ctx.document->updateDocumentFrom3mfModel();
+            ctx.document->rebuildResourceDependencyGraph();
+            ctx.document->refreshModelBlocking();
+            ctx.document->markFileAsChanged();
+            ctx.document->signalStructuralEdit();
+            ctx.cache.invalidate();
+            return true;
+        }
+        /// @brief Reads the current level-set domain box; false when there is none
+        bool readLevelSetDomain(Lib3MF::PModel const & model,
+                                std::array<float, 3> & minPoint,
+                                std::array<float, 3> & maxPoint)
+        {
+            if (!model)
+            {
+                return false;
+            }
+            auto iter = model->GetResources();
+            while (iter->MoveNext())
+            {
+                auto const levelSet =
+                  std::dynamic_pointer_cast<Lib3MF::CLevelSet>(iter->GetCurrent());
+                if (!levelSet)
+                {
+                    continue;
+                }
+                auto const mesh = levelSet->GetMesh();
+                if (!mesh)
+                {
+                    continue;
+                }
+                std::vector<Lib3MF::sPosition> vertices;
+                mesh->GetVertices(vertices);
+                if (vertices.empty())
+                {
+                    continue;
+                }
+                minPoint = {vertices.front().m_Coordinates[0],
+                            vertices.front().m_Coordinates[1],
+                            vertices.front().m_Coordinates[2]};
+                maxPoint = minPoint;
+                for (auto const & vertex : vertices)
+                {
+                    for (std::size_t axis = 0; axis < 3; ++axis)
+                    {
+                        minPoint[axis] = std::min(minPoint[axis], vertex.m_Coordinates[axis]);
+                        maxPoint[axis] = std::max(maxPoint[axis], vertex.m_Coordinates[axis]);
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+    } // namespace
+
+    bool applyPreview(DesignToolContext & ctx,
+                      std::string const & functionName,
+                      unsigned functionId,
+                      std::optional<std::array<float, 3>> minPoint,
+                      std::optional<std::array<float, 3>> maxPoint,
+                      std::string & errorOut)
+    {
+        if (ctx.document == nullptr || ctx.document->getAssembly() == nullptr)
+        {
+            errorOut = "No active document";
+            return false;
+        }
+        if (!ctx.previewGuard.active)
+        {
+            auto const token = ctx.document->waitForAssemblyToken();
+            std::string const listing =
+              ExpressionToGraphConverter::convertProgramToSnippet(*ctx.document->getAssembly());
+            ctx.previewGuard.mainSnippet =
+              agent_tool_output::filterProgramListing(listing, {"main"});
+            ctx.previewGuard.active = true;
+        }
+        ComposedComponent component;
+        component.functionName = functionName;
+        component.functionId = functionId;
+        if (!composeMain3FromInterfaces(*ctx.document, {component}, errorOut))
+        {
+            return false;
+        }
+        if (minPoint.has_value() && maxPoint.has_value())
+        {
+            if (!ctx.previewGuard.hasDomain)
+            {
+                // Save the domain the document had before the preview, so restore returns to it
+                // rather than leaving the preview's probe box behind.
+                std::array<float, 3> originalMin{};
+                std::array<float, 3> originalMax{};
+                if (readLevelSetDomain(ctx.document->get3mfModel(), originalMin, originalMax))
+                {
+                    ctx.previewGuard.hasDomain = true;
+                    ctx.previewGuard.minPoint = originalMin;
+                    ctx.previewGuard.maxPoint = originalMax;
+                }
+            }
+            if (!wirePreviewDomain(ctx, *minPoint, *maxPoint, errorOut))
+            {
+                return false;
+            }
+        }
+        ctx.document->update3mfModel();
+        ctx.document->rebuildResourceDependencyGraph();
+        ctx.document->refreshModelBlocking();
+        ctx.document->markFileAsChanged();
+        ctx.document->signalStructuralEdit();
+        ctx.cache.invalidate();
+        if (ctx.onDocumentModified)
+        {
+            ctx.onDocumentModified();
+        }
+        return true;
+    }
+
     bool restorePreview(DesignToolContext & ctx, std::string & errorOut)
     {
         if (!ctx.previewGuard.active)
@@ -684,6 +1027,12 @@ namespace gladius::design::detail
         ctx.document->update3mfModel();
         ctx.document->rebuildResourceDependencyGraph();
         ctx.document->refreshModelBlocking();
+        if (ctx.previewGuard.hasDomain)
+        {
+            std::string domainError;
+            (void) wirePreviewDomain(
+              ctx, ctx.previewGuard.minPoint, ctx.previewGuard.maxPoint, domainError);
+        }
         ctx.document->markFileAsChanged();
         ctx.document->signalStructuralEdit();
         ctx.cache.invalidate();

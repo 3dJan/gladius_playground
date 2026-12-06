@@ -483,6 +483,7 @@ namespace gladius::design::detail
                       return {{"success", false}, {"error", scopeError}};
                   }
               }
+              std::string const scopedSnippet = normalizeScopedSnippet(ctx, snippet);
               try
               {
                   std::string normalizedSnippet;
@@ -492,7 +493,7 @@ namespace gladius::design::detail
                       auto const token = ctx.document->waitForAssemblyToken();
                       auto assembly = ctx.document->getAssembly();
                       ExpressionParser parser;
-                      auto report = ProgramSnippetApplier::apply(snippet, *assembly, parser);
+                      auto report = ProgramSnippetApplier::apply(scopedSnippet, *assembly, parser);
                       if (!report.failed.empty())
                       {
                           // A call written without its id is a mechanical mistake; qualify it and
@@ -503,8 +504,8 @@ namespace gladius::design::detail
                           {
                               messages.push_back(f.message);
                           }
-                          std::string const qualified = autoQualifyCalls(snippet, messages);
-                          if (qualified != snippet)
+                          std::string const qualified = autoQualifyCalls(scopedSnippet, messages);
+                          if (qualified != scopedSnippet)
                           {
                               report = ProgramSnippetApplier::apply(qualified, *assembly, parser);
                           }
@@ -539,6 +540,15 @@ namespace gladius::design::detail
                       for (auto const & parsed : report.parsed)
                       {
                           appliedNames.push_back(parsed.displayName);
+                          if (ctx.componentScope.has_value() && parsed.resourceId != 0)
+                          {
+                              auto & owned = ctx.componentScope->ownedFunctionIds;
+                              if (std::find(owned.begin(), owned.end(), parsed.resourceId)
+                                  == owned.end())
+                              {
+                                  owned.push_back(parsed.resourceId);
+                              }
+                          }
                       }
                       normalizedSnippet =
                         ExpressionToGraphConverter::convertProgramToSnippet(*assembly);
@@ -640,6 +650,7 @@ namespace gladius::design::detail
                       {
                           co_return {{"success", false}, {"error", scopeError}};
                       }
+                      part = normalizeScopedSnippet(ctx, part);
                   }
                   else if (entry.is_object() && entry.contains("snippet")
                            && entry["snippet"].is_string())
@@ -1029,77 +1040,31 @@ namespace gladius::design::detail
                                           + "') or functions that already existed in the document."}};
                   }
               }
-              if (!ctx.previewGuard.active)
+              std::optional<std::array<float, 3>> minPoint;
+              std::optional<std::array<float, 3>> maxPoint;
+              if (args.contains("minPoint") || args.contains("maxPoint"))
               {
-                  auto const token = ctx.document->waitForAssemblyToken();
-                  std::string const listing =
-                    ExpressionToGraphConverter::convertProgramToSnippet(
-                      *ctx.document->getAssembly());
-                  ctx.previewGuard.mainSnippet =
-                    agent_tool_output::filterProgramListing(listing, {"main"});
-                  ctx.previewGuard.active = true;
-              }
-              std::string composeError;
-              if (!composeMain3Union(*ctx.document, {functionName}, composeError))
-              {
-                  return {{"success", false}, {"error", composeError}};
-              }
-
-              bool const setDomain = args.contains("minPoint") || args.contains("maxPoint");
-              if (setDomain)
-              {
-                  std::array<float, 3> minPoint{-kDefaultDomainHalfExtent,
+                  std::array<float, 3> minValue{-kDefaultDomainHalfExtent,
                                                 -kDefaultDomainHalfExtent,
                                                 -kDefaultDomainHalfExtent};
-                  std::array<float, 3> maxPoint{kDefaultDomainHalfExtent,
+                  std::array<float, 3> maxValue{kDefaultDomainHalfExtent,
                                                 kDefaultDomainHalfExtent,
                                                 kDefaultDomainHalfExtent};
-                  if (!readDomainPoint(args, "minPoint", minPoint)
-                      || !readDomainPoint(args, "maxPoint", maxPoint))
+                  if (!readDomainPoint(args, "minPoint", minValue)
+                      || !readDomainPoint(args, "maxPoint", maxValue))
                   {
                       return {{"success", false},
                               {"error", "minPoint and maxPoint must be [x,y,z] number arrays"}};
                   }
-                  auto const facts = collectRenderabilityFacts(ctx.document);
-                  [&]()
-                  {
-                      auto const assemblyToken = ctx.document->waitForAssemblyToken();
-                      auto const model = ctx.document->get3mfModel();
-                      if (!model || facts.rootFunctionId == 0)
-                      {
-                          return;
-                      }
-                      auto function = io::findFunctionResource(
-                        model, static_cast<ResourceId>(facts.rootFunctionId));
-                      std::string const channel = functionGeometryChannel(
-                        *ctx.document->getAssembly(), facts.rootFunctionId);
-                      if (function && !channel.empty())
-                      {
-                          (void) io::reconcileVolumetricOutputChain(model,
-                                                                   function,
-                                                                   minPoint,
-                                                                   maxPoint,
-                                                                   ctx.document->getSharedLogger(),
-                                                                   /*replaceDomain=*/true,
-                                                                   channel);
-                      }
-                  }();
-                  ctx.previewGuard.hasDomain = true;
-                  ctx.previewGuard.minPoint = minPoint;
-                  ctx.previewGuard.maxPoint = maxPoint;
-                  ctx.document->updateDocumentFrom3mfModel();
-                  ctx.document->rebuildResourceDependencyGraph();
-                  ctx.document->refreshModelBlocking();
-                  ctx.document->markFileAsChanged();
-                  ctx.document->signalStructuralEdit();
-                  ctx.cache.invalidate();
+                  minPoint = minValue;
+                  maxPoint = maxValue;
               }
-
-              auto const facts = collectRenderabilityFacts(ctx.document);
-              if (ctx.onDocumentModified)
+              std::string previewError;
+              if (!applyPreview(ctx, functionName, 0, minPoint, maxPoint, previewError))
               {
-                  ctx.onDocumentModified();
+                  return {{"success", false}, {"error", previewError}};
               }
+              auto const facts = collectRenderabilityFacts(ctx.document);
               return {{"success", true},
                       {"previewing", functionName},
                       {"rootFunctionId", facts.rootFunctionId},

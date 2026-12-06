@@ -11,6 +11,11 @@ namespace gladius::design
     ///          capped instead of trusting an arbitrarily large interface number.
     inline constexpr double kMaxDesignDomainHalfExtentMm = 500.0;
 
+    /// @brief Domain used when no interface envelope is declared, in millimetres
+    /// @details Large enough for typical parts (the probe domain is far larger), so a missing
+    ///          envelope cannot silently clip the geometry the agent is inspecting.
+    inline constexpr double kDefaultDesignHalfExtentMm = 200.0;
+
     /// @brief Margin factor applied to the envelope half extent to leave headroom for probes
     inline constexpr double kDesignDomainMargin = 1.2;
 

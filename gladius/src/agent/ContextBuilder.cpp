@@ -330,7 +330,11 @@ namespace gladius::agent
                    "minPoint/maxPoint\n"
                    "  from the envelope to preview_component so probes are not clipped.\n"
                    "- Report what you produced against each requirement and stop. Do not touch "
-                   "other nodes.\n";
+                   "other nodes.\n"
+                   "- The language is a pure expression subset: no statements, no if/for/while, "
+                   "no vec3 locals. Express repetition with mod() or finiteRepetition(), "
+                   "conditionals with min/max/clamp, and split complex shapes into helper "
+                   "functions.\n";
             break;
         case AgentRole::ProductOwner:
             out += "ROLE - PRODUCT OWNER (SCRUM):\n"

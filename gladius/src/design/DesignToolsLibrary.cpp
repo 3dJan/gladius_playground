@@ -210,8 +210,29 @@ namespace gladius::design::detail
               }
               if (entryPath.empty())
               {
-                  return {{"success", false},
-                          {"error", "Library item not found: " + category + "/" + name}};
+                  std::string suggestionText;
+                  if (ctx.libraryIndex != nullptr)
+                  {
+                      auto const hits = ctx.libraryIndex->search(name, category, 0, 4);
+                      for (auto const & hit : hits.items)
+                      {
+                          if (!suggestionText.empty())
+                          {
+                              suggestionText += ", ";
+                          }
+                          suggestionText += hit.entry.category + "/" + hit.entry.name;
+                      }
+                  }
+                  std::string message = "Library item not found: " + category + "/" + name;
+                  if (!suggestionText.empty())
+                  {
+                      message += ". Closest matches: " + suggestionText;
+                  }
+                  else
+                  {
+                      message += ". Call search_library_items first to discover available entries";
+                  }
+                  return {{"success", false}, {"error", std::move(message)}};
               }
 
               try

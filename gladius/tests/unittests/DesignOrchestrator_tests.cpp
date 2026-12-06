@@ -346,6 +346,64 @@ namespace gladius::agent::tests
         EXPECT_EQ(fixed.find("helper(pos)"), std::string::npos);
     }
 
+    TEST(NormalizeScopedSnippet, ReusesExistingIdAndAvoidsForeignId)
+    {
+        // Arrange: a document with an existing namespaced function and a template function
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        ExpressionParser parser;
+        auto const applied = ProgramSnippetApplier::apply(
+          "// Function: node_1_leaf_body (ID: 220)\n"
+          "float node_1_leaf_body_220(vec3 pos) {\n  return length(pos) - 3.0;\n}\n",
+          *targetDoc.getAssembly(),
+          parser);
+        ASSERT_TRUE(applied.failed.empty()) << applied.failed.front().message;
+
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        design::TodoStore todos;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      tx,
+                                      checkpoints,
+                                      &targetDoc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      nullptr,
+                                      false,
+                                      0};
+        design::ComponentScope scope;
+        scope.nodeId = "node_1";
+        scope.namespacePrefix = "node_1_leaf";
+        ctx.componentScope = scope;
+
+        // Act 1: a retry names the same function under a fresh id -> the existing id is reused
+        std::string const retried =
+          design::detail::normalizeScopedSnippet(ctx,
+                                                 "// Function: node_1_leaf_body (ID: 999)\n"
+                                                 "float node_1_leaf_body_999(vec3 pos) {\n"
+                                                 "  return length(pos) - 4.0;\n}\n");
+        EXPECT_NE(retried.find("node_1_leaf_body (ID: 220)"), std::string::npos);
+        EXPECT_NE(retried.find("node_1_leaf_body_220(vec3 pos)"), std::string::npos);
+
+        // Act 2: a guessed id that belongs to a template function is remapped, never clobbered
+        std::string const foreign =
+          design::detail::normalizeScopedSnippet(ctx,
+                                                 "// Function: node_1_leaf_studs (ID: 4)\n"
+                                                 "float node_1_leaf_studs_4(vec3 pos) {\n"
+                                                 "  return length(pos) - 1.0;\n}\n");
+        EXPECT_EQ(foreign.find("node_1_leaf_studs (ID: 4)"), std::string::npos);
+        EXPECT_NE(foreign.find("node_1_leaf_studs (ID: "), std::string::npos);
+    }
+
     TEST(PreviewRestore, RootFunctionRoundTrips)
     {
         // Arrange

@@ -83,7 +83,9 @@ namespace gladius::design
         }
         if (dimensions.empty())
         {
-            return kDomainHalfExtentMm;
+            // Without a declared envelope, keep a generous nominal domain: the design probe
+            // domain is much larger, and a 50 mm default silently clips any larger part.
+            return kDefaultDesignHalfExtentMm;
         }
         double const largest = *std::max_element(dimensions.begin(), dimensions.end());
         double const halfExtent = largest * 0.5 * kDesignDomainMargin;

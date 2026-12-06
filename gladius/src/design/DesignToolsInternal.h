@@ -183,10 +183,35 @@ namespace gladius::design::detail
     [[nodiscard]] std::string autoQualifyCalls(std::string const & snippet,
                                                std::vector<std::string> const & errorMessages);
 
+    /**
+     * @brief Resolves the ids of a scoped snippet against the document before it is applied.
+     * @details A leaf reasons in names, but the document identifies functions by id. Without this
+     *          step a retry re-creates `node_2_body_block` under a fresh id instead of editing the
+     *          one it wrote last time, and a guessed id can overwrite a template function. Existing
+     *          names in the leaf namespace are reused, and an id that already belongs to another
+     *          function is remapped to a fresh one; every call in the snippet follows the remap.
+     */
+    [[nodiscard]] std::string normalizeScopedSnippet(DesignToolContext & ctx,
+                                                      std::string const & snippet);
+
     /// @brief Namespace prefix of a node: `node_<n>_<slug>`
     [[nodiscard]] std::string componentNamespace(DesignGraph const & graph,
                                                  std::string const & nodeId,
                                                  std::string const & nodeName);
+
+    /**
+     * @brief Renders one function as the root output, saving the previous root and domain.
+     * @details Used by the `preview_component` tool and by the orchestrator's scoped validation:
+     *          measuring the leaf function alone instead of whatever the composed design happens
+     *          to be. Optional domain corners are wired through the same output-chain path the
+     *          ensure_output_chain tool uses.
+     */
+    [[nodiscard]] bool applyPreview(DesignToolContext & ctx,
+                                   std::string const & functionName,
+                                   unsigned functionId,
+                                   std::optional<std::array<float, 3>> minPoint,
+                                   std::optional<std::array<float, 3>> maxPoint,
+                                   std::string & errorOut);
 
     /**
      * @brief Restores the root function and domain saved by `preview_component`.

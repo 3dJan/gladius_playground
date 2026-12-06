@@ -792,7 +792,7 @@ namespace gladius::agent
             outcome.report = it->second;
         }
 
-        std::string const componentFunctionName = [&]()
+        std::string componentFunctionName = [&]()
         {
             if (auto const active = m_graph.activeConfiguration())
             {
@@ -807,12 +807,91 @@ namespace gladius::agent
             }
             return std::string{};
         }();
+        std::string const prefix = ctx.componentScope.has_value()
+                                     ? ctx.componentScope->namespacePrefix
+                                     : std::string{};
+        unsigned primaryId = 0;
+        std::vector<unsigned> helperIds;
+        if (m_targetDocument->getAssembly() != nullptr && !prefix.empty())
+        {
+            // Names are not unique: a retry can leave several copies. The id written by the
+            // latest apply is the one the agent means, so resolve through the scope's list
+            // (newest first) instead of taking whichever copy the map iterates first.
+            auto const & owned = ctx.componentScope->ownedFunctionIds;
+            for (auto it = owned.rbegin(); it != owned.rend() && primaryId == 0; ++it)
+            {
+                if (auto const model = m_targetDocument->getAssembly()->findModel(*it);
+                    model && model->getDisplayName().value_or("") == componentFunctionName)
+                {
+                    primaryId = *it;
+                }
+            }
+            for (auto const & [fid, model] : m_targetDocument->getAssembly()->getFunctions())
+            {
+                if (!model || fid == 0)
+                {
+                    continue;
+                }
+                std::string const name = model->getDisplayName().value_or("");
+                if (name.rfind(prefix, 0) != 0 || fid == primaryId)
+                {
+                    continue;
+                }
+                if (name == componentFunctionName && primaryId < fid)
+                {
+                    primaryId = fid;
+                }
+                else
+                {
+                    helperIds.push_back(fid);
+                }
+            }
+        }
+        if (componentFunctionName.empty() && primaryId != 0)
+        {
+            // A node without a selected variant still has authored geometry; name it by the
+            // function the leaf actually wrote so it can be composed.
+            if (auto const model = m_targetDocument->getAssembly()->findModel(primaryId); model)
+            {
+                componentFunctionName = model->getDisplayName().value_or("");
+            }
+        }
+        outcome.importedFunctionName = componentFunctionName;
+        (void) m_graph.setNodeFunctionIdentity(task.nodeId, prefix, primaryId, helperIds);
+
+        // Validate the component in isolation: preview it as the root output over the design
+        // envelope, measure, then restore. Measuring the composed design instead would mix in
+        // other components' geometry (and could lock a bad one in forever).
         double const designHalfExtent = design::designDomainHalfExtent(m_graph);
-        outcome.componentValidation = design::validateComponentDocument(
-          *m_targetDocument,
-          task.maxFlatNodes,
-          designHalfExtent,
-          /*includeBounds=*/m_runtime != nullptr);
+        auto const halfExtent = static_cast<float>(designHalfExtent);
+        std::array<float, 3> const domainMin{-halfExtent, -halfExtent, -halfExtent};
+        std::array<float, 3> const domainMax{halfExtent, halfExtent, halfExtent};
+        bool previewed = false;
+        if (primaryId != 0 && !componentFunctionName.empty())
+        {
+            std::string previewError;
+            if (design::detail::applyPreview(ctx,
+                                             componentFunctionName,
+                                             primaryId,
+                                             domainMin,
+                                             domainMax,
+                                             previewError))
+            {
+                previewed = true;
+            }
+            else
+            {
+                outcome.componentValidation.error = previewError;
+            }
+        }
+        if (previewed || primaryId == 0)
+        {
+            outcome.componentValidation = design::validateComponentDocument(
+              *m_targetDocument,
+              task.maxFlatNodes,
+              designHalfExtent,
+              /*includeBounds=*/m_runtime != nullptr);
+        }
         if (outcome.componentValidation.passed)
         {
             if (auto const activeConfiguration = m_graph.activeConfiguration();
@@ -897,42 +976,13 @@ namespace gladius::agent
                                                       planeIntersectionEvaluator));
             }
         }
-        if (outcome.componentValidation.passed)
+        if (previewed)
         {
-            // The leaf authored its function directly in the design document. Record the ids it
-            // owns so composition and later iterations resolve them by identity, never by a
-            // display name that several functions can share.
-            outcome.importedFunctionName = componentFunctionName;
-            unsigned primaryId = 0;
-            std::vector<unsigned> helperIds;
-            std::string const prefix = ctx.componentScope.has_value()
-                                         ? ctx.componentScope->namespacePrefix
-                                         : std::string{};
-            if (m_targetDocument->getAssembly() != nullptr && !prefix.empty())
+            std::string restoreError;
+            if (!design::detail::restorePreview(ctx, restoreError) && outcome.error.empty())
             {
-                for (auto const & [fid, model] : m_targetDocument->getAssembly()->getFunctions())
-                {
-                    if (!model || fid == 0)
-                    {
-                        continue;
-                    }
-                    std::string const name = model->getDisplayName().value_or("");
-                    if (name.rfind(prefix, 0) != 0)
-                    {
-                        continue;
-                    }
-                    if (name == componentFunctionName && primaryId == 0)
-                    {
-                        primaryId = fid;
-                    }
-                    else
-                    {
-                        helperIds.push_back(fid);
-                    }
-                }
+                outcome.error = restoreError;
             }
-            (void) m_graph.setNodeFunctionIdentity(
-              task.nodeId, prefix, primaryId, helperIds);
         }
         return outcome;
     }
@@ -1257,6 +1307,17 @@ namespace gladius::agent
             }
             result.verdicts[nodeId] = verdict;
             verdictReasons[nodeId] = verdict.passed ? "accepted" : verdict.reason;
+            if (!verdict.passed && m_targetDocument != nullptr)
+            {
+                if (auto const logger = m_targetDocument->getSharedLogger(); logger)
+                {
+                    logger->addEvent({fmt::format("Component '{}' attempt {} failed review: {}",
+                                                  nodeId,
+                                                  attempt + 1,
+                                                  verdict.reason),
+                                      events::Severity::Warning});
+                }
+            }
 
             if (verdict.passed)
             {
@@ -1327,6 +1388,19 @@ namespace gladius::agent
                     return result;
                 }
                 continue;
+            }
+
+            // A validated component is already visible work: compose it provisionally so the
+            // design document shows the best result so far even while the owner still asks for
+            // refinement. Acceptance (freezing) stays reserved for a passed review.
+            if (outcome.componentValidation.passed && !outcome.importedFunctionName.empty())
+            {
+                functionByNode[nodeId] = outcome.importedFunctionName;
+                if (auto const composeError = composeMainFromFrozen(); !composeError.empty())
+                {
+                    result.error = composeError;
+                    return result;
+                }
             }
 
             // Strictly-better progress guard on retries: if a redesign did not improve gate count,

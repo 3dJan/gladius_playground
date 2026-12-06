@@ -423,14 +423,23 @@ namespace gladius::agent
             session.decompositionTurns = outcome.modelTurns;
             session.decompositionToolCalls = outcome.toolCalls;
             session.decompositionUsage = outcome.usage;
-            if (!outcome.completed)
+            // Scrum degradation: a partial tree is still workable. The product-owner review of
+            // the first iteration fills missing interfaces and checklist entries, so a planning
+            // phase that ran out of budget must not throw away the geometry pass.
+            bool const hasLeaves = std::any_of(
+              m_graph.nodes().begin(), m_graph.nodes().end(), [](auto const & entry)
+              { return entry.second.children.empty()
+                       && (entry.second.type == design::DesignNodeType::Component
+                           || entry.second.type == design::DesignNodeType::Function
+                           || entry.second.type == design::DesignNodeType::Feature); });
+            if (!outcome.completed && !hasLeaves)
             {
                 session.error = outcome.error.empty() ? "Decomposition phase did not complete"
                                                       : outcome.error;
                 return session;
             }
             if (auto const gateError = decompositionPhaseGate(m_graph, m_todos);
-                !gateError.empty())
+                !gateError.empty() && (outcome.completed || !hasLeaves))
             {
                 session.error = gateError;
                 return session;
