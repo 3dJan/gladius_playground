@@ -3436,36 +3436,41 @@ namespace gladius
             co_return std::nullopt;
         }
 
-        auto assemblyToken = waitForAssemblyToken();
-        updateFlatAssembly();
-        auto const flatAssembly = getFlatAssembly();
-        if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+        std::shared_ptr<const compute::RenderSceneSnapshot> boundsSnapshot;
+        std::uint64_t generation = 1u;
+        compute::RenderFreshnessStamp freshness{};
         {
-            co_return std::nullopt;
-        }
+            auto assemblyToken = waitForAssemblyToken();
+            updateFlatAssembly();
+            auto const flatAssembly = getFlatAssembly();
+            if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+            {
+                co_return std::nullopt;
+            }
 
-        auto const generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
-        compute::RenderFreshnessStamp const freshness{.sceneGeneration = generation,
+            generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            freshness = compute::RenderFreshnessStamp{.sceneGeneration = generation,
                                                       .viewGeneration = 0u,
                                                       .parameterGeneration = generation,
                                                       .resourceGeneration = generation,
                                                       .evaluationGeneration = generation};
-        // A cached failure is returned as-is: an unbounded model would otherwise re-sample the
-        // whole grid on every capture, and callers need the reason anyway.
-        if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
-        {
-            rememberBoundsFailure(cached);
-            co_return cached;
-        }
+            // A cached failure is returned as-is: an unbounded model would otherwise re-sample the
+            // whole grid on every capture, and callers need the reason anyway.
+            if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
+            {
+                rememberBoundsFailure(cached);
+                co_return cached;
+            }
 
-        auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
-          *flatAssembly->assemblyModel(), generation, getResourceManager());
-        if (!snapshot.isValid())
-        {
-            co_return std::nullopt;
+            auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
+              *flatAssembly->assemblyModel(), generation, getResourceManager());
+            if (!snapshot.isValid())
+            {
+                co_return std::nullopt;
+            }
+            boundsSnapshot =
+              std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
         }
-        auto const boundsSnapshot =
-          std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
 
         auto const previousSnapshot = renderSession->getSceneSnapshot();
         boundsService->setSceneSnapshot(boundsSnapshot);
@@ -3529,34 +3534,39 @@ namespace gladius
             return std::nullopt;
         }
 
-        auto assemblyToken = waitForAssemblyToken();
-        updateFlatAssembly();
-        auto const flatAssembly = getFlatAssembly();
-        if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+        std::shared_ptr<const compute::RenderSceneSnapshot> boundsSnapshot;
+        std::uint64_t generation = 1u;
+        compute::RenderFreshnessStamp freshness{};
         {
-            return std::nullopt;
-        }
+            auto assemblyToken = waitForAssemblyToken();
+            updateFlatAssembly();
+            auto const flatAssembly = getFlatAssembly();
+            if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
+            {
+                return std::nullopt;
+            }
 
-        auto const generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
-        compute::RenderFreshnessStamp const freshness{.sceneGeneration = generation,
+            generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            freshness = compute::RenderFreshnessStamp{.sceneGeneration = generation,
                                                       .viewGeneration = 0u,
                                                       .parameterGeneration = generation,
                                                       .resourceGeneration = generation,
                                                       .evaluationGeneration = generation};
-        if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
-        {
-            rememberBoundsFailure(cached);
-            return cached;
-        }
+            if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
+            {
+                rememberBoundsFailure(cached);
+                return cached;
+            }
 
-        auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
-          *flatAssembly->assemblyModel(), generation, getResourceManager());
-        if (!snapshot.isValid())
-        {
-            return std::nullopt;
+            auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
+              *flatAssembly->assemblyModel(), generation, getResourceManager());
+            if (!snapshot.isValid())
+            {
+                return std::nullopt;
+            }
+            boundsSnapshot =
+              std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
         }
-        auto const boundsSnapshot =
-          std::make_shared<const compute::RenderSceneSnapshot>(std::move(snapshot));
 
         auto const previousSnapshot = renderSession->getSceneSnapshot();
         boundsService->setSceneSnapshot(boundsSnapshot);
