@@ -2,6 +2,7 @@
 
 #include "types.h"
 
+#include "../compute/BoundingBoxContracts.h"
 #include "../compute/BoundsFailure.h"
 
 #include <lib3mf_implicit.hpp>
@@ -104,4 +105,10 @@ namespace gladius::design
      */
     [[nodiscard]] RenderabilityFacts collectRenderabilityFacts(Document * document,
                                                               bool includeBounds = false);
+
+    /// @brief Like `collectRenderabilityFacts(document, true)`, but accepts bounds the caller
+    /// already measured. Use when a probe returned no result (e.g. no backend runtime) while a
+    /// trusted measurement exists elsewhere, so gates do not fail merely for lack of a probe.
+    [[nodiscard]] RenderabilityFacts collectRenderabilityFacts(Document * document,
+                                                              std::optional<compute::BoundsResult> bounds);
 }

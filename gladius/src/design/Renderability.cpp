@@ -157,6 +157,37 @@ namespace gladius::design
         return shapeSink && shapeSink->getConstSource().has_value();
     }
 
+    namespace
+    {
+        void applyBounds(RenderabilityFacts & facts, compute::BoundsResult const & bounds)
+        {
+            facts.boundsUsable = bounds.isUsable();
+            if (bounds.isNumeric())
+            {
+                auto const & b = *bounds.modelBounds;
+                facts.boundsNumeric = b.isFiniteOrdered();
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                {
+                    facts.boundsMinMax[axis] = b.min[axis];
+                    facts.boundsMinMax[axis + 3] = b.max[axis];
+                }
+                facts.modelBounds =
+                  fmt::format("[{:.1f},{:.1f},{:.1f}]..[{:.1f},{:.1f},{:.1f}]{}",
+                              b.min[0],
+                              b.min[1],
+                              b.min[2],
+                              b.max[0],
+                              b.max[1],
+                              b.max[2],
+                              facts.boundsUsable ? "" : " (clipped)");
+            }
+            if (!facts.boundsUsable)
+            {
+                facts.boundsFailure = compute::describeBoundsFailure(bounds);
+            }
+        }
+    }
+
     RenderabilityFacts collectRenderabilityFacts(Document * document, bool includeBounds)
     {
         RenderabilityFacts facts;
@@ -256,30 +287,7 @@ namespace gladius::design
             // "could not be measured" instead of "runs off the domain".
             if (auto const bounds = document->computeModelBoundsBlocking(); bounds.has_value())
             {
-                facts.boundsUsable = bounds->isUsable();
-                if (bounds->modelBounds.has_value())
-                {
-                    auto const & b = *bounds->modelBounds;
-                    facts.boundsNumeric = b.isFiniteOrdered();
-                    for (std::size_t axis = 0; axis < 3; ++axis)
-                    {
-                        facts.boundsMinMax[axis] = b.min[axis];
-                        facts.boundsMinMax[axis + 3] = b.max[axis];
-                    }
-                    facts.modelBounds =
-                      fmt::format("[{:.1f},{:.1f},{:.1f}]..[{:.1f},{:.1f},{:.1f}]{}",
-                                  b.min[0],
-                                  b.min[1],
-                                  b.min[2],
-                                  b.max[0],
-                                  b.max[1],
-                                  b.max[2],
-                                  facts.boundsUsable ? "" : " (clipped)");
-                }
-                if (!facts.boundsUsable)
-                {
-                    facts.boundsFailure = compute::describeBoundsFailure(*bounds);
-                }
+                applyBounds(facts, *bounds);
             }
         }
 
@@ -323,6 +331,19 @@ namespace gladius::design
 
         applyBoundsWarning(facts, facts.boundsFailure.value_or(compute::BoundsFailureDiagnostic{}));
 
+        return facts;
+    }
+
+    RenderabilityFacts collectRenderabilityFacts(Document * document,
+                                                 std::optional<compute::BoundsResult> bounds)
+    {
+        // Collect without probing; a provided measurement is applied instead.
+        RenderabilityFacts facts = collectRenderabilityFacts(document, /*includeBounds=*/false);
+        if (document && bounds.has_value())
+        {
+            applyBounds(facts, *bounds);
+            applyBoundsWarning(facts, facts.boundsFailure.value_or(compute::BoundsFailureDiagnostic{}));
+        }
         return facts;
     }
 }

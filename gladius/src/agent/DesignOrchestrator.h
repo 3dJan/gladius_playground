@@ -199,6 +199,18 @@ namespace gladius::agent
                                              trace::AgentTraceRecorder * trace = nullptr);
 
       private:
+        /**
+         * @brief Evaluate deterministic scoped checklist entries for a node after its scratch
+         *        validation passed, recording gate-backed evidence in `TodoStore`.
+         * @details Deterministic entries can only be checked by the gate evaluator, which the
+         *          leaf surface does not expose (`finish_design` is orchestrator-only). Running
+         *          the evaluator here breaks the review deadlock: unchecked entries would fail
+         *          gate 4 in `evaluateComponent` forever, preventing the merge.
+         * @return Text describing failing gaps (empty when every scoped entry passes or none exist).
+         */
+        [[nodiscard]] std::string runScopedChecklistGate(ComponentTask const & task,
+                                                         std::size_t maxFlatNodes) const;
+
         [[nodiscard]] LeafExecutionOutcome runLeafWithAgentLoop(
           ComponentTask const & task,
           std::size_t attempt,
