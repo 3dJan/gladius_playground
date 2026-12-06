@@ -127,7 +127,12 @@ namespace gladius::agent
                                               tools::ToolRegistry const & registry,
                                               PrivacySettings const & privacy,
                                               DesignContextSnapshot const & snapshot = {},
-                                              ContextBuildStats * stats = nullptr) const;
+                                              ContextBuildStats * stats = nullptr,
+                                              bool appendLiveContext = true) const;
+
+        /// @brief Format the per-turn authoritative state snapshot
+        [[nodiscard]] std::string buildLiveContext(DesignContextSnapshot const & snapshot,
+                                                   PrivacySettings const & privacy) const;
 
         /// @brief Engineering-design system instructions for a role
         /// @details The Default role yields the classic monolithic prompt. All prompts are
@@ -178,11 +183,6 @@ namespace gladius::agent
       private:
         [[nodiscard]] std::string buildStaticSystemPrompt(DesignContextSnapshot const & snapshot,
                                                           PrivacySettings const & privacy) const;
-
-
-        /// @brief State that changes between turns, sent last so it extends the cached prefix
-        [[nodiscard]] std::string buildLiveContext(DesignContextSnapshot const & snapshot,
-                                                   PrivacySettings const & privacy) const;
 
         [[nodiscard]] std::vector<Message> filterHistory(Conversation const & conversation,
                                                          PrivacySettings const & privacy,

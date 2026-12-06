@@ -814,4 +814,82 @@ namespace gladius::agent::bench::tests
         EXPECT_FALSE(config.selectsTask("lego_brick_3x4"));
         unsetenv("GLADIUS_AGENT_BENCH_TASKS");
     }
+
+    TEST(AgentBenchHarness, AutoTopology_RoutesSimpleToSingleAndCompoundToHierarchical)
+    {
+        // Arrange: trivial prompt should take the single-leaf fast path; compound should stay hierarchical
+        BenchRunConfig config;
+        config.topology = "auto";
+        config.renderWidth = 96;
+        UserLibrarySandbox sandbox{std::filesystem::temp_directory_path()
+                                   / "gladius_agent_bench_autotopo_library"};
+        HeadlessAgentHost simpleHost{config};
+        auto const availability = simpleHost.initialize();
+        if (!availability.available)
+        {
+            GTEST_SKIP() << availability.reason;
+        }
+
+        auto simpleProvider = std::make_unique<ScriptedProvider>();
+        simpleProvider->turns.push(CompletionResponse{
+          "Done",
+          {ToolCall{"t1", "set_program_snippet", {{"snippet", kTinySphereSnippet}}},
+           ToolCall{"t2", "finish_design", nlohmann::json::object()}},
+          "tool_calls",
+          true,
+          ""});
+
+        AgentBenchTask simpleTask = defaultBenchTasks().front();
+        simpleTask.prompt = "Create a sphere with radius 5 mm.";
+        auto const simpleResult = simpleHost.runTask(simpleTask, std::move(simpleProvider));
+
+        EXPECT_EQ(simpleResult.effectiveTopology, "single");
+        EXPECT_EQ(simpleResult.subAgentRuns, 0u);
+
+        HeadlessAgentHost compoundHost{config};
+        ASSERT_TRUE(compoundHost.initialize().available);
+        auto compoundRoleProvider = std::make_unique<ScriptedProvider>("role");
+        compoundRoleProvider->turns.push(CompletionResponse{
+          "Requirements done.",
+          {ToolCall{"r1",
+                    "add_requirement",
+                    {{"category", "geometry"}, {"description", "Hub and rim"}, {"mandatory", true}}},
+           ToolCall{"r2",
+                    "create_todo_list",
+                    {{"items", {{{"title", "Acceptance"}, {"checklist", {"renders"}}}}}}},
+           ToolCall{"r3", "report_subtask", {{"summary", "Requirements ready"}}}},
+          "tool_calls",
+          true,
+          ""});
+        compoundRoleProvider->turns.push(CompletionResponse{
+          "Add component.",
+          {ToolCall{"d1", "add_function", {{"name", "Hub"}, {"type", "component"}}}},
+          "tool_calls",
+          true,
+          ""});
+        compoundRoleProvider->turns.push(CompletionResponse{
+          "Decomposed.",
+          {ToolCall{"d2", "create_variant", {{"nodeId", "node_1"}, {"name", "Analytic"}}},
+           ToolCall{"d3",
+                    "add_todo_item",
+                    {{"title", "Leaf acceptance"},
+                     {"checklist",
+                      {{{"label", "renders"},
+                        {"kind", "renderability"},
+                        {"scopeNodeId", "node_1"}}}}}},
+           ToolCall{"d4", "report_subtask", {{"summary", "Decomposed"}}}},
+          "tool_calls",
+          true,
+          ""});
+        auto componentProviderFactory = []() -> std::unique_ptr<IAiProvider> {
+            return std::make_unique<ScriptedProvider>("component");
+        };
+        AgentBenchTask compoundTask = defaultBenchTasks().front();
+        compoundTask.prompt = "Design a wheel assembly with hub, spokes, and rim.";
+        auto const compoundResult = compoundHost.runTask(
+          compoundTask, std::move(compoundRoleProvider), componentProviderFactory);
+
+        EXPECT_EQ(compoundResult.effectiveTopology, "hierarchical");
+        EXPECT_GT(compoundResult.subAgentRuns, 0u);
+    }
 } // namespace gladius::agent::bench::tests

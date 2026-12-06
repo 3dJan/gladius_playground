@@ -125,6 +125,12 @@ namespace gladius::agent
             m_componentProviderFactory = std::move(factory);
         }
 
+        /// @brief Provider factory for orchestrator planning and retry/escalation passes
+        void setOrchestratorProviderFactory(std::function<std::unique_ptr<IAiProvider>()> factory)
+        {
+            m_orchestratorProviderFactory = std::move(factory);
+        }
+
         void setEventQueue(AgentEventQueue * eventQueue) noexcept
         {
             m_eventQueue = eventQueue;
@@ -165,6 +171,8 @@ namespace gladius::agent
         std::function<std::unique_ptr<IAiProvider>()> m_providerFactory;
         /// @brief Overrides the leaf-run factory of the orchestrator; empty reuses m_providerFactory
         std::function<std::unique_ptr<IAiProvider>()> m_componentProviderFactory;
+        /// @brief Overrides the orchestrator retry/escalation factory; empty reuses leaf factory
+        std::function<std::unique_ptr<IAiProvider>()> m_orchestratorProviderFactory;
         AgentEventQueue * m_eventQueue = nullptr;
         PhaseRunner m_phaseRunner;
     };

@@ -359,6 +359,27 @@ namespace gladius::agent
                         {"images", images}});
         }
 
+        void RunSession::syncProviderConversation(DesignContextSnapshot const & snapshot)
+        {
+            auto const & msgs = m_conversation.messages();
+            if (m_syncedConversationSize > msgs.size())
+            {
+                m_providerConversation.clear();
+                m_syncedConversationSize = 0;
+                m_lastCommittedLiveContext.clear();
+            }
+            for (; m_syncedConversationSize < msgs.size(); ++m_syncedConversationSize)
+            {
+                m_providerConversation.append(msgs[m_syncedConversationSize]);
+            }
+            std::string live = m_contextBuilder.buildLiveContext(snapshot, m_policy.privacy());
+            if (!live.empty() && live != m_lastCommittedLiveContext)
+            {
+                m_lastCommittedLiveContext = live;
+                m_providerConversation.appendUserText(std::move(live));
+            }
+        }
+
         DesignContextSnapshot RunSession::latchedSnapshot(DesignContextSnapshot snapshot)
         {
             if (m_havePromptLatch)
@@ -553,10 +574,16 @@ namespace gladius::agent
                 DesignContextSnapshot snapshot = latchedSnapshot(
                   m_options.snapshotProvider ? m_options.snapshotProvider()
                                              : DesignContextSnapshot{});
+                syncProviderConversation(snapshot);
                 std::int64_t const buildStartMs = m_trace ? m_trace->mark() : 0;
                 ContextBuildStats contextStats;
                 CompletionRequest const request = m_contextBuilder.build(
-                  m_conversation, m_registry, m_policy.privacy(), snapshot, &contextStats);
+                  m_providerConversation,
+                  m_registry,
+                  m_policy.privacy(),
+                  snapshot,
+                  &contextStats,
+                  /*appendLiveContext=*/false);
                 std::int64_t const buildMs =
                   m_trace ? m_trace->mark() - buildStartMs : 0;
 

@@ -377,25 +377,27 @@ namespace gladius::agent
                                             tools::ToolRegistry const & registry,
                                             PrivacySettings const & privacy,
                                             DesignContextSnapshot const & snapshot,
-                                            ContextBuildStats * stats) const
+                                            ContextBuildStats * stats,
+                                            bool appendLiveContext) const
     {
         CompletionRequest req;
         req.systemPrompt = buildStaticSystemPrompt(snapshot, privacy);
         req.tools = registry.definitions();
         req.messages = filterHistory(conversation, privacy, stats);
-        // Providers need to know where the conversation ends: the live block below is regenerated
-        // every turn, so a cache breakpoint must never be placed on it.
+        // Providers need to know where the conversation ends: any trailing ephemeral block is
+        // regenerated every turn, so a cache breakpoint must never be placed on it.
         req.conversationMessages = req.messages.size();
 
-        // The live state goes last: appending to the end of the conversation extends the provider's
-        // cached prefix, while changing the system block invalidates it and re-prefills everything.
-        std::string const live = buildLiveContext(snapshot, privacy);
-        if (!live.empty())
+        if (appendLiveContext)
         {
-            Message liveMessage;
-            liveMessage.role = MessageRole::User;
-            liveMessage.parts.push_back(TextContent{std::move(live)});
-            req.messages.push_back(std::move(liveMessage));
+            std::string live = buildLiveContext(snapshot, privacy);
+            if (!live.empty())
+            {
+                Message liveMessage;
+                liveMessage.role = MessageRole::User;
+                liveMessage.parts.push_back(TextContent{std::move(live)});
+                req.messages.push_back(std::move(liveMessage));
+            }
         }
 
         return req;

@@ -6,4 +6,4 @@ Open topics
   - Cache intermediate results to avoid redundant computations
   - Reduce context size where possible to save tokens (e.g. do we always need to send all previous images?). How can we reduce the context without losing important information or invalidating the cache?
   - Human: Monitor cache efficiency when switching between cheap and expensive models
-  - Optimize tools: Can we reduce the number of calls (e.g. by batching requests or reusing results, we could have a SetProgramSnippets tool that handles multiple snippets at once)
+  - Optimize tools: Can we reduce the number of calls (e.g. by batching requests or reusing results, we could have a SetProgramSnippets tool that handles multiple snippets at oncje)

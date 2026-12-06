@@ -86,6 +86,7 @@ namespace gladius::agent::detail
 
         // --- conversation ----------------------------------------------------
         void injectSteering();
+        void syncProviderConversation(DesignContextSnapshot const & snapshot);
         [[nodiscard]] DesignContextSnapshot latchedSnapshot(DesignContextSnapshot snapshot);
         [[nodiscard]] bool becameDesignComplete() const;
         [[nodiscard]] bool planEscalation();
@@ -130,6 +131,9 @@ namespace gladius::agent::detail
         AgentRunResult m_result;
         ContextBuilder m_contextBuilder;
         std::string m_lastAssistantText;
+        Conversation m_providerConversation;
+        std::size_t m_syncedConversationSize = 0;
+        std::string m_lastCommittedLiveContext;
 
         // Segment budgets: a limit parks the run instead of failing it, and Continue starts a
         // fresh segment while the cumulative statistics stay in m_result.

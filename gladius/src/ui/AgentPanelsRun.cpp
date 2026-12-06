@@ -482,10 +482,29 @@ namespace gladius::ui
                                                m_todos,
                                                m_document,
                                                m_document->getBackendRuntime());
-                  session.setProviderFactory(
+                  session.setComponentProviderFactory(
                     [&provider]() -> std::unique_ptr<agent::IAiProvider> {
                         return std::make_unique<SharedProvider>(provider);
                     });
+                  if (orchestratorProvider)
+                  {
+                      auto * const orchPtr = orchestratorProvider.get();
+                      session.setProviderFactory(
+                        [orchPtr]() -> std::unique_ptr<agent::IAiProvider> {
+                            return std::make_unique<SharedProvider>(*orchPtr);
+                        });
+                      session.setOrchestratorProviderFactory(
+                        [orchPtr]() -> std::unique_ptr<agent::IAiProvider> {
+                            return std::make_unique<SharedProvider>(*orchPtr);
+                        });
+                  }
+                  else
+                  {
+                      session.setProviderFactory(
+                        [&provider]() -> std::unique_ptr<agent::IAiProvider> {
+                            return std::make_unique<SharedProvider>(provider);
+                        });
+                  }
                   session.setEventQueue(&m_eventQueue);
 
                   agent::DesignSessionConfig sessionConfig;

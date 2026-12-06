@@ -1,3 +1,4 @@
+#include "TestDataPath.h"
 #include "io/3mf/Lib3mfLoader.h"
 #include "io/3mf/LibraryMetadata.h"
 
@@ -39,7 +40,8 @@ namespace gladius::io::tests
            NativeReopen_ImportsTaggedFunctionWithMetadataAndThumbnail)
     {
         auto const & asset = GetParam();
-        auto const assetPath = std::filesystem::path("testdata") / "mechanical" / asset.fileName;
+        auto const assetPath =
+          gladius::tests::resolveTestDataPath(std::filesystem::path("testdata") / "mechanical" / asset.fileName);
         ASSERT_TRUE(std::filesystem::exists(assetPath)) << assetPath;
 
         auto model = m_wrapper->CreateModel();

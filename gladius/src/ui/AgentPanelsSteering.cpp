@@ -225,7 +225,7 @@ namespace gladius::ui
                 m_maxOutputTokens = std::max(1024, ctxLen / 4);
             }
         }
-        policy.maxImagesInHistory = 4;
+        policy.maxImagesInHistory = 2;
         policy.imagePruneChunk = 2;
         m_contextBuilder.setContextPolicy(policy);
     }

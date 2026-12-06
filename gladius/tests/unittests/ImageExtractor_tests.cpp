@@ -1,4 +1,5 @@
 
+#include "TestDataPath.h"
 #include "io/3mf/ImageExtractor.h"
 
 #include <gtest/gtest.h>
@@ -9,7 +10,10 @@ namespace gladius_tests
 
     struct TestFiles
     {
-        static auto constexpr SphereInACageSmallAsImageStack = "testdata/SphereInACage_small.imagestack.3mf";
+        static std::filesystem::path sphereInACageSmallAsImageStack()
+        {
+            return gladius::tests::resolveTestDataPath("testdata/SphereInACage_small.imagestack.3mf");
+        }
     };
 
     TEST(ImageExtractor, Open_Valid3mfFile_ReturnsTrue)
@@ -18,7 +22,7 @@ namespace gladius_tests
         io::ImageExtractor extractor;
 
         // act
-        auto const result = extractor.loadFromArchive(TestFiles::SphereInACageSmallAsImageStack);
+        auto const result = extractor.loadFromArchive(TestFiles::sphereInACageSmallAsImageStack());
 
         // assert
         EXPECT_TRUE(result);
@@ -37,7 +41,7 @@ namespace gladius_tests
     {
         // arrange
         io::ImageExtractor extractor;
-        extractor.loadFromArchive(TestFiles::SphereInACageSmallAsImageStack);
+        extractor.loadFromArchive(TestFiles::sphereInACageSmallAsImageStack());
 
         // act
         auto const result = extractor.loadFileFromArchive("volume/1/layer_001.png");
@@ -63,7 +67,7 @@ namespace gladius_tests
     {
         // arrange
         io::ImageExtractor extractor;
-        extractor.loadFromArchive(TestFiles::SphereInACageSmallAsImageStack);
+        extractor.loadFromArchive(TestFiles::sphereInACageSmallAsImageStack());
 
         // act
         io::ImageStack const imgStack = extractor.loadImageStack({"volume/1/layer_001.png"});

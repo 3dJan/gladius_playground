@@ -72,6 +72,10 @@ namespace gladius::agent::bench
         /// @details Matches the per-role effort of the UI panel; empty sends nothing. On Anthropic a
         ///          positive `providerThinkingTokens` still wins, since that API has no effort word.
         std::string providerReasoningEffort;
+        /// @brief Optional thinking-token override for leaf component runs; 0 inherits `providerThinkingTokens`
+        int componentThinkingTokens = 0;
+        /// @brief Optional reasoning-effort override for leaf component runs; empty inherits `providerReasoningEffort`
+        std::string componentReasoningEffort;
         /// @brief Explicit prompt-cache breakpoints: "auto", "none", "tools", "all" or "conversation"
         /// @details Resolved exactly like the UI panel, so bench requests match the productive ones.
         std::string cacheBreakpoints = "auto";
@@ -103,8 +107,8 @@ namespace gladius::agent::bench
         /// @details An image costs a fixed share of every following turn, so the budget matters more
         ///          than the image size.
         int maxViewportReviews = 0;
-        /// @brief Execution topology: "single" (one AgentLoop) or "hierarchical" (DesignSession:
-        ///        requirements, decomposition and the component orchestrator, the app's path)
+        /// @brief Execution topology: "single", "fastpath", "hierarchical", or "auto" (routes trivial
+        ///        requests to a single leaf and compound requests to the hierarchical pipeline)
         std::string topology = "single";
         /// @brief Write the full request payload of every turn into the trace
         /// @details Without it, prompt-prefix changes are invisible: the cache counters say only

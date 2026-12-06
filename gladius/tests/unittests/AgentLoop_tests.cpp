@@ -1982,4 +1982,75 @@ namespace gladius::agent::tests
             EXPECT_EQ(std::get_if<AgentLimitReachedEvent>(&ev), nullptr);
         }
     }
+
+    TEST(AgentLoop, Run_LiveStateChanges_KeepsPrefixImmutableAndConversationClean)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"ping", "Ping", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(CompletionResponse{
+          "", {ToolCall{"c1", "ping", nlohmann::json::object()}}, "tool_calls", true, ""});
+        provider.responses.push(CompletionResponse{
+          "", {ToolCall{"c2", "ping", nlohmann::json::object()}}, "tool_calls", true, ""});
+        provider.responses.push(CompletionResponse{"Done", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Design a sphere");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+        std::size_t snapIdx = 0;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv,
+          provider,
+          registry,
+          executor,
+          ctxBuilder,
+          policy,
+          queue,
+          limits,
+          cancel,
+          AgentRunOptions{
+            .snapshotProvider = [&snapIdx]() {
+                DesignContextSnapshot snap;
+                snap.designPhase = "BuildModel";
+                snap.todoSummary = "turn-" + std::to_string(++snapIdx);
+                return snap;
+            }}));
+
+        // Assert: each request is a strict prefix extension and every message is counted
+        // inside conversationMessages so the provider breakpoint covers the full prefix.
+        ASSERT_TRUE(res.completed);
+        ASSERT_EQ(provider.capturedRequests.size(), 3u);
+        for (std::size_t t = 0; t < provider.capturedRequests.size(); ++t)
+        {
+            auto const & req = provider.capturedRequests[t];
+            EXPECT_EQ(req.conversationMessages, req.messages.size());
+            if (t > 0)
+            {
+                auto const & prev = provider.capturedRequests[t - 1];
+                ASSERT_GT(req.messages.size(), prev.messages.size());
+                for (std::size_t i = 0; i < prev.messages.size(); ++i)
+                {
+                    EXPECT_EQ(messageText(req.messages[i]), messageText(prev.messages[i]))
+                      << "turn " << t << " msg " << i;
+                }
+            }
+        }
+        // The UI-visible conversation must not accumulate CURRENT STATE blocks.
+        for (auto const & msg : conv.messages())
+        {
+            EXPECT_EQ(messageText(msg).find("CURRENT STATE"), std::string::npos);
+        }
+    }
 } // namespace gladius::agent::tests

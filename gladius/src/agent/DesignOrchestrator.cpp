@@ -483,7 +483,7 @@ namespace gladius::agent
         contextBuilder.setRole(AgentRole::Component);
         {
             ContextPolicy compPolicy = contextBuilder.contextPolicy();
-            compPolicy.maxImagesInHistory = 4;
+            compPolicy.maxImagesInHistory = 2;
             compPolicy.imagePruneChunk = 2;
             compPolicy.maxContextTokens = config.componentMaxContextTokens;
             contextBuilder.setContextPolicy(compPolicy);

@@ -366,6 +366,33 @@ namespace gladius::design::detail
                                           ctx.graph.variants(),
                                           [](DesignVariant const & v) { return v.name; })}};
               }
+              if (targetVariantId.empty() && ctx.viewportReviewsUsed > 0 && ctx.todos != nullptr
+                  && !ctx.todos->items().empty())
+              {
+                  bool hasUnresolvedVisual = false;
+                  for (auto const & item : ctx.todos->items())
+                  {
+                      for (auto const & entry : item.checklist)
+                      {
+                          if (entry.kind == ChecklistKind::Visual && !entry.checked)
+                          {
+                              hasUnresolvedVisual = true;
+                              break;
+                          }
+                      }
+                      if (hasUnresolvedVisual)
+                      {
+                          break;
+                      }
+                  }
+                  if (!hasUnresolvedVisual)
+                  {
+                      co_return {{"success", false},
+                              {"error",
+                               "No unresolved visual checklist entry requires another capture; "
+                               "a viewport capture already exists for this run."}};
+                  }
+              }
 
               int const w = std::clamp(args.value("width", 512), 64, 1024);
               int const h = std::clamp(args.value("height", 512), 64, 1024);

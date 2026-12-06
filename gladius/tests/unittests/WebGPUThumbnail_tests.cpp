@@ -1,3 +1,4 @@
+#include "TestDataPath.h"
 #include "Document.h"
 #include "EventLogger.h"
 #include "compute/ApplicationComputeRuntime.h"
@@ -18,7 +19,7 @@ namespace gladius::tests
 {
         TEST(ThreemfThumbnailExtractor, BufferInput_ExtractsPackageThumbnail)
         {
-                auto const filePath = std::filesystem::path("testdata") / "SimpleGyroid.3mf";
+                auto const filePath = resolveTestDataPath("testdata/SimpleGyroid.3mf");
                 std::ifstream archiveFile(filePath, std::ios::binary);
                 ASSERT_TRUE(archiveFile) << filePath;
 

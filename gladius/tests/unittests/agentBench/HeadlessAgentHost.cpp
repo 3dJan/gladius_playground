@@ -208,6 +208,10 @@ namespace gladius::agent::bench
           std::max(0, envInt("GLADIUS_AGENT_BENCH_THINKING_TOKENS", config.providerThinkingTokens));
         config.providerReasoningEffort =
           envOr("GLADIUS_AGENT_BENCH_REASONING_EFFORT", config.providerReasoningEffort);
+        config.componentThinkingTokens = std::max(
+          0, envInt("GLADIUS_AGENT_BENCH_COMPONENT_THINKING_TOKENS", config.componentThinkingTokens));
+        config.componentReasoningEffort =
+          envOr("GLADIUS_AGENT_BENCH_COMPONENT_REASONING_EFFORT", config.componentReasoningEffort);
         config.cacheBreakpoints = envOr("GLADIUS_AGENT_BENCH_CACHE_BREAKPOINTS", config.cacheBreakpoints);
         // The benchmark measures geometry-design capability, so by default it runs the lean tool
         // surface: fewer definitions per turn, finish_design fills in the design-graph bookkeeping
@@ -509,7 +513,12 @@ namespace gladius::agent::bench
         limits.maxWallTime = m_config.maxWallTime;
 
         AgentRunResult result;
-        if (m_config.topology == "single")
+        bool const routeFastPath =
+          m_config.scopeNodeId.empty()
+          && (m_config.topology == "fastpath"
+              || (m_config.topology == "auto" && isSimpleDesignRequest(task.prompt)));
+
+        if (m_config.topology == "single" || routeFastPath)
         {
             result = runAgentLoop(m_conversation,
                                   *provider,
@@ -521,7 +530,7 @@ namespace gladius::agent::bench
                                   [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
                                   true);
         }
-        else if (m_config.topology == "hierarchical")
+        else if (m_config.topology == "hierarchical" || m_config.topology == "auto")
         {
             if (!m_config.scopeNodeId.empty())
             {
@@ -538,7 +547,7 @@ namespace gladius::agent::bench
         {
             result.effectiveTopology = "not_executed";
             result.error = "Unsupported benchmark topology '" + m_config.topology
-                           + "'; expected 'single' or 'hierarchical'";
+                           + "'; expected 'auto', 'fastpath', 'single' or 'hierarchical'";
         }
 
         if (m_trace != nullptr)
@@ -669,7 +678,35 @@ namespace gladius::agent::bench
         }
         if (!componentProviderFactory)
         {
-            componentProviderFactory = [this]() { return makeDefaultProvider(); };
+            if (m_config.componentThinkingTokens > 0 || !m_config.componentReasoningEffort.empty())
+            {
+                componentProviderFactory = [this]() -> std::unique_ptr<IAiProvider> {
+                    ProviderConfig cfg;
+                    cfg.endpoint = m_config.endpoint;
+                    cfg.apiKey = m_config.apiKey;
+                    cfg.model = m_config.model;
+                    cfg.stream = m_config.stream;
+                    cfg.timeoutSeconds = m_config.providerTimeoutSeconds;
+                    cfg.maxTokens = m_config.providerMaxTokens;
+                    cfg.thinkingBudgetTokens = m_config.componentThinkingTokens > 0
+                                                 ? m_config.componentThinkingTokens
+                                                 : m_config.providerThinkingTokens;
+                    cfg.reasoningEffort = reasoningEffortFromString(
+                      !m_config.componentReasoningEffort.empty() ? m_config.componentReasoningEffort
+                                                                 : m_config.providerReasoningEffort);
+                    cfg.cacheBreakpoints =
+                      parseCacheBreakpoints(m_config.cacheBreakpoints, m_config.api);
+                    if (m_config.api == "openai")
+                    {
+                        return std::make_unique<OpenAiProvider>(cfg);
+                    }
+                    return std::make_unique<AnthropicProvider>(cfg);
+                };
+            }
+            else
+            {
+                componentProviderFactory = [this]() { return makeDefaultProvider(); };
+            }
         }
 
         // Same path as the application: requirements, decomposition, then the component

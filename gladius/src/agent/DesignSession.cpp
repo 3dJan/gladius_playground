@@ -431,6 +431,10 @@ namespace gladius::agent
             DesignOrchestrator orchestrator(m_graph, m_todos, m_targetDocument, m_runtime);
             orchestrator.setProviderFactory(m_componentProviderFactory ? m_componentProviderFactory
                                                                        : m_providerFactory);
+            if (m_orchestratorProviderFactory)
+            {
+                orchestrator.setOrchestratorProviderFactory(m_orchestratorProviderFactory);
+            }
             orchestrator.setEventQueue(m_eventQueue);
             session.orchestration =
               orchestrator.run(session.componentTasks, config.orchestrator, cancellation, trace);

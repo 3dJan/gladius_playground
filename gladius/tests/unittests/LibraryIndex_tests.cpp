@@ -1,3 +1,4 @@
+#include "TestDataPath.h"
 #include "design/LibraryIndex.h"
 
 #include <gtest/gtest.h>
@@ -13,12 +14,14 @@ namespace gladius::design::tests
             auto const root = std::filesystem::temp_directory_path() / "gladius_library_index_tests" / suffix;
             std::filesystem::remove_all(root);
             std::filesystem::create_directories(root / "widgets");
-            std::filesystem::copy_file(std::filesystem::path("testdata") / "SimpleGyroid.3mf",
-                                       root / "widgets" / "gyroid_widget.3mf",
-                                       std::filesystem::copy_options::overwrite_existing);
-            std::filesystem::copy_file(std::filesystem::path("testdata") / "ImplicitGyroid.3mf",
-                                       root / "widgets" / "implicit_gyroid.3mf",
-                                       std::filesystem::copy_options::overwrite_existing);
+            std::filesystem::copy_file(
+              gladius::tests::resolveTestDataPath("testdata/SimpleGyroid.3mf"),
+              root / "widgets" / "gyroid_widget.3mf",
+              std::filesystem::copy_options::overwrite_existing);
+            std::filesystem::copy_file(
+              gladius::tests::resolveTestDataPath("testdata/ImplicitGyroid.3mf"),
+              root / "widgets" / "implicit_gyroid.3mf",
+              std::filesystem::copy_options::overwrite_existing);
             return root;
         }
     } // namespace

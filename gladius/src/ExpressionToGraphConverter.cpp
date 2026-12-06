@@ -426,7 +426,10 @@ namespace gladius
                     {
                                                 throw std::runtime_error(
                                                     "Output type mismatch for '" + varName +
-                                                    "' in statement '" + cleanStmt + "'");
+                                                    "' in statement '" + cleanStmt +
+                                                    "'. Check the called function's signature and return type with "
+                                                    "get_function_snippet (e.g. a multi-output function cannot be "
+                                                    "assigned directly to scalar 'shape').");
                     }
 
                     // validateOutputType() resolves the result port via getOutputPortName(),
