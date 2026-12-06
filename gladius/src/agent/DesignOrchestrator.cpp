@@ -7,19 +7,24 @@
 #include "../webgpu/WebGPUComputeContext.h"
 #endif
 #include "../design/CadGates.h"
+#include "../design/DesignDomain.h"
 #include "../design/DesignToolsInternal.h"
 #include "../design/InterfaceCompliance.h"
 #include "../design/LibraryExport.h"
+#include "../design/MainComposition.h"
 #include "../design/Renderability.h"
 #include "../tools/CheckpointManager.h"
 #include "../tools/ToolExecutor.h"
 #include "../tools/ToolRegistry.h"
 #include "../tools/TransactionManager.h"
+#include "../ExpressionToGraphConverter.h"
 #include "KnowledgeStore.h"
 #include "SkillLoader.h"
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -243,10 +248,11 @@ namespace gladius::agent
 
     ComponentReviewVerdict DesignOrchestrator::evaluateComponent(
       ComponentTask const & task,
-      LeafExecutionOutcome const & outcome) const
+      LeafExecutionOutcome const & outcome,
+      bool relaxedGates) const
     {
         ComponentReviewVerdict verdict;
-        verdict.scratchValidation = outcome.scratchValidation;
+        verdict.componentValidation = outcome.componentValidation;
         verdict.importedFunctionName = outcome.importedFunctionName;
 
         // 1. Missing report_component => work treated as failed, not done.
@@ -269,24 +275,23 @@ namespace gladius::agent
         }
         ++verdict.gatesPassed;
 
-        // 2. CadGates / ScratchDocument validation
-        if (!outcome.scratchValidation.passed)
+        // 2. CadGates / component validation
+        if (!outcome.componentValidation.passed)
         {
             ++verdict.gatesFailed;
             verdict.action = OrchestratorAction::Redesign;
-            std::string detail = outcome.scratchValidation.error;
-            if (!outcome.scratchValidation.facts.warnings.empty())
+            std::string detail = outcome.componentValidation.error;
+            if (!outcome.componentValidation.facts.warnings.empty())
             {
-                detail += "\nRenderability warnings: " + outcome.scratchValidation.facts.warningsAsText();
+                detail += "\nRenderability warnings: " + outcome.componentValidation.facts.warningsAsText();
             }
-            verdict.reason = detail.empty() ? "Scratch validation failed" : detail;
+            verdict.reason = detail.empty() ? "Component validation failed" : detail;
             return verdict;
         }
         ++verdict.gatesPassed;
 
         // 3. Validate declared interfaces only against an active configuration that selects them.
-        bool const hasDeclaredInterfaces =
-          std::any_of(m_graph.variants().begin(), m_graph.variants().end(), [&](auto const & item)
+        bool const hasDeclaredInterfaces = std::any_of(m_graph.variants().begin(), m_graph.variants().end(), [&](auto const & item)
                       {
                           auto const & variant = item.second;
                           return variant.nodeId == task.nodeId && !variant.interfaces.empty();
@@ -313,9 +318,14 @@ namespace gladius::agent
             ++verdict.gatesPassed;
         }
 
-        // 4. Scoped checklist entries (if any exist for this node)
+        // 4. Scoped checklist entries (if any exist for this node); MVP iterations accept on the
+        //    coarse gates above and prove the checklist during refinement.
         for (auto const & item : m_todos.items())
         {
+            if (relaxedGates)
+            {
+                break;
+            }
             for (auto const & entry : item.checklist)
             {
                 if (entry.scopeNodeId == task.nodeId && !entry.checked)
@@ -353,7 +363,7 @@ namespace gladius::agent
     {
         // Deterministic entries can only be checked by the gate evaluator, which the leaf surface
         // never exposes: without this step gate 4 of `evaluateComponent` fails every node forever
-        // and the scratch document is never merged into the target.
+        // and the component is never accepted.
         std::vector<design::ChecklistGap> const gaps =
           m_todos.uncheckedDeterministicEntries(task.nodeId, /*includeGlobal=*/false);
         if (gaps.empty())
@@ -361,8 +371,7 @@ namespace gladius::agent
             return {};
         }
 
-        // Prefer the target document: once the scratch geometry has been merged, the node's
-        // function lives there, and bounds measured on the scratch document are stale.
+        // The leaf works directly in the target document, so its functions and bounds live there.
         Document * factsDocument = m_targetDocument;
         if (factsDocument == nullptr)
         {
@@ -410,6 +419,171 @@ namespace gladius::agent
         return design::detail::gapsAsText(failingGaps);
     }
 
+    std::string DesignOrchestrator::writeIterationSnapshot(
+      std::size_t iteration, design::IterationDecision const & decision)
+    {
+        if (m_targetDocument == nullptr)
+        {
+            return {};
+        }
+        auto const filename = m_targetDocument->getCurrentAssemblyFilename();
+        if (!filename.has_value() || filename->empty())
+        {
+            return {};
+        }
+        std::filesystem::path const directory = filename->parent_path() / "iterations";
+        std::error_code ec;
+        std::filesystem::create_directories(directory, ec);
+        if (ec)
+        {
+            return {};
+        }
+        std::string const stem = filename->stem().string();
+        std::filesystem::path const modelPath =
+          directory / (stem + ".iter-" + std::to_string(iteration) + ".3mf");
+        std::filesystem::path const manifestPath =
+          directory / (stem + ".iter-" + std::to_string(iteration) + ".json");
+
+        std::string mainSource;
+        if (m_targetDocument->getAssembly() != nullptr)
+        {
+            auto const token = m_targetDocument->waitForAssemblyToken();
+            mainSource = ExpressionToGraphConverter::convertProgramToSnippet(
+              *m_targetDocument->getAssembly());
+        }
+        m_targetDocument->saveAs(modelPath, /*writeThumbnail=*/false);
+
+        nlohmann::json manifest = m_graph.toJson();
+        manifest["iteration"] = iteration;
+        manifest["decision"] = {{"decision", decision.decision},
+                                {"rationale", decision.rationale},
+                                {"focusNodes", decision.focusNodes},
+                                {"acceptNodes", decision.acceptNodes},
+                                {"rejectNodes", decision.rejectNodes},
+                                {"instructionsByNode", decision.instructionsByNode},
+                                {"addedRequirements", decision.addedRequirements},
+                                {"addedNodes", decision.addedNodes}};
+        manifest["mainSource"] = mainSource;
+        manifest["model"] = modelPath.filename().string();
+        std::ofstream out(manifestPath);
+        if (out)
+        {
+            out << manifest.dump(2);
+        }
+        return modelPath.string();
+    }
+
+    design::IterationDecision DesignOrchestrator::runProductOwnerReview(
+      std::size_t iteration,
+      std::vector<ComponentTask> const & tasks,
+      std::map<std::string, std::string> const & verdictReasons,
+      OrchestratorConfig const & config,
+      io::CancellationToken const & cancellation,
+      trace::AgentTraceRecorder * trace)
+    {
+        design::IterationDecision decision;
+        std::size_t open = 0;
+        for (auto const & task : tasks)
+        {
+            if (!m_graph.isNodeFrozen(task.nodeId))
+            {
+                ++open;
+            }
+        }
+        decision.decision = open == 0 ? "complete" : "continue";
+        decision.rationale = open == 0 ? "Every component is accepted"
+                                      : std::to_string(open) + " component(s) remain open";
+
+        auto const * factory = m_orchestratorProviderFactory ? &m_orchestratorProviderFactory
+                                                             : &m_providerFactory;
+        if (!config.runProductOwnerReview || !(*factory) || m_targetDocument == nullptr)
+        {
+            return decision;
+        }
+        auto provider = (*factory)();
+        if (!provider)
+        {
+            return decision;
+        }
+
+        design::DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        SkillLoader skills;
+        KnowledgeStore knowledge;
+        design::DesignToolContext ctx{m_graph,
+                                      catalogue,
+                                      transactions,
+                                      checkpoints,
+                                      m_targetDocument,
+                                      /*manufacturingRules=*/nullptr,
+                                      /*manufacturingRulesUserFile=*/{},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &skills,
+                                      &m_todos,
+                                      &knowledge,
+                                      /*autoCompleteDesignGraphOnFinish=*/false,
+                                      /*maxViewportReviews=*/0};
+        ctx.libraryIndex = &m_libraryIndex;
+        ctx.iterationDecision = &decision;
+
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::ProductOwner);
+        PermissionPolicy policy;
+        policy.setAutonomy(AutonomyLevel::WorkAutonomously);
+        tools::ToolExecutor executor(registry,
+                                     [&policy](tools::ToolDefinition const & def,
+                                               nlohmann::json const & args)
+                                     { return policy.evaluateTool(def, args); });
+        ContextBuilder contextBuilder;
+        contextBuilder.setRole(AgentRole::ProductOwner);
+
+        Conversation conversation;
+        std::ostringstream prompt;
+        prompt << "Close scrum iteration " << iteration << " of the design '" << m_graph.goal()
+               << "'.\n\nRequirements:\n";
+        for (auto const & requirement : m_graph.requirements())
+        {
+            prompt << "- " << requirement.id << " [" << requirement.category
+                   << (requirement.mandatory ? ", mandatory" : ", optional") << "] "
+                   << requirement.description << "\n";
+        }
+        prompt << "\nNode status:\n";
+        for (auto const & task : tasks)
+        {
+            auto const * node = m_graph.findNode(task.nodeId);
+            prompt << "- " << task.nodeId << " '" << (node != nullptr ? node->name : std::string{})
+                   << "' " << (m_graph.isNodeFrozen(task.nodeId) ? "accepted" : "open");
+            if (auto const it = verdictReasons.find(task.nodeId); it != verdictReasons.end())
+            {
+                prompt << " :: " << it->second;
+            }
+            prompt << "\n";
+        }
+        prompt << "\nDecide with report_iteration_decision.";
+        conversation.appendUserText(prompt.str());
+
+        AgentEventQueue localEvents;
+        AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
+        AgentLimits limits{.maxModelTurns = 2,
+                           .maxToolCalls = 4,
+                           .maxWallTime = std::chrono::minutes(2)};
+        AgentLoop loop;
+        (void) coro::sync_wait(loop.run(conversation,
+                                       *provider,
+                                       registry,
+                                       executor,
+                                       contextBuilder,
+                                       policy,
+                                       events,
+                                       limits,
+                                       cancellation,
+                                       AgentRunOptions{.traceRecorder = trace}));
+        return decision;
+    }
+
     LeafExecutionOutcome DesignOrchestrator::runLeafWithAgentLoop(
       ComponentTask const & task,
       std::size_t attempt,
@@ -437,14 +611,9 @@ namespace gladius::agent
             return outcome;
         }
 
-        auto logger = m_targetDocument != nullptr
-                        ? m_targetDocument->getSharedLogger()
-                        : std::make_shared<events::Logger>(events::OutputMode::Silent);
-        design::ScratchComponentDocument scratch(logger, m_runtime);
-        std::string initError;
-        if (!scratch.initialize(initError))
+        if (m_targetDocument == nullptr)
         {
-            outcome.error = initError;
+            outcome.error = "DesignOrchestrator has no target document";
             return outcome;
         }
 
@@ -458,7 +627,7 @@ namespace gladius::agent
           catalogue,
           transactions,
           checkpoints,
-          scratch.document(),
+          m_targetDocument,
           /*manufacturingRules=*/nullptr,
           /*manufacturingRulesUserFile=*/{},
           nullptr,
@@ -470,6 +639,34 @@ namespace gladius::agent
           /*autoCompleteDesignGraphOnFinish=*/false,
           /*maxViewportReviews=*/config.componentLimits.maxViewportReviews};
         ctx.libraryIndex = &m_libraryIndex;
+        {
+            // The leaf works in the shared document: give it an ownership scope so its edits
+            // stay distinguishable and composition can resolve functions by identity.
+            std::string namespacePrefix;
+            std::string nodeName;
+            if (auto const * node = m_graph.findNode(task.nodeId))
+            {
+                namespacePrefix = node->functionNamespace;
+                nodeName = node->name;
+            }
+            if (namespacePrefix.empty())
+            {
+                namespacePrefix = design::detail::componentNamespace(m_graph, task.nodeId, nodeName);
+                (void) m_graph.setNodeFunctionIdentity(task.nodeId, namespacePrefix, 0, {});
+            }
+            design::ComponentScope scope;
+            scope.nodeId = task.nodeId;
+            scope.namespacePrefix = namespacePrefix;
+            if (m_targetDocument->getAssembly() != nullptr)
+            {
+                for (auto const & [fid, model] : m_targetDocument->getAssembly()->getFunctions())
+                {
+                    (void) model;
+                    scope.baselineFunctionIds.push_back(fid);
+                }
+            }
+            ctx.componentScope = std::move(scope);
+        }
 
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, ctx, design::DesignToolSurface::Component);
@@ -506,7 +703,7 @@ namespace gladius::agent
         }
         else
         {
-            prompt << "\nModel the geometry in the scratch document and call report_component when done.";
+            prompt << "\nModel the geometry in the design document and call report_component when done.";
         }
         conversation.appendUserText(prompt.str());
 
@@ -526,7 +723,7 @@ namespace gladius::agent
           AgentRunOptions{
             .isDesignComplete = [&ctx, &task]() { return ctx.componentReports.contains(task.nodeId); },
             .snapshotProvider =
-              [this, &task, &scratch, &policy, &config]()
+              [this, &task, &policy, &config]()
               {
                   DesignContextSnapshot snap;
                   snap.autonomy = policy.autonomy();
@@ -557,9 +754,9 @@ namespace gladius::agent
                       snap.assignedVariantSummary = selectedVariant + " (unknown variant id)";
                   }
                   snap.libraryCandidatesSummary = libraryCandidatesAsText(task.libraryCandidates);
-                  if (scratch.document() != nullptr)
+                  if (m_targetDocument != nullptr)
                   {
-                      auto const facts = design::collectRenderabilityFacts(scratch.document());
+                      auto const facts = design::collectRenderabilityFacts(m_targetDocument);
                       if (!facts.isRenderable())
                       {
                           snap.renderabilitySummary = facts.blockersAsText();
@@ -570,6 +767,16 @@ namespace gladius::agent
               },
             .traceRecorder = trace,
             .problemSolverProvider = attempt == 0 ? orchestratorProvider.get() : nullptr}));
+
+        {
+            // A preview must never outlive the leaf: the next component and the composition
+            // both assume the root function is the composed design again.
+            std::string restoreError;
+            if (!design::detail::restorePreview(ctx, restoreError) && outcome.error.empty())
+            {
+                outcome.error = restoreError;
+            }
+        }
 
         outcome.loopCompleted = runResult.completed;
         outcome.error = runResult.error;
@@ -585,27 +792,45 @@ namespace gladius::agent
             outcome.report = it->second;
         }
 
-        outcome.scratchValidation = scratch.validateStandalone(task.maxFlatNodes);
-        if (outcome.scratchValidation.passed && scratch.document() != nullptr)
+        std::string const componentFunctionName = [&]()
+        {
+            if (auto const active = m_graph.activeConfiguration())
+            {
+                if (auto const it = active->selectedVariants.find(task.nodeId);
+                    it != active->selectedVariants.end())
+                {
+                    if (auto const * variant = m_graph.findVariant(it->second))
+                    {
+                        return variant->functionName;
+                    }
+                }
+            }
+            return std::string{};
+        }();
+        double const designHalfExtent = design::designDomainHalfExtent(m_graph);
+        outcome.componentValidation = design::validateComponentDocument(
+          *m_targetDocument,
+          task.maxFlatNodes,
+          designHalfExtent,
+          /*includeBounds=*/m_runtime != nullptr);
+        if (outcome.componentValidation.passed)
         {
             if (auto const activeConfiguration = m_graph.activeConfiguration();
                 activeConfiguration.has_value())
             {
                 // The leaf owns its scoped checklist, but a deterministic entry may never be
                 // checked by hand: prove it here with the same gates finish_design uses.
-                auto const facts = design::collectRenderabilityFacts(scratch.document());
-                auto const pumpWebGpu = [&scratch]
+                auto const facts = design::collectRenderabilityFacts(m_targetDocument);
+                auto const pumpWebGpu = [this]
                 {
 #if defined(GLADIUS_ENABLE_WEBGPU)
-                    if (auto * runtime = scratch.document()->getBackendRuntime())
+                    if (auto * runtime = m_targetDocument->getBackendRuntime())
                     {
                         if (auto context = runtime->getWebGPUContext())
                         {
                             context->processEvents();
                         }
                     }
-#else
-                    (void) scratch;
 #endif
                 };
 
@@ -624,7 +849,7 @@ namespace gladius::agent
                             {
                                 auto gateResult = co_await compute::driveAsyncTask(
                                   design::checkPlaneIntersectionAsync(
-                                    *scratch.document(), entry, facts),
+                                    *m_targetDocument, entry, facts),
                                   pumpWebGpu);
                                 planeResults.emplace_back(&entry, std::move(gateResult));
                             }
@@ -665,36 +890,49 @@ namespace gladius::agent
                   task.nodeId,
                   design::buildChecklistGateEvaluator(m_graph,
                                                       *activeConfiguration,
-                                                      scratch.document(),
+                                                      m_targetDocument,
                                                       facts,
                                                       task.maxFlatNodes,
                                                       visualEvaluator,
                                                       planeIntersectionEvaluator));
             }
         }
-        if (outcome.scratchValidation.passed && m_targetDocument != nullptr)
+        if (outcome.componentValidation.passed)
         {
-            // Import the function of the selected variant, never whatever the scratch happens to
-            // name first: the seeded template root would otherwise replace the designed geometry.
-            std::string componentFunctionName;
-            if (auto const active = m_graph.activeConfiguration())
+            // The leaf authored its function directly in the design document. Record the ids it
+            // owns so composition and later iterations resolve them by identity, never by a
+            // display name that several functions can share.
+            outcome.importedFunctionName = componentFunctionName;
+            unsigned primaryId = 0;
+            std::vector<unsigned> helperIds;
+            std::string const prefix = ctx.componentScope.has_value()
+                                         ? ctx.componentScope->namespacePrefix
+                                         : std::string{};
+            if (m_targetDocument->getAssembly() != nullptr && !prefix.empty())
             {
-                if (auto const it = active->selectedVariants.find(task.nodeId);
-                    it != active->selectedVariants.end())
+                for (auto const & [fid, model] : m_targetDocument->getAssembly()->getFunctions())
                 {
-                    if (auto const * variant = m_graph.findVariant(it->second))
+                    if (!model || fid == 0)
                     {
-                        componentFunctionName = variant->functionName;
+                        continue;
+                    }
+                    std::string const name = model->getDisplayName().value_or("");
+                    if (name.rfind(prefix, 0) != 0)
+                    {
+                        continue;
+                    }
+                    if (name == componentFunctionName && primaryId == 0)
+                    {
+                        primaryId = fid;
+                    }
+                    else
+                    {
+                        helperIds.push_back(fid);
                     }
                 }
             }
-            std::string mergeError;
-            if (!scratch.mergeInto(
-                  *m_targetDocument, componentFunctionName, outcome.importedFunctionName, mergeError))
-            {
-                outcome.scratchValidation.passed = false;
-                outcome.scratchValidation.error = mergeError;
-            }
+            (void) m_graph.setNodeFunctionIdentity(
+              task.nodeId, prefix, primaryId, helperIds);
         }
         return outcome;
     }
@@ -744,6 +982,10 @@ namespace gladius::agent
             {
                 design::ComposedComponent component;
                 component.functionName = functionByNode.at(nodeId);
+                if (auto const * frozenNode = m_graph.findNode(nodeId))
+                {
+                    component.functionId = frozenNode->primaryFunctionId;
+                }
                 bool compositionFromNode = false;
                 if (auto const * node = m_graph.findNode(nodeId))
                 {
@@ -828,6 +1070,12 @@ namespace gladius::agent
             frozen[task.nodeId] = m_graph.isNodeFrozen(task.nodeId);
         }
 
+        std::size_t iteration = 0;
+        std::map<std::string, std::string> verdictReasons;
+        while (true)
+        {
+            ++iteration;
+            m_graph.setIteration(iteration);
         while (!pending.empty())
         {
             if (cancellation.isCancelled())
@@ -881,7 +1129,7 @@ namespace gladius::agent
 
             // A Feature node that combines two or more already-frozen target functions is a
             // declarative boolean combinator; compose it deterministically in C++ instead of
-            // spawning an isolated scratch leaf that cannot see its operands.
+            // spawning an isolated leaf that cannot see its operands.
             if (auto const * featNode = m_graph.findNode(nodeId);
                 featNode != nullptr && featNode->type == design::DesignNodeType::Feature
                 && featNode->targets.size() >= 2
@@ -994,12 +1242,13 @@ namespace gladius::agent
             // leaf surface does not expose. Run it here (post-merge, so facts measure the target
             // document) so gate 4 of `evaluateComponent` can pass and the freeze/merge can happen.
             std::string checklistGapText;
-            if (outcome.loopCompleted && outcome.scratchValidation.passed)
+            if (outcome.loopCompleted && outcome.componentValidation.passed)
             {
                 checklistGapText = runScopedChecklistGate(task, config.maxFlatNodesPerComponent);
             }
 
-            ComponentReviewVerdict verdict = evaluateComponent(task, outcome);
+            ComponentReviewVerdict verdict = evaluateComponent(
+              task, outcome, config.mvpGateRelaxed && iteration == 1);
             if (!verdict.passed && verdict.reason.find("Unchecked checklist entry") != std::string::npos
                 && !checklistGapText.empty())
             {
@@ -1007,6 +1256,7 @@ namespace gladius::agent
                 verdict.reason = "Unchecked checklist entries: " + checklistGapText;
             }
             result.verdicts[nodeId] = verdict;
+            verdictReasons[nodeId] = verdict.passed ? "accepted" : verdict.reason;
 
             if (verdict.passed)
             {
@@ -1102,7 +1352,103 @@ namespace gladius::agent
             pending.push_back(nodeId);
         }
 
-        result.completed = true;
+        // Close the iteration: the product owner decides whether another scrum pass makes sense.
+        design::IterationDecision decision;
+        decision.decision = "complete";
+        std::size_t const totalNodes = tasks.size();
+        std::size_t acceptedNodes = 0;
+        for (auto const & task : tasks)
+        {
+            if (m_graph.isNodeFrozen(task.nodeId))
+            {
+                ++acceptedNodes;
+            }
+        }
+        bool const budgetLeft = iteration < std::max<std::size_t>(1, config.hardMaxIterations);
+        if (acceptedNodes < totalNodes && budgetLeft
+            && (config.maxTotalModelTurns == 0
+                || result.totalModelTurns < config.maxTotalModelTurns))
+        {
+            if (config.runProductOwnerReview && budgetLeft)
+            {
+                decision = runProductOwnerReview(
+                  iteration, tasks, verdictReasons, config, cancellation, trace);
+            }
+            else
+            {
+                decision.decision = "continue";
+                decision.rationale = "Work remains and the iteration budget allows another pass";
+            }
+        }
+
+        IterationRecord record;
+        record.number = iteration;
+        record.decision = decision.decision;
+        record.rationale = decision.rationale;
+        record.acceptedNodes = acceptedNodes;
+        record.totalNodes = totalNodes;
+        record.snapshotPath = writeIterationSnapshot(iteration, decision);
+        if (!record.snapshotPath.empty())
+        {
+            result.snapshotPaths.push_back(record.snapshotPath);
+        }
+        result.iterations.push_back(record);
+
+        if (decision.decision == "continue" && budgetLeft)
+        {
+            for (auto const & nodeId : decision.focusNodes)
+            {
+                if (m_graph.isNodeFrozen(nodeId))
+                {
+                    (void) m_graph.unfreezeNode(nodeId);
+                    frozen[nodeId] = false;
+                }
+                if (std::find(pending.begin(), pending.end(), nodeId) == pending.end())
+                {
+                    pending.push_back(nodeId);
+                }
+                if (!decision.instructionsByNode.empty())
+                {
+                    if (auto const it = decision.instructionsByNode.find(nodeId);
+                        it != decision.instructionsByNode.end())
+                    {
+                        retryFeedback[nodeId] = it->second;
+                    }
+                }
+                ++record.refinedNodes;
+            }
+            // Nodes that were never accepted stay in the queue for the next iteration.
+            for (auto const & task : tasks)
+            {
+                if (!m_graph.isNodeFrozen(task.nodeId)
+                    && std::find(pending.begin(), pending.end(), task.nodeId) == pending.end())
+                {
+                    pending.push_back(task.nodeId);
+                }
+            }
+            if (!pending.empty())
+            {
+                result.iterations.back() = record;
+                continue;
+            }
+        }
+        break;
+        }
+
+        std::size_t openNodes = 0;
+        for (auto const & task : tasks)
+        {
+            if (!m_graph.isNodeFrozen(task.nodeId))
+            {
+                ++openNodes;
+            }
+        }
+        result.completed = openNodes == 0;
+        if (openNodes > 0 && result.error.empty())
+        {
+            result.error = "Design not accepted: " + std::to_string(openNodes)
+                           + " component(s) remain open";
+        }
         return result;
     }
 } // namespace gladius::agent

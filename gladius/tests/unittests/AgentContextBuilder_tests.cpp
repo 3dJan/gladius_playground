@@ -738,7 +738,8 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
                   std::string::npos);
         EXPECT_NE(component.find("import it and stop"), std::string::npos);
         EXPECT_NE(component.find("Stop when the scoped checklist gates pass"), std::string::npos);
-        EXPECT_NE(component.find("ensure_output_chain"), std::string::npos);
+        EXPECT_NE(component.find("preview_component"), std::string::npos);
+        EXPECT_NE(component.find("restore_main"), std::string::npos);
     }
 
     TEST(ContextBuilder, RolePrompts_PlaneIntersectionVerificationIsNamed)

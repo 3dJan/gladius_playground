@@ -473,7 +473,8 @@ namespace gladius::design::tests
         EXPECT_FALSE(has(requirements.registry, "create_configuration"));
         EXPECT_TRUE(has(component.registry, "set_program_snippet"));
         EXPECT_TRUE(has(component.registry, "import_library_item"));
-        EXPECT_TRUE(has(component.registry, "ensure_output_chain"));
+        EXPECT_TRUE(has(component.registry, "preview_component"));
+        EXPECT_TRUE(has(component.registry, "restore_main"));
         EXPECT_FALSE(has(component.registry, "create_variant"));
         EXPECT_FALSE(has(component.registry, "create_configuration"));
 

@@ -11,7 +11,7 @@
 #include "../design/DesignGraph.h"
 #include "../design/DesignTools.h"
 #include "../design/LibraryIndex.h"
-#include "../design/ScratchDocument.h"
+#include "../design/ComponentValidation.h"
 #include "../design/TodoStore.h"
 #include "../io/CancellationToken.h"
 
@@ -74,7 +74,7 @@ namespace gladius::agent
         std::string reason;
         std::size_t gatesPassed = 0;
         std::size_t gatesFailed = 0;
-        design::ScratchValidationResult scratchValidation;
+        design::ComponentValidationResult componentValidation;
         std::string importedFunctionName;
     };
 
@@ -90,7 +90,7 @@ namespace gladius::agent
         std::size_t truncatedTurns = 0;
         bool hasReport = false;
         design::ComponentReport report;
-        design::ScratchValidationResult scratchValidation;
+        design::ComponentValidationResult componentValidation;
         std::string importedFunctionName;
     };
 
@@ -111,6 +111,32 @@ namespace gladius::agent
         ///          drops whole messages in chunks, which keeps the sent prefix cache-friendly.
         std::size_t componentMaxContextTokens = 0;
         bool composeIntoTargetDocument = true;
+        /// @brief Effort of one refinement leaf; iteration 1 always uses componentLimits as the MVP
+        AgentLimits refineLimits{
+          .maxModelTurns = 8,
+          .maxToolCalls = 40,
+          .maxWallTime = std::chrono::minutes(5)};
+        /// @brief Attempts per node inside one iteration before the owner decides
+        std::size_t maxAttemptsPerNodePerIteration = 1;
+        /// @brief Safety cap on scrum iterations; the product owner normally stops earlier
+        std::size_t hardMaxIterations = 6;
+        /// @brief Run the product-owner review between iterations (always on in production)
+        bool runProductOwnerReview = true;
+        /// @brief Iteration 1 accepts on MVP gates, later iterations on the full acceptance gates
+        /// @details Off by default so callers opt in; the productive session turns it on.
+        bool mvpGateRelaxed = false;
+    };
+
+    /// @brief One scrum iteration and what the product owner decided about it
+    struct IterationRecord
+    {
+        std::size_t number = 0;
+        std::string decision = "continue";
+        std::string rationale;
+        std::size_t acceptedNodes = 0;
+        std::size_t refinedNodes = 0;
+        std::size_t totalNodes = 0;
+        std::string snapshotPath;
     };
 
     /// @brief Aggregate metrics emitted by `DesignOrchestrator::run`
@@ -133,12 +159,16 @@ namespace gladius::agent
         /// @brief Library entries written while freezing reusable components
         std::vector<std::string> exportedLibraryEntries;
         std::map<std::string, ComponentReviewVerdict> verdicts;
+        /// @brief One record per scrum iteration, in order
+        std::vector<IterationRecord> iterations;
+        /// @brief Snapshot files written during the run (3MF and manifest)
+        std::vector<std::string> snapshotPaths;
     };
 
     /**
      * @brief Runs a hierarchical design sequentially across leaf components.
      * @details Dispatches each leaf only when its `dependsOn` predecessors are frozen, runs it on
-     *          an isolated scratch document (or custom `LeafRunner`), evaluates deterministic CAD
+     *          the shared design document (or a custom `LeafRunner`), evaluates deterministic CAD
      *          gates before accepting/freezing, enforces `kMaxRedesignsPerNode` with strictly-better
      *          progress checks, and composes frozen leaf functions into `main_3`.
      */
@@ -184,13 +214,14 @@ namespace gladius::agent
         /**
          * @brief Evaluate deterministic gates for a component outcome in fixed order:
          *        1. Component self-report present (missing report ⇒ failed)
-         *        2. CadGates / ScratchValidationResult
+         *        2. CadGates / ComponentValidationResult
          *        3. Interface compliance (`checkScopedInterfaces`)
          *        4. Scoped checklist entries (`TodoStore`)
          */
         [[nodiscard]] ComponentReviewVerdict evaluateComponent(
           ComponentTask const & task,
-          LeafExecutionOutcome const & outcome) const;
+          LeafExecutionOutcome const & outcome,
+          bool relaxedGates = false) const;
 
         /// @brief Execute `tasks` sequentially respecting `dependsOn` and retry budgets
         [[nodiscard]] OrchestratorResult run(std::vector<ComponentTask> const & tasks,
@@ -200,7 +231,7 @@ namespace gladius::agent
 
       private:
         /**
-         * @brief Evaluate deterministic scoped checklist entries for a node after its scratch
+         * @brief Evaluate deterministic scoped checklist entries for a node after its component
          *        validation passed, recording gate-backed evidence in `TodoStore`.
          * @details Deterministic entries can only be checked by the gate evaluator, which the
          *          leaf surface does not expose (`finish_design` is orchestrator-only). Running
@@ -210,6 +241,24 @@ namespace gladius::agent
          */
         [[nodiscard]] std::string runScopedChecklistGate(ComponentTask const & task,
                                                          std::size_t maxFlatNodes) const;
+
+        /**
+         * @brief Product-owner review that closes one iteration.
+         * @details Runs the LLM owner when a provider is configured and falls back to a
+         *          deterministic decision (continue while work remains, otherwise complete).
+         *          The owner can add requirements, add components, focus or accept nodes.
+         */
+        [[nodiscard]] design::IterationDecision runProductOwnerReview(
+          std::size_t iteration,
+          std::vector<ComponentTask> const & tasks,
+          std::map<std::string, std::string> const & verdictReasons,
+          OrchestratorConfig const & config,
+          io::CancellationToken const & cancellation,
+          trace::AgentTraceRecorder * trace);
+
+        /// @brief Write the iteration snapshot next to the design document
+        std::string writeIterationSnapshot(std::size_t iteration,
+                                           design::IterationDecision const & decision);
 
         [[nodiscard]] LeafExecutionOutcome runLeafWithAgentLoop(
           ComponentTask const & task,

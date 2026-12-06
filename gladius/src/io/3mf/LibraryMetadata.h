@@ -114,22 +114,5 @@ namespace gladius::io
     pruneSourceForImport(std::filesystem::path const & filePath,
                          events::SharedLogger logger);
 
-    /// @brief Prunes a source model to one function and its transitive dependencies.
-    ///
-    /// In-memory counterpart of @ref pruneSourceForImport for models the caller already holds
-    /// (a scratch document, for instance). Removes build items and every resource outside the
-    /// dependency closure, so the result can be merged without dragging the source document's
-    /// whole function library along. The round-trip through a buffer keeps no dangling
-    /// ResourceIdNode references.
-    ///
-    /// @param sourceModel The model to prune.
-    /// @param taggedModelResourceIds Model resource IDs of the functions to keep.
-    /// @param logger Logger for warnings and errors (may be nullptr).
-    /// @return A pruned model ready for MergeFromModel, or std::nullopt when the closure cannot
-    ///         be computed.
-    [[nodiscard]] std::optional<Lib3MF::PModel>
-    pruneSourceModelForImport(Lib3MF::PModel const & sourceModel,
-                              std::vector<Lib3MF_uint32> const & taggedModelResourceIds,
-                              events::SharedLogger logger);
 
 } // namespace gladius::io

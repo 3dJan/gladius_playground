@@ -12,6 +12,7 @@
 #include "../tools/ToolRegistry.h"
 #include "../tools/TransactionManager.h"
 
+#include <array>
 #include <coro/coro.hpp>
 #include <cstddef>
 #include <filesystem>
@@ -94,7 +95,9 @@ namespace gladius::design
         /// @brief Component design: model read/write and library, without finish_design
         Component,
         /// @brief Review gate: reads, one viewport capture and verdict tools, no geometry writes
-        Review
+        Review,
+        /// @brief Product owner: reviews an iteration and decides continue/complete/redecompose
+        ProductOwner
     };
 
     /// @brief Tools the given surface keeps; an empty span means "everything"
@@ -136,6 +139,32 @@ namespace gladius::design
             ++assemblyRevision;
             viewportCache.clear();
         }
+    };
+
+    /// @brief Ownership scope of one leaf component working in the shared design document
+    /// @details A leaf may define functions only inside its namespace prefix and may call only
+    ///          functions it owns, functions that existed when it started, or `main`. The scope
+    ///          keeps concurrent-looking edits from different components distinguishable in one
+    ///          document and makes composition resolve functions by identity, not by name.
+    struct ComponentScope
+    {
+        std::string nodeId;
+        /// @brief Namespace prefix every function this leaf defines must start with
+        std::string namespacePrefix;
+        /// @brief Function ids the leaf authored (primary first)
+        std::vector<unsigned> ownedFunctionIds;
+        /// @brief Function ids that already existed when the leaf started
+        std::vector<unsigned> baselineFunctionIds;
+    };
+
+    /// @brief Root function and domain saved before a preview, restored afterwards
+    struct PreviewGuard
+    {
+        bool active = false;
+        std::string mainSnippet;
+        bool hasDomain = false;
+        std::array<float, 3> minPoint{};
+        std::array<float, 3> maxPoint{};
     };
 
     /// @brief Shared context for design-space, transaction, checkpoint, and evaluation tools
@@ -199,6 +228,12 @@ namespace gladius::design
         /// @details The session owns phase completion criteria, so the tool asks it instead of
         ///          trusting the model's own judgement that the phase is done.
         std::function<std::string()> subtaskGate;
+        /// @brief Ownership scope when a leaf works in the shared design document
+        std::optional<ComponentScope> componentScope;
+        /// @brief Saved root function/domain of an active preview
+        PreviewGuard previewGuard;
+        /// @brief Decision written by `report_iteration_decision` during a product-owner review
+        IterationDecision * iterationDecision = nullptr;
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

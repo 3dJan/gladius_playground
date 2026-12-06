@@ -2,7 +2,7 @@
 
 #include "AgentToolOutput.h"
 #include "Renderability.h"
-#include "ScratchDocument.h"
+#include "MainComposition.h"
 #include "../Document.h"
 #include "../EventLogger.h"
 #include "../ExpressionParser.h"
@@ -44,7 +44,7 @@ namespace gladius::design::detail
                   notifyDesignStateChanged(ctx, DesignPhase::DevelopComponents);
               }
               return ok ? nlohmann::json{{"success", true}}
-                        : nlohmann::json{{"success", false}, {"error", "Transaction already active"}};
+                        : nlohmann::json{{"success", false}, {"error", "Transaction already active: call commit_edit (or rollback_edit) before starting another edit"}};
           });
 
         registry.registerSyncTool(
@@ -476,6 +476,13 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "snippet is required"}};
               }
+              {
+                  std::string scopeError;
+                  if (!checkComponentScope(ctx, snippet, scopeError))
+                  {
+                      return {{"success", false}, {"error", scopeError}};
+                  }
+              }
               try
               {
                   std::string normalizedSnippet;
@@ -485,7 +492,23 @@ namespace gladius::design::detail
                       auto const token = ctx.document->waitForAssemblyToken();
                       auto assembly = ctx.document->getAssembly();
                       ExpressionParser parser;
-                      auto const report = ProgramSnippetApplier::apply(snippet, *assembly, parser);
+                      auto report = ProgramSnippetApplier::apply(snippet, *assembly, parser);
+                      if (!report.failed.empty())
+                      {
+                          // A call written without its id is a mechanical mistake; qualify it and
+                          // retry once instead of spending a model turn on the error.
+                          std::vector<std::string> messages;
+                          messages.reserve(report.failed.size());
+                          for (auto const & f : report.failed)
+                          {
+                              messages.push_back(f.message);
+                          }
+                          std::string const qualified = autoQualifyCalls(snippet, messages);
+                          if (qualified != snippet)
+                          {
+                              report = ProgramSnippetApplier::apply(qualified, *assembly, parser);
+                          }
+                      }
                       if (!report.failed.empty())
                       {
                           nlohmann::json errs = nlohmann::json::array();
@@ -612,6 +635,11 @@ namespace gladius::design::detail
                   if (entry.is_string())
                   {
                       part = entry.get<std::string>();
+                      std::string scopeError;
+                      if (!checkComponentScope(ctx, part, scopeError))
+                      {
+                          co_return {{"success", false}, {"error", scopeError}};
+                      }
                   }
                   else if (entry.is_object() && entry.contains("snippet")
                            && entry["snippet"].is_string())
@@ -947,6 +975,151 @@ namespace gladius::design::detail
                       {"composedCount", components.size()},
                       {"rootFunctionId", facts.rootFunctionId},
                       {"isRenderable", facts.isRenderable()}};
+          });
+
+        nlohmann::json const previewSchema = nlohmann::json::parse(R"json({
+          "type": "object",
+          "required": ["function"],
+          "properties": {
+            "function": { "type": "string" },
+            "minPoint": { "type": "array", "items": { "type": "number" } },
+            "maxPoint": { "type": "array", "items": { "type": "number" } }
+          }
+        })json");
+
+        registry.registerSyncTool(
+          {"preview_component",
+           "Temporarily render one of your functions as the root output so it can be inspected in "
+           "isolation (screenshots, plane intersections, bounds). Pass the function name you "
+           "authored; the previous root is saved. Call restore_main when done; the orchestrator "
+           "restores automatically at the end of your run.",
+           previewSchema,
+           tools::ToolPolicy::ModelModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document || !ctx.document->getAssembly())
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              std::string const functionName = args.value("function", "");
+              if (functionName.empty())
+              {
+                  return {{"success", false}, {"error", "function is required"}};
+              }
+              if (ctx.componentScope.has_value())
+              {
+                  std::string const & prefix = ctx.componentScope->namespacePrefix;
+                  bool allowed = prefix.empty() || functionName.rfind(prefix, 0) == 0;
+                  if (!allowed)
+                  {
+                      for (auto const id : ctx.componentScope->baselineFunctionIds)
+                      {
+                          if (auto const model = ctx.document->getAssembly()->findModel(id);
+                              model && model->getDisplayName().value_or("") == functionName)
+                          {
+                              allowed = true;
+                              break;
+                          }
+                      }
+                  }
+                  if (!allowed)
+                  {
+                      return {{"success", false},
+                              {"error", "You can preview only functions you own (prefix '" + prefix
+                                          + "') or functions that already existed in the document."}};
+                  }
+              }
+              if (!ctx.previewGuard.active)
+              {
+                  auto const token = ctx.document->waitForAssemblyToken();
+                  std::string const listing =
+                    ExpressionToGraphConverter::convertProgramToSnippet(
+                      *ctx.document->getAssembly());
+                  ctx.previewGuard.mainSnippet =
+                    agent_tool_output::filterProgramListing(listing, {"main"});
+                  ctx.previewGuard.active = true;
+              }
+              std::string composeError;
+              if (!composeMain3Union(*ctx.document, {functionName}, composeError))
+              {
+                  return {{"success", false}, {"error", composeError}};
+              }
+
+              bool const setDomain = args.contains("minPoint") || args.contains("maxPoint");
+              if (setDomain)
+              {
+                  std::array<float, 3> minPoint{-kDefaultDomainHalfExtent,
+                                                -kDefaultDomainHalfExtent,
+                                                -kDefaultDomainHalfExtent};
+                  std::array<float, 3> maxPoint{kDefaultDomainHalfExtent,
+                                                kDefaultDomainHalfExtent,
+                                                kDefaultDomainHalfExtent};
+                  if (!readDomainPoint(args, "minPoint", minPoint)
+                      || !readDomainPoint(args, "maxPoint", maxPoint))
+                  {
+                      return {{"success", false},
+                              {"error", "minPoint and maxPoint must be [x,y,z] number arrays"}};
+                  }
+                  auto const facts = collectRenderabilityFacts(ctx.document);
+                  [&]()
+                  {
+                      auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                      auto const model = ctx.document->get3mfModel();
+                      if (!model || facts.rootFunctionId == 0)
+                      {
+                          return;
+                      }
+                      auto function = io::findFunctionResource(
+                        model, static_cast<ResourceId>(facts.rootFunctionId));
+                      std::string const channel = functionGeometryChannel(
+                        *ctx.document->getAssembly(), facts.rootFunctionId);
+                      if (function && !channel.empty())
+                      {
+                          (void) io::reconcileVolumetricOutputChain(model,
+                                                                   function,
+                                                                   minPoint,
+                                                                   maxPoint,
+                                                                   ctx.document->getSharedLogger(),
+                                                                   /*replaceDomain=*/true,
+                                                                   channel);
+                      }
+                  }();
+                  ctx.previewGuard.hasDomain = true;
+                  ctx.previewGuard.minPoint = minPoint;
+                  ctx.previewGuard.maxPoint = maxPoint;
+                  ctx.document->updateDocumentFrom3mfModel();
+                  ctx.document->rebuildResourceDependencyGraph();
+                  ctx.document->refreshModelBlocking();
+                  ctx.document->markFileAsChanged();
+                  ctx.document->signalStructuralEdit();
+                  ctx.cache.invalidate();
+              }
+
+              auto const facts = collectRenderabilityFacts(ctx.document);
+              if (ctx.onDocumentModified)
+              {
+                  ctx.onDocumentModified();
+              }
+              return {{"success", true},
+                      {"previewing", functionName},
+                      {"rootFunctionId", facts.rootFunctionId},
+                      {"isRenderable", facts.isRenderable()}};
+          });
+
+        registry.registerSyncTool(
+          {"restore_main",
+           "Restore the root function and evaluation domain saved by preview_component. Safe to "
+           "call when no preview is active.",
+           {{"type", "object"}, {"properties", nlohmann::json::object()}},
+           tools::ToolPolicy::ModelModification},
+          [&ctx](nlohmann::json const &) -> nlohmann::json
+          {
+              std::string error;
+              if (!restorePreview(ctx, error))
+              {
+                  return {{"success", false}, {"error", error}};
+              }
+              return {{"success", true}, {"restored", true}};
           });
     }
 } // namespace gladius::design::detail

@@ -103,7 +103,7 @@ namespace gladius::agent
             }
             // A declarative boolean Feature node (e.g. intersection/difference over two targets)
             // is composed deterministically by DesignOrchestrator and does not need its own
-            // variant, interface, or leaf scratch checklist.
+            // variant, interface, or leaf checklist.
             if (node.type == design::DesignNodeType::Feature && node.targets.size() >= 2)
             {
                 continue;
@@ -454,8 +454,12 @@ namespace gladius::agent
                 orchestrator.setOrchestratorProviderFactory(m_orchestratorProviderFactory);
             }
             orchestrator.setEventQueue(m_eventQueue);
+            OrchestratorConfig orchestratorConfig = config.orchestrator;
+            // Scrum: the first pass accepts MVPs on the coarse gates, later iterations prove the
+            // full acceptance checklist.
+            orchestratorConfig.mvpGateRelaxed = true;
             session.orchestration =
-              orchestrator.run(session.componentTasks, config.orchestrator, cancellation, trace);
+              orchestrator.run(session.componentTasks, orchestratorConfig, cancellation, trace);
             if (!session.orchestration.completed)
             {
                 session.error = session.orchestration.error.empty()

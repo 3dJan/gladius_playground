@@ -165,6 +165,37 @@ namespace gladius::design::detail
                                        char const * field,
                                        std::array<float, 3> & out);
 
+    /**
+     * @brief Rejects a snippet that defines or calls outside the leaf's ownership scope.
+     * @details Only the definition headers are checked here; unresolved calls are already
+     *          rejected by the parser. Empty scope accepts everything.
+     * @return True when the snippet is inside the scope; fills `errorOut` otherwise.
+     */
+    [[nodiscard]] bool checkComponentScope(DesignToolContext const & ctx,
+                                           std::string const & snippet,
+                                           std::string & errorOut);
+
+    /**
+     * @brief Rewrites unqualified calls to the id-qualified form the parser demands.
+     * @details The parser rejects `foo(` when the document holds `foo_60(`. The fix is mechanical,
+     *          so doing it here saves a whole model turn (and the prefill of the failed result).
+     */
+    [[nodiscard]] std::string autoQualifyCalls(std::string const & snippet,
+                                               std::vector<std::string> const & errorMessages);
+
+    /// @brief Namespace prefix of a node: `node_<n>_<slug>`
+    [[nodiscard]] std::string componentNamespace(DesignGraph const & graph,
+                                                 std::string const & nodeId,
+                                                 std::string const & nodeName);
+
+    /**
+     * @brief Restores the root function and domain saved by `preview_component`.
+     * @details Idempotent: a second call is a no-op. Used by `restore_main` and by the
+     *          orchestrator after every leaf run, so a failed run can never leave the design
+     *          document rendering a preview.
+     */
+    [[nodiscard]] bool restorePreview(DesignToolContext & ctx, std::string & errorOut);
+
     /// @brief Advances DesignGraph::phase() if appropriate and notifies the UI immediately.
     void notifyDesignStateChanged(DesignToolContext & ctx,
                                                 std::optional<DesignPhase> targetPhase = std::nullopt);

@@ -1,14 +1,19 @@
 #include "DesignToolsInternal.h"
 
 #include "Renderability.h"
+#include "../Document.h"
+#include "../ExpressionParser.h"
+#include "../ProgramSnippetApplier.h"
 #include "../nodes/Assembly.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <exception>
 #include <limits>
 #include <sstream>
+#include <string_view>
 
 namespace gladius::design::detail
 {
@@ -538,6 +543,154 @@ namespace gladius::design::detail
                 return false;
             }
             out[i] = value[i].get<float>();
+        }
+        return true;
+    }
+
+    bool checkComponentScope(DesignToolContext const & ctx,
+                             std::string const & snippet,
+                             std::string & errorOut)
+    {
+        if (!ctx.componentScope.has_value() || ctx.componentScope->namespacePrefix.empty())
+        {
+            return true;
+        }
+        std::string const & prefix = ctx.componentScope->namespacePrefix;
+        std::istringstream lines{snippet};
+        std::string line;
+        while (std::getline(lines, line))
+        {
+            constexpr std::string_view header = "// Function: ";
+            if (line.rfind(header, 0) != 0)
+            {
+                continue;
+            }
+            std::string const rest = line.substr(header.size());
+            std::size_t const separator = rest.find(" (ID:");
+            std::string const name = separator == std::string::npos ? rest : rest.substr(0, separator);
+            if (name.empty() || name == "main")
+            {
+                continue;
+            }
+            if (name.rfind(prefix, 0) != 0)
+            {
+                errorOut = "Function '" + name + "' is outside this component's namespace. Name "
+                           "every function you define with the prefix '" + prefix
+                           + "' (for example '" + prefix + "_helper'), so it cannot collide with "
+                             "another component's work.";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::string autoQualifyCalls(std::string const & snippet,
+                                  std::vector<std::string> const & errorMessages)
+    {
+        std::string out = snippet;
+        constexpr std::string_view marker = "must be qualified as '";
+        for (auto const & message : errorMessages)
+        {
+            auto const pos = message.find(marker);
+            if (pos == std::string::npos)
+            {
+                continue;
+            }
+            auto const start = pos + marker.size();
+            auto const end = message.find('\'', start);
+            if (end == std::string::npos)
+            {
+                continue;
+            }
+            std::string const qualified = message.substr(start, end - start);
+            auto const separator = qualified.rfind('_');
+            if (separator == std::string::npos || separator == 0)
+            {
+                continue;
+            }
+            std::string const name = qualified.substr(0, separator);
+            std::string const search = name + "(";
+            std::string const replace = qualified + "(";
+            std::size_t cursor = 0;
+            while ((cursor = out.find(search, cursor)) != std::string::npos)
+            {
+                out.replace(cursor, search.size(), replace);
+                cursor += replace.size();
+            }
+        }
+        return out;
+    }
+
+    std::string componentNamespace(DesignGraph const & graph,
+                                   std::string const & nodeId,
+                                   std::string const & nodeName)
+    {
+        std::size_t index = 0;
+        for (auto const & [id, node] : graph.nodes())
+        {
+            ++index;
+            if (id == nodeId)
+            {
+                break;
+            }
+        }
+        std::string slug;
+        for (unsigned char c : nodeName)
+        {
+            if (std::isalnum(c) != 0)
+            {
+                slug.push_back(static_cast<char>(std::tolower(c)));
+            }
+            else if (!slug.empty() && slug.back() != '_')
+            {
+                slug.push_back('_');
+            }
+        }
+        while (!slug.empty() && slug.back() == '_')
+        {
+            slug.pop_back();
+        }
+        if (slug.empty())
+        {
+            slug = "part";
+        }
+        return "node_" + std::to_string(index) + "_" + slug;
+    }
+
+    bool restorePreview(DesignToolContext & ctx, std::string & errorOut)
+    {
+        if (!ctx.previewGuard.active)
+        {
+            return true;
+        }
+        if (ctx.document == nullptr || ctx.document->getAssembly() == nullptr)
+        {
+            errorOut = "No active document to restore";
+            return false;
+        }
+        if (!ctx.previewGuard.mainSnippet.empty())
+        {
+            auto const token = ctx.document->waitForAssemblyToken();
+            ExpressionParser parser;
+            auto const report = ProgramSnippetApplier::apply(ctx.previewGuard.mainSnippet,
+                                                             *ctx.document->getAssembly(),
+                                                             parser);
+            if (!report.failed.empty())
+            {
+                errorOut = "Could not restore the root function: " + report.failed.front().message;
+                return false;
+            }
+        }
+        ctx.document->update3mfModel();
+        ctx.document->rebuildResourceDependencyGraph();
+        ctx.document->refreshModelBlocking();
+        ctx.document->markFileAsChanged();
+        ctx.document->signalStructuralEdit();
+        ctx.cache.invalidate();
+        ctx.previewGuard = {};
+        if (ctx.onDocumentModified)
+        {
+            ctx.onDocumentModified();
         }
         return true;
     }

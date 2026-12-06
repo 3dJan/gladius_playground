@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -319,6 +320,32 @@ namespace gladius::design
         double blendRadiusMm = 0.0;
         /// @brief Nodes this one modifies; empty means it combines with the whole body so far
         std::vector<std::string> targets;
+        /// @brief Function-name prefix this node's leaf owns in the shared document
+        std::string functionNamespace;
+        /// @brief Function id of the selected variant's geometry, 0 until the leaf authored it
+        unsigned primaryFunctionId = 0;
+        /// @brief Function ids of helpers the leaf authored next to the primary function
+        std::vector<unsigned> helperFunctionIds;
+    };
+
+    /// @brief Product-owner decision that closes one scrum iteration
+    struct IterationDecision
+    {
+        /// @brief continue | complete | ask_user | redecompose
+        std::string decision = "continue";
+        std::string rationale;
+        /// @brief Nodes the next iteration should refine
+        std::vector<std::string> focusNodes;
+        /// @brief Nodes the owner accepts as they are
+        std::vector<std::string> acceptNodes;
+        /// @brief Nodes the owner rejects; they are redesigned next iteration
+        std::vector<std::string> rejectNodes;
+        /// @brief Per-node instructions fed to the next leaf attempt
+        std::map<std::string, std::string> instructionsByNode;
+        /// @brief Requirement ids added by the owner in this review
+        std::vector<std::string> addedRequirements;
+        /// @brief Node ids added by the owner in this review
+        std::vector<std::string> addedNodes;
     };
 
     struct Configuration

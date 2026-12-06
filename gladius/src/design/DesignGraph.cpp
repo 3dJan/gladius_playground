@@ -382,6 +382,22 @@ namespace gladius::design
         return true;
     }
 
+    bool DesignGraph::setNodeFunctionIdentity(std::string const & nodeId,
+                                              std::string functionNamespace,
+                                              unsigned primaryFunctionId,
+                                              std::vector<unsigned> helperFunctionIds)
+    {
+        auto const it = m_nodes.find(nodeId);
+        if (it == m_nodes.end())
+        {
+            return false;
+        }
+        it->second.functionNamespace = std::move(functionNamespace);
+        it->second.primaryFunctionId = primaryFunctionId;
+        it->second.helperFunctionIds = std::move(helperFunctionIds);
+        return true;
+    }
+
     DesignNode const * DesignGraph::findNode(std::string const & nodeId) const
     {
         auto it = m_nodes.find(nodeId);
@@ -736,6 +752,18 @@ namespace gladius::design
                 {"blendRadiusMm", n.blendRadiusMm},
                 {"targets", n.targets}
             };
+            if (!n.functionNamespace.empty())
+            {
+                item["functionNamespace"] = n.functionNamespace;
+            }
+            if (n.primaryFunctionId != 0)
+            {
+                item["primaryFunctionId"] = n.primaryFunctionId;
+            }
+            if (!n.helperFunctionIds.empty())
+            {
+                item["helperFunctionIds"] = n.helperFunctionIds;
+            }
             if (n.libraryEntry.has_value())
             {
                 item["libraryEntry"] = {{"category", n.libraryEntry->category},
@@ -820,6 +848,7 @@ namespace gladius::design
 
         return {
             {"phase", toString(m_phase)},
+            {"iteration", m_iteration},
             {"goal", m_goal},
             {"requirements", std::move(reqs)},
             {"nodes", std::move(nodesArr)},
@@ -862,6 +891,7 @@ namespace gladius::design
         };
 
         m_phase = designPhaseFromString(json.value("phase", "ClarifyRequirements"));
+        m_iteration = json.value("iteration", std::size_t{0});
         m_goal = json.value("goal", std::string{});
         m_manufacturingProcess =
           manufacturingProcessFromString(json.value("manufacturingProcess", std::string{"fdm"}));
@@ -918,6 +948,10 @@ namespace gladius::design
                 node.composition = compositionModeFromString(n.value("composition", "union"));
                 node.blendRadiusMm = n.value("blendRadiusMm", 0.0);
                 node.targets = n.value("targets", std::vector<std::string>{});
+                node.functionNamespace = n.value("functionNamespace", std::string{});
+                node.primaryFunctionId = n.value("primaryFunctionId", 0u);
+                node.helperFunctionIds =
+                  n.value("helperFunctionIds", std::vector<unsigned>{});
                 if (n.contains("libraryEntry") && n["libraryEntry"].is_object())
                 {
                     auto const & lib = n["libraryEntry"];
@@ -1078,6 +1112,7 @@ namespace gladius::design
     void DesignGraph::clear()
     {
         m_phase = DesignPhase::ClarifyRequirements;
+        m_iteration = 0;
         m_goal.clear();
         m_requirements.clear();
         m_nodes.clear();

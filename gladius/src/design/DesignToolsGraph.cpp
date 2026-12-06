@@ -682,6 +682,108 @@ namespace gladius::design::detail
                        cfg ? nlohmann::json(cfg->selectedVariants) : nlohmann::json::object()}};
           });
 
+        nlohmann::json const iterationDecisionSchema = nlohmann::json::parse(R"json({
+          "type": "object",
+          "required": ["decision"],
+          "properties": {
+            "decision": { "type": "string", "enum": ["continue", "complete", "ask_user", "redecompose"] },
+            "rationale": { "type": "string" },
+            "focusNodes": { "type": "array", "items": { "type": "string" } },
+            "acceptNodes": { "type": "array", "items": { "type": "string" } },
+            "rejectNodes": { "type": "array", "items": { "type": "string" } },
+            "instructionsByNode": { "type": "object", "additionalProperties": { "type": "string" } },
+            "newRequirements": { "type": "array", "items": { "type": "string" } },
+            "newFunctions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "type": { "type": "string" }
+                }
+              }
+            }
+          }
+        })json");
+
+        registry.registerSyncTool(
+          {"report_iteration_decision",
+           "Close the current scrum iteration as the product owner: decide whether another pass "
+           "makes sense, which nodes to refine, which to accept, and what new requirements or "
+           "components the next pass must cover.",
+           iterationDecisionSchema,
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (ctx.iterationDecision == nullptr)
+              {
+                  return {{"success", false},
+                          {"error", "No iteration review is active in this run"}};
+              }
+              auto & decision = *ctx.iterationDecision;
+              decision.decision = args.value("decision", "continue");
+              decision.rationale = args.value("rationale", "");
+              auto readList = [&args](char const * field, std::vector<std::string> & out)
+              {
+                  if (args.contains(field) && args[field].is_array())
+                  {
+                      for (auto const & entry : args[field])
+                      {
+                          if (entry.is_string())
+                          {
+                              out.push_back(entry.get<std::string>());
+                          }
+                      }
+                  }
+              };
+              readList("focusNodes", decision.focusNodes);
+              readList("acceptNodes", decision.acceptNodes);
+              readList("rejectNodes", decision.rejectNodes);
+              if (args.contains("instructionsByNode") && args["instructionsByNode"].is_object())
+              {
+                  for (auto const & [nodeId, text] : args["instructionsByNode"].items())
+                  {
+                      if (text.is_string())
+                      {
+                          decision.instructionsByNode[nodeId] = text.get<std::string>();
+                      }
+                  }
+              }
+              if (args.contains("newRequirements") && args["newRequirements"].is_array())
+              {
+                  for (auto const & entry : args["newRequirements"])
+                  {
+                      if (entry.is_string())
+                      {
+                          auto const id = ctx.graph.addRequirement(entry.get<std::string>());
+                          decision.addedRequirements.push_back(id);
+                      }
+                  }
+              }
+              if (args.contains("newFunctions") && args["newFunctions"].is_array())
+              {
+                  for (auto const & entry : args["newFunctions"])
+                  {
+                      if (!entry.is_object())
+                      {
+                          continue;
+                      }
+                      auto const name = entry.value("name", "");
+                      if (name.empty())
+                      {
+                          continue;
+                      }
+                      auto const nodeId = ctx.graph.addNode(
+                        design::DesignNodeType::Component, name);
+                      decision.addedNodes.push_back(nodeId);
+                  }
+              }
+              return {{"success", true},
+                      {"decision", decision.decision},
+                      {"addedRequirements", decision.addedRequirements},
+                      {"addedNodes", decision.addedNodes}};
+          });
+
         registry.registerSyncTool(
           {"report_component",
            "Submit a structured self-report for a scoped component node before handing back to the orchestrator.",

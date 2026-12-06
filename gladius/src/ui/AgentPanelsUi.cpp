@@ -99,8 +99,13 @@ namespace gladius::ui
             {
                 return "No planning tasks yet";
             }
-            return std::to_string(done) + " of " + std::to_string(todos.items().size())
-                   + " tasks complete";
+            std::string text = std::to_string(done) + " of "
+                               + std::to_string(todos.items().size()) + " tasks complete";
+            if (graph.iteration() > 0)
+            {
+                text = "Iteration " + std::to_string(graph.iteration()) + " - " + text;
+            }
+            return text;
         }
 
         std::size_t passed = 0;

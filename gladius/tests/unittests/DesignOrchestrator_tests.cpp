@@ -7,7 +7,10 @@
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
-#include "design/ScratchDocument.h"
+#include "design/ComponentValidation.h"
+#include "design/DesignDomain.h"
+#include "design/DesignToolsInternal.h"
+#include "design/MainComposition.h"
 #include "design/TemplateSeed.h"
 #include "design/TodoStore.h"
 #include "io/CancellationToken.h"
@@ -39,8 +42,8 @@ namespace gladius::agent::tests
             outcome.hasReport = true;
             outcome.report.nodeId = nodeId;
             outcome.report.satisfied = {"envelope", "interfaces"};
-            outcome.scratchValidation.passed = true;
-            outcome.scratchValidation.flatNodeCount = 12;
+            outcome.componentValidation.passed = true;
+            outcome.componentValidation.flatNodeCount = 12;
             outcome.importedFunctionName = fnName;
             return outcome;
         }
@@ -221,72 +224,234 @@ namespace gladius::agent::tests
         EXPECT_TRUE(graph.hasPendingRequirementChanges());
     }
 
-    TEST(ScratchComponentDocument_MergeAndCompose, BuildsValidMultiComponentAssembly)
+    TEST(MainComposition_MultipleComponents, ComposesUnionIntoRoot)
     {
         auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
         Document targetDoc(logger);
         auto const seed = design::seedVolumetricTemplate(&targetDoc);
         ASSERT_TRUE(seed.success) << seed.error;
+        ASSERT_NE(targetDoc.getAssembly(), nullptr);
 
-        design::ScratchComponentDocument scratchA(logger, nullptr);
-        design::ScratchComponentDocument scratchB(logger, nullptr);
-        std::string err;
-        ASSERT_TRUE(scratchA.initialize(err)) << err;
-        ASSERT_TRUE(scratchB.initialize(err)) << err;
-
-        auto const valA = scratchA.validateStandalone();
-        auto const valB = scratchB.validateStandalone();
-        ASSERT_TRUE(valA.passed) << valA.error;
-        ASSERT_TRUE(valB.passed) << valB.error;
-
-        std::string fnA;
-        std::string fnB;
-        ASSERT_TRUE(scratchA.mergeInto(targetDoc, "", fnA, err)) << err;
-        ASSERT_TRUE(scratchB.mergeInto(targetDoc, "", fnB, err)) << err;
-        EXPECT_FALSE(fnA.empty());
-        EXPECT_FALSE(fnB.empty());
-        EXPECT_NE(fnA, fnB);
-        // Without a requested function the root is imported, not an arbitrary helper.
-        EXPECT_EQ(fnA.rfind("main", 0), 0u) << fnA;
-
-        ASSERT_TRUE(design::composeMain3Union(targetDoc, {fnA, fnB}, err)) << err;
-        auto const facts = design::collectRenderabilityFacts(&targetDoc);
-        EXPECT_TRUE(facts.isRenderable()) << facts.blockersAsText();
-    }
-
-    TEST(ScratchComponentDocument_MergeTarget, NamedFunction_IsImportedInsteadOfTemplateRoot)
-    {
-        // Arrange: a leaf function next to the seeded template functions
-        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
-        Document targetDoc(logger);
-        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
-
-        design::ScratchComponentDocument scratch(logger, nullptr);
-        std::string err;
-        ASSERT_TRUE(scratch.initialize(err)) << err;
-        ASSERT_NE(scratch.document(), nullptr);
-        ASSERT_NE(scratch.document()->getAssembly(), nullptr);
         ExpressionParser parser;
         auto const applied = ProgramSnippetApplier::apply(
-          "// Function: LeafPart (ID: 60)\n"
-          "float LeafPart_60(vec3 pos) {\n"
-          "  return length(pos) - 3.0;\n"
+          "// Function: leaf_a (ID: 100)\n"
+          "float leaf_a_100(vec3 pos) {\n"
+          "  return length(pos) - 5.0;\n"
+          "}\n"
+          "// Function: leaf_b (ID: 101)\n"
+          "float leaf_b_101(vec3 pos) {\n"
+          "  return length(pos - vec3(6, 0, 0)) - 3.0;\n"
           "}\n",
-          *scratch.document()->getAssembly(),
+          *targetDoc.getAssembly(),
           parser);
         ASSERT_TRUE(applied.failed.empty()) << applied.failed.front().message;
 
-        // Act
-        std::string imported;
-        ASSERT_TRUE(scratch.mergeInto(targetDoc, "LeafPart", imported, err)) << err;
+        std::string err;
+        ASSERT_TRUE(design::composeMain3Union(targetDoc, {"leaf_a", "leaf_b"}, err)) << err;
+        auto const facts = design::collectRenderabilityFacts(&targetDoc);
+        EXPECT_TRUE(facts.isRenderable()) << facts.blockersAsText();
 
-        // Assert: the designed function is integrated, never the template root
-        EXPECT_EQ(imported.rfind("LeafPart_", 0), 0u) << imported;
+        auto const snippet = ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+        EXPECT_NE(snippet.find("leaf_a_100"), std::string::npos);
+        EXPECT_NE(snippet.find("leaf_b_101"), std::string::npos);
+    }
+
+    TEST(DesignDomain_HalfExtent, EnvelopeLargerThanNominalDomain_IsAccepted)
+    {
+        // Arrange: a variant interface declaring a 123 mm envelope
+        design::DesignGraph graph;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Gyroid Box");
+        std::string const variantId =
+          graph.createVariant(nodeId, "Detailed", "one solution");
+        design::Interface iface;
+        iface.id = "iface_1";
+        iface.name = "clip";
+        iface.kind = "boolean_intersection";
+        iface.specification = {{"boxEnvelopeMm", {20, 123, 25}}};
+        ASSERT_TRUE(graph.defineInterface(variantId, iface));
+        auto const configId =
+          graph.createConfiguration("Default", {{nodeId, variantId}});
+        ASSERT_FALSE(configId.empty());
+        ASSERT_TRUE(graph.activateConfiguration(configId));
+
+        // Act
+        double const halfExtent = design::designDomainHalfExtent(graph);
+
+        // Assert: at least the 123 mm envelope's half extent plus margin
+        EXPECT_GE(halfExtent, 61.5);
+        EXPECT_LE(halfExtent, design::kMaxDesignDomainHalfExtentMm);
+    }
+
+    TEST(ComponentScope_ForeignDefinition, IsRejectedBySnippetTool)
+    {
+        // Arrange: a leaf that owns the `node_1_leaf` namespace
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        design::TodoStore todos;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      tx,
+                                      checkpoints,
+                                      &targetDoc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      nullptr,
+                                      false,
+                                      0};
+        design::ComponentScope scope;
+        scope.nodeId = "node_1";
+        scope.namespacePrefix = "node_1_leaf";
+        ctx.componentScope = scope;
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::Component);
+        auto const tool = registry.getTool("set_program_snippet");
+        ASSERT_NE(tool, nullptr);
+
+        // Act: a foreign name is refused
+        auto const foreign = coro::sync_wait(tool->execute(
+          {{"snippet", "// Function: someone_else (ID: 200)\nfloat someone_else_200(vec3 pos) {\n  return length(pos) - 1.0;\n}\n"}},
+          io::CancellationToken{}));
+
+        // Assert
+        EXPECT_FALSE(foreign.value("success", true));
+        EXPECT_NE(foreign.value("error", std::string{}).find("namespace"), std::string::npos);
+
+        // Act: a namespaced name is accepted
+        auto const own = coro::sync_wait(tool->execute(
+          {{"snippet", "// Function: node_1_leaf_shape (ID: 201)\nfloat node_1_leaf_shape_201(vec3 pos) {\n  return length(pos) - 1.0;\n}\n"}},
+          io::CancellationToken{}));
+        EXPECT_TRUE(own.value("success", false)) << own.dump();
+    }
+
+    TEST(AutoQualifyCalls, UnqualifiedCall_IsRewrittenToIdQualifiedForm)
+    {
+        std::string const snippet =
+          "// Function: wrapper (ID: 5)\nfloat wrapper_5(vec3 pos) {\n  return helper(pos);\n}\n";
+        std::vector<std::string> const messages = {
+          "Call to 'helper' must be qualified as 'helper_60' (function ID 60)."};
+
+        std::string const fixed = design::detail::autoQualifyCalls(snippet, messages);
+
+        EXPECT_NE(fixed.find("helper_60(pos)"), std::string::npos);
+        EXPECT_EQ(fixed.find("helper(pos)"), std::string::npos);
+    }
+
+    TEST(PreviewRestore, RootFunctionRoundTrips)
+    {
+        // Arrange
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        ExpressionParser parser;
+        auto const applied = ProgramSnippetApplier::apply(
+          "// Function: node_1_leaf_shape (ID: 210)\n"
+          "float node_1_leaf_shape_210(vec3 pos) {\n  return length(pos) - 4.0;\n}\n",
+          *targetDoc.getAssembly(),
+          parser);
+        ASSERT_TRUE(applied.failed.empty()) << applied.failed.front().message;
+
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        design::TodoStore todos;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      tx,
+                                      checkpoints,
+                                      &targetDoc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      nullptr,
+                                      false,
+                                      0};
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::Component);
+        auto const preview = registry.getTool("preview_component");
+        auto const restore = registry.getTool("restore_main");
+        ASSERT_NE(preview, nullptr);
+        ASSERT_NE(restore, nullptr);
+        std::string const before =
+          ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+
+        // Act
+        auto const previewResult = coro::sync_wait(
+          preview->execute({{"function", "node_1_leaf_shape"}}, io::CancellationToken{}));
+
+        // Assert: the root renders the previewed function
+        EXPECT_TRUE(previewResult.value("success", false)) << previewResult.dump();
+        auto const during =
+          ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+        EXPECT_NE(during.find("node_1_leaf_shape_210"), std::string::npos);
+
+        // Act
+        auto const restoreResult =
+          coro::sync_wait(restore->execute(nlohmann::json::object(), io::CancellationToken{}));
+
+        // Assert: the root is byte-identical to before the preview
+        EXPECT_TRUE(restoreResult.value("success", false)) << restoreResult.dump();
+        std::string const after =
+          ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+        EXPECT_EQ(after, before);
+    }
+
+    TEST(DesignOrchestrator_Iterations, RecordsOneIterationAndCompletes)
+    {
+        // Arrange: one component whose MVP is accepted
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Only");
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(
+          [](ComponentTask const & task,
+             std::size_t,
+             std::string const &,
+             design::DesignGraph &,
+             design::TodoStore &,
+             io::CancellationToken const &)
+          {
+              LeafExecutionOutcome outcome = makePassingOutcome(task.nodeId, "leaf_only");
+              return outcome;
+          });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        cfg.hardMaxIterations = 2;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, cfg, cancellation);
+
+        // Assert
+        ASSERT_TRUE(result.completed) << result.error;
+        ASSERT_EQ(result.iterations.size(), 1u);
+        EXPECT_EQ(result.iterations.front().number, 1u);
+        EXPECT_EQ(result.iterations.front().decision, "complete");
+        EXPECT_EQ(graph.iteration(), 1u);
     }
 
     TEST(DesignOrchestrator_IncrementalComposition, MainReferencesFrozenComponentBeforeNextLeafRuns)
     {
-        // Arrange: two independent components, each merging a seeded scratch function
+        // Arrange: two independent components authored directly in the design document
         auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
         Document targetDoc(logger);
         ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
@@ -298,6 +463,7 @@ namespace gladius::agent::tests
 
         std::string firstImported;
         bool mainReferencedFirstDuringSecondLeaf = false;
+        unsigned nextFunctionId = 100;
         DesignOrchestrator orchestrator(graph, todos, &targetDoc);
         orchestrator.setLeafRunner(
           [&](ComponentTask const & task,
@@ -308,27 +474,34 @@ namespace gladius::agent::tests
               io::CancellationToken const &)
           {
               LeafExecutionOutcome outcome = makePassingOutcome(task.nodeId);
-              design::ScratchComponentDocument scratch(logger, nullptr);
-              std::string err;
-              if (!scratch.initialize(err))
+              if (targetDoc.getAssembly() == nullptr)
               {
-                  outcome.scratchValidation.passed = false;
-                  outcome.scratchValidation.error = err;
+                  outcome.componentValidation.passed = false;
+                  outcome.componentValidation.error = "no assembly";
                   return outcome;
               }
-              if (!firstImported.empty() && targetDoc.getAssembly() != nullptr)
+              if (!firstImported.empty())
               {
-                  auto const snippet = ExpressionToGraphConverter::convertProgramToSnippet(
-                    *targetDoc.getAssembly());
+                  auto const snippet =
+                    ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
                   mainReferencedFirstDuringSecondLeaf =
                     snippet.find(firstImported) != std::string::npos;
               }
-              if (!scratch.mergeInto(targetDoc, "", outcome.importedFunctionName, err))
+              unsigned const id = nextFunctionId++;
+              std::string const name = "leaf_" + task.nodeId;
+              std::string const snippet = "// Function: " + name + " (ID: " + std::to_string(id)
+                                          + ")\nfloat " + name + "_" + std::to_string(id)
+                                          + "(vec3 pos) {\n  return length(pos) - 4.0;\n}\n";
+              ExpressionParser parser;
+              auto const applied =
+                ProgramSnippetApplier::apply(snippet, *targetDoc.getAssembly(), parser);
+              if (!applied.failed.empty())
               {
-                  outcome.scratchValidation.passed = false;
-                  outcome.scratchValidation.error = err;
+                  outcome.componentValidation.passed = false;
+                  outcome.componentValidation.error = applied.failed.front().message;
                   return outcome;
               }
+              outcome.importedFunctionName = name;
               if (task.nodeId == firstId)
               {
                   firstImported = outcome.importedFunctionName;

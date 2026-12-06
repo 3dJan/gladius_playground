@@ -20,6 +20,8 @@ namespace gladius::agent
             return "component";
         case AgentRole::Review:
             return "review";
+        case AgentRole::ProductOwner:
+            return "product_owner";
         }
         return "default";
     }
@@ -278,7 +280,20 @@ namespace gladius::agent
         case AgentRole::Component:
             out += "ROLE - COMPONENT DESIGNER:\n"
                    "Model exactly one design node, the one named in CURRENT STATE, as "
-                   "signed-distance math.\n"
+                   "signed-distance math directly in the design document.\n"
+                   "- You share the document with accepted components. Define functions only "
+                   "under your namespace prefix (CURRENT STATE names it) and never edit or delete "
+                   "functions outside it; accepted components are read-only to you.\n"
+                   "- You cannot see your component in isolation by default: call "
+                   "preview_component with your function to render it as the root output, inspect "
+                   "it, then call restore_main. The orchestrator restores automatically when your "
+                   "run ends.\n"
+                   "- Helper functions are allowed and encouraged: split a lattice, a frame or a "
+                   "repeated feature into small named helpers inside your namespace instead of "
+                   "one long expression.\n"
+                   "- Aim for a working MVP first: a correct envelope, sign discipline and "
+                   "interface beat a polished but unfinished component. Later iterations refine "
+                   "what the product owner asks for.\n"
                    "- Honour its inherited interface contract: mating dimensions, envelope, frame "
                    "origin, and sign discipline\n"
                    "  are hard constraints, not suggestions. Never change another component's "
@@ -304,18 +319,33 @@ namespace gladius::agent
                    "are not).\n"
                    "- Implement only the variant selected by the active configuration (CURRENT "
                    "STATE names it); other\n"
-                   "  variants are alternatives, never part of the same snippet. Leave the template "
-                   "root (main) untouched:\n"
-                   "  the orchestrator integrates your node's function, not the root.\n"
+                   "  variants are alternatives, never part of the same snippet. Never leave a "
+                   "preview active:\n"
+                   "  the root function must show the composed design when you report.\n"
                    "- Stop when the scoped checklist gates pass; do not polish beyond the stated "
                    "tolerance. Scoped deterministic entries are proved by the orchestrator against "
                    "your document, so never try to check them by hand.\n"
                    "- Never write visual checklist entries: a component run has no vision judge.\n"
-                   "- If get_model_summary bounds do not contain your interface envelope, call "
-                   "ensure_output_chain with\n"
-                   "  minPoint/maxPoint from the envelope before editing.\n"
+                   "- If the evaluation domain does not contain your interface envelope, pass "
+                   "minPoint/maxPoint\n"
+                   "  from the envelope to preview_component so probes are not clipped.\n"
                    "- Report what you produced against each requirement and stop. Do not touch "
                    "other nodes.\n";
+            break;
+        case AgentRole::ProductOwner:
+            out += "ROLE - PRODUCT OWNER (SCRUM):\n"
+                   "You close one design iteration and decide what the next one does.\n"
+                   "- Read the requirements, the node status table, the composed root function and "
+                   "the per-node review reasons. Do not edit geometry yourself.\n"
+                   "- Prefer many cheap iterations over one perfect component: accept an MVP that "
+                   "satisfies its envelope and interface, and ask for refinement only where a "
+                   "concrete requirement or incompatibility is not yet met.\n"
+                   "- You may add requirements when components need to be compatible, and add "
+                   "components or helper functions when the design is missing something.\n"
+                   "- Give each focused node one concrete instruction (what to fix, by how much).\n"
+                   "- Finish with report_iteration_decision: continue with focusNodes, or complete "
+                   "when every requirement is covered. Ask the user only when a real decision is "
+                   "theirs to make.\n";
             break;
         case AgentRole::Review:
             out +=

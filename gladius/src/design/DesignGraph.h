@@ -36,6 +36,17 @@ namespace gladius::design
             return m_phase;
         }
 
+        /// @brief Current scrum iteration, 1-based; 0 before the first component pass
+        [[nodiscard]] std::size_t iteration() const noexcept
+        {
+            return m_iteration;
+        }
+
+        void setIteration(std::size_t iteration) noexcept
+        {
+            m_iteration = iteration;
+        }
+
         std::string addRequirement(std::string description,
                                    std::string category = "functional",
                                    bool mandatory = true);
@@ -132,6 +143,12 @@ namespace gladius::design
                                 CompositionMode mode,
                                 double blendRadiusMm,
                                 std::vector<std::string> targets);
+
+        /// @brief Record the namespace and function ids a leaf authored for a node
+        bool setNodeFunctionIdentity(std::string const & nodeId,
+                                     std::string functionNamespace,
+                                     unsigned primaryFunctionId,
+                                     std::vector<unsigned> helperFunctionIds);
 
         [[nodiscard]] std::vector<ReferenceImage> const & referenceImages() const noexcept
         {
@@ -231,6 +248,7 @@ namespace gladius::design
 
       private:
         DesignPhase m_phase = DesignPhase::ClarifyRequirements;
+        std::size_t m_iteration = 0;
         std::string m_goal;
         std::vector<Requirement> m_requirements;
         std::map<std::string, DesignNode> m_nodes;

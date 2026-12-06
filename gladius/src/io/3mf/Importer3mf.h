@@ -413,17 +413,5 @@ namespace gladius::io
                               std::filesystem::path const & sourceFilename,
                               Document & doc);
 
-    /**
-     * @brief Merge a pre-loaded (potentially pruned) model into the document with de-duplication.
-     *
-     * After the merge, function calls whose callee was de-duplicated away are redirected to the
-     * equivalent original function, and all functions remaining in the source model are loaded,
-     * so the assembly ends up fully resolvable.
-     *
-     * @return The resource IDs of the implicit functions that were de-duplicated.
-     */
-    std::vector<Lib3MF_uint32>
-    mergeModelWithDeduplication(Lib3MF::PModel const & sourceModel,
-                                std::filesystem::path const & sourceFilename,
-                                Document & doc);
+
 }

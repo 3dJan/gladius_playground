@@ -66,7 +66,6 @@ namespace gladius::design
                                                             "begin_edit",
                                                             "capture_viewport",
                                                             "commit_edit",
-                                                            "ensure_output_chain",
                                                             "get_bounding_box",
                                                             "get_children",
                                                             "get_library_item",
@@ -76,6 +75,8 @@ namespace gladius::design
                                                             "import_library_item",
                                                             "inspect_plane_intersection",
                                                             "measure_thickness",
+                                                            "preview_component",
+                                                            "restore_main",
                                                             "search_knowledge",
                                                             "get_knowledge",
                                                             "search_library_items",
@@ -83,6 +84,21 @@ namespace gladius::design
                                                             "set_program_snippet",
                                                             "set_program_snippets",
                                                             "update_todo_item"};
+
+        /// @brief Product owner: reviews the iteration and decides what happens next
+        constexpr char const * const kProductOwnerSurface[] = {"add_function",
+                                                               "add_requirement",
+                                                               "ask_user",
+                                                               "create_variant",
+                                                               "define_interface",
+                                                               "get_children",
+                                                               "get_design_summary",
+                                                               "get_model_summary",
+                                                               "get_node",
+                                                               "get_program_snippet",
+                                                               "report_iteration_decision",
+                                                               "search_library_items",
+                                                               "update_todo_item"};
 
         /// @brief Review gate: reads, one capture and verdicts; geometry stays untouched
         constexpr char const * const kReviewSurface[] = {"add_requirement",
@@ -121,6 +137,8 @@ namespace gladius::design
             return kComponentSurface;
         case DesignToolSurface::Review:
             return kReviewSurface;
+        case DesignToolSurface::ProductOwner:
+            return kProductOwnerSurface;
         }
         return {};
     }
