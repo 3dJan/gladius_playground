@@ -42,6 +42,8 @@ namespace gladius::compute
 #include "nodes/Model.h"
 #include "ui/GLView.h"
 
+#include <lib3mf_implicit.hpp>
+
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -213,6 +215,25 @@ namespace gladius
         [[nodiscard]] nodes::FunctionMatch
         mergeAndResolve(std::filesystem::path filename,
                         std::string const & targetFunctionName);
+
+        /// @brief Merge a pre-loaded scratch model, keeping only the closure of the given root
+        ///        function and its transitive dependencies.
+        ///
+        /// The scratch component documents seeded from the template carry the template's whole
+        /// function library; merging them wholesale duplicates that library into the target on
+        /// every leaf merge. Pruning to the authored function closure avoids this and removes the
+        /// need for the source file to carry library metadata.
+        ///
+        /// @param scratchModel      Model to merge (not modified).
+        /// @param scratchFileName   File name used for log messages only.
+        /// @param rootFunctionId    Model resource ID of the function to keep.
+        /// @param targetFunctionName  Display name to match after the merge (empty = first new).
+        /// @return FunctionMatch with the resolved function (id==0 on failure).
+        [[nodiscard]] nodes::FunctionMatch mergeAndResolveClosure(
+            Lib3MF::PModel const & scratchModel,
+            std::filesystem::path const & scratchFileName,
+            nodes::ResourceId rootFunctionId,
+            std::string const & targetFunctionName);
 
         /**
          * @brief Check if a file is currently being loaded asynchronously

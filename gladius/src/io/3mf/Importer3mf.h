@@ -160,7 +160,39 @@ namespace gladius::io
         void replaceDuplicatedFunctionReferences(std::vector<Duplicates> const & duplicates,
                                                  Lib3MF::PModel const & model) const;
 
+        /**
+         * @brief Merges a source model into the document's 3MF model, de-duplicating functions.
+         *
+         * @param sourceModel The model to merge from.
+         * @param sourceFilename Source file name, used for logging only.
+         * @param doc The target document.
+         * @return The resource IDs of the merged implicit functions that were de-duplicated
+         * (their references were redirected to the pre-existing originals), ordered like the
+         * duplicate functions found in the source model.
+         */
+        std::vector<Lib3MF_uint32>
+        mergeModelWithDeduplication(Lib3MF::PModel const & sourceModel,
+                                    std::filesystem::path const & sourceFilename,
+                                    Document & doc);
+
+        /**
+         * @brief Loads all implicit functions of a source model that are not loaded yet.
+         *
+         * Functions that are already loaded are skipped, and functions removed from the source
+         * model by de-duplication are ignored.
+         *
+         * @param sourceModel The model whose implicit functions should be loaded.
+         * @param doc The target document.
+         */
+        void refreshImplicitFunctions(Lib3MF::PModel const & sourceModel,
+                                      std::set<Lib3MF_uint32> const & skipResourceIds,
+                                      Document & doc);
+
       private:
+        friend std::vector<Lib3MF_uint32>
+        mergeModelWithDeduplication(Lib3MF::PModel const &, std::filesystem::path const &,
+                                    Document &);
+
         void logWarnings(std::filesystem::path const & filename, Lib3MF::PReader reader);
 
         nodes::Port * resolveInput(nodes::Model & model, Lib3MF::PImplicitPort & input);
@@ -380,4 +412,18 @@ namespace gladius::io
     void mergeModelInto3mfDoc(Lib3MF::PModel const & sourceModel,
                               std::filesystem::path const & sourceFilename,
                               Document & doc);
+
+    /**
+     * @brief Merge a pre-loaded (potentially pruned) model into the document with de-duplication.
+     *
+     * After the merge, function calls whose callee was de-duplicated away are redirected to the
+     * equivalent original function, and all functions remaining in the source model are loaded,
+     * so the assembly ends up fully resolvable.
+     *
+     * @return The resource IDs of the implicit functions that were de-duplicated.
+     */
+    std::vector<Lib3MF_uint32>
+    mergeModelWithDeduplication(Lib3MF::PModel const & sourceModel,
+                                std::filesystem::path const & sourceFilename,
+                                Document & doc);
 }

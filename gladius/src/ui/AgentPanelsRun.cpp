@@ -514,9 +514,9 @@ namespace gladius::ui
                   if (runLimits.maxModelTurns > 0)
                   {
                       sessionConfig.requirementsLimits.maxModelTurns =
-                        std::max(4, runLimits.maxModelTurns / 6);
+                        std::max(6, runLimits.maxModelTurns / 4);
                       sessionConfig.decompositionLimits.maxModelTurns =
-                        std::max(4, runLimits.maxModelTurns / 5);
+                        std::max(8, runLimits.maxModelTurns / 3);
                   }
                   sessionConfig.orchestrator.componentLimits = runLimits;
                   // A leaf needs a fraction of the main conversation's budget: the main policy

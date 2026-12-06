@@ -456,7 +456,11 @@ namespace gladius::design::detail
 
         registry.registerSyncTool(
           {"set_program_snippet",
-           "Apply a multi-function implicit geometry program snippet directly to the open document and refresh the viewport.",
+           "Apply signed-distance-function (SDF) geometry to the open document and refresh the viewport. "
+           "Geometry is implicit: each function returns a signed distance at pos — negative inside the "
+           "solid, zero at the surface. Combine solids with min(a,b)=UNION, max(a,b)=INTERSECTION, "
+           "max(a,-b)=SUBTRACTION. Takes a multi-function snippet; every block needs a "
+           "`// Function: <name> (ID: <n>)` header.",
            {{"type", "object"},
             {"required", {"snippet"}},
             {"properties", {{"snippet", {{"type", "string"}}}}}},
@@ -886,9 +890,10 @@ namespace gladius::design::detail
 
         registry.registerSyncTool(
           {"compose_main",
-           "Compose the root main_3(pos) function from one or more scalar f(pos) functions using "
-           "boolean operations (union, intersection, difference, smooth_union) without writing "
-           "main_3 boilerplate by hand.",
+           "Compose the root main_3(pos) signed-distance function from one or more scalar SDF "
+           "functions f(pos) — negative inside, zero at the surface — using boolean operations "
+           "(union = min, intersection = max, difference = max(a,-b), smooth_union) without "
+           "writing main_3 boilerplate by hand.",
            composeMainSchema,
            tools::ToolPolicy::ModelModification},
           [&ctx](nlohmann::json const & args) -> nlohmann::json

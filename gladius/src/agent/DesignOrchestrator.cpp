@@ -274,9 +274,12 @@ namespace gladius::agent
         {
             ++verdict.gatesFailed;
             verdict.action = OrchestratorAction::Redesign;
-            verdict.reason = outcome.scratchValidation.error.empty()
-                               ? "Scratch validation failed"
-                               : outcome.scratchValidation.error;
+            std::string detail = outcome.scratchValidation.error;
+            if (!outcome.scratchValidation.facts.warnings.empty())
+            {
+                detail += "\nRenderability warnings: " + outcome.scratchValidation.facts.warningsAsText();
+            }
+            verdict.reason = detail.empty() ? "Scratch validation failed" : detail;
             return verdict;
         }
         ++verdict.gatesPassed;

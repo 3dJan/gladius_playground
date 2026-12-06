@@ -325,6 +325,7 @@ namespace gladius::agent::bench
           agent::makeScriptedAskUserCallback(m_config.decisionScript, m_decisions),
           /*userQuestionsAsked=*/0});
         m_toolCtx->libraryIndex = &m_libraryIndex;
+        m_toolCtx->supportsVision = false;
         design::registerDesignTools(m_registry, *m_toolCtx, m_toolSurface);
         m_policy.setAutonomy(agent::AutonomyLevel::WorkAutonomously);
         return {true, {}};
@@ -726,8 +727,8 @@ namespace gladius::agent::bench
         config.decompositionLimits = limits;
         if (limits.maxModelTurns > 0)
         {
-            config.requirementsLimits.maxModelTurns = std::max(4, limits.maxModelTurns / 6);
-            config.decompositionLimits.maxModelTurns = std::max(4, limits.maxModelTurns / 5);
+            config.requirementsLimits.maxModelTurns = std::max(6, limits.maxModelTurns / 4);
+            config.decompositionLimits.maxModelTurns = std::max(8, limits.maxModelTurns / 3);
         }
         config.orchestrator.componentLimits = limits;
         config.orchestrator.componentLimits.maxViewportReviews =

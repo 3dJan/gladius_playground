@@ -167,13 +167,26 @@ namespace gladius::design
         std::string resolvedTarget = targetFunctionName;
         if (resolvedTarget.empty())
         {
-            // Prefer the root function: the template's other functions are helpers, and picking
-            // them (e.g. the last named one) would integrate unrelated geometry.
-            if (auto const mainId = findMainFunctionId(*m_document->getAssembly()); mainId != 0)
+            // Prefer the function actually bound to the scratch document's output chain (level
+            // set): leaf agents leave the template `main_3` untouched and bind their new component
+            // function via `ensure_output_chain`. Fall back to `main_3` only if no level set
+            // points to a named function.
+            auto const facts = collectRenderabilityFacts(m_document.get());
+            if (facts.rootFunctionId != 0)
             {
-                if (auto const model = m_document->getAssembly()->findModel(mainId))
+                if (auto const model = m_document->getAssembly()->findModel(facts.rootFunctionId))
                 {
                     resolvedTarget = model->getDisplayName().value_or("");
+                }
+            }
+            if (resolvedTarget.empty())
+            {
+                if (auto const mainId = findMainFunctionId(*m_document->getAssembly()); mainId != 0)
+                {
+                    if (auto const model = m_document->getAssembly()->findModel(mainId))
+                    {
+                        resolvedTarget = model->getDisplayName().value_or("");
+                    }
                 }
             }
             if (resolvedTarget.empty())
@@ -200,23 +213,54 @@ namespace gladius::design
         }
 
         TempFileCleanup cleanup{uniqueScratchPath()};
-        m_document->saveAs(cleanup.path, /*writeThumbnail=*/false);
-        if (!std::filesystem::exists(cleanup.path))
+        auto const scratchModel = m_document->get3mfModel();
+        if (scratchModel)
         {
-            errorOut = "Failed to serialize scratch document to " + cleanup.path.string();
-            return false;
-        }
+            // Merge in memory, pruning the scratch to the authored function and its dependency
+            // closure so the template's function library is never dragged into the target.
+            nodes::ResourceId rootFunctionId = 0;
+            auto const facts = collectRenderabilityFacts(m_document.get());
+            if (facts.rootFunctionId != 0)
+            {
+                rootFunctionId = facts.rootFunctionId;
+            }
+            else
+            {
+                if (auto const mainId = findMainFunctionId(*m_document->getAssembly()); mainId != 0)
+                {
+                    rootFunctionId = mainId;
+                }
+            }
 
-        auto const match = targetDoc.mergeAndResolve(cleanup.path, resolvedTarget);
-        if (match.id == 0)
+            auto const match = targetDoc.mergeAndResolveClosure(scratchModel, cleanup.path, rootFunctionId, resolvedTarget);
+            if (match.id == 0)
+            {
+                errorOut = "mergeAndResolveClosure failed for function '" + resolvedTarget + "'";
+                return false;
+            }
+            importedDisplayNameOut = match.model
+                                        ? match.model->getDisplayName().value_or(resolvedTarget) + "_" + std::to_string(match.id)
+                                        : resolvedTarget + "_" + std::to_string(match.id);
+        }
+        else
         {
-            errorOut = "mergeAndResolve failed for function '" + resolvedTarget + "'";
-            return false;
-        }
+            m_document->saveAs(cleanup.path, /*writeThumbnail=*/false);
+            if (!std::filesystem::exists(cleanup.path))
+            {
+                errorOut = "Failed to serialize scratch document to " + cleanup.path.string();
+                return false;
+            }
 
-        std::string const baseName =
-          match.model ? match.model->getDisplayName().value_or(resolvedTarget) : resolvedTarget;
-        importedDisplayNameOut = baseName + "_" + std::to_string(match.id);
+            auto const match = targetDoc.mergeAndResolve(cleanup.path, resolvedTarget);
+            if (match.id == 0)
+            {
+                errorOut = "mergeAndResolve failed for function '" + resolvedTarget + "'";
+                return false;
+            }
+            importedDisplayNameOut = match.model
+                                        ? match.model->getDisplayName().value_or(resolvedTarget) + "_" + std::to_string(match.id)
+                                        : resolvedTarget + "_" + std::to_string(match.id);
+        }
 
         targetDoc.update3mfModel();
         targetDoc.rebuildResourceDependencyGraph();

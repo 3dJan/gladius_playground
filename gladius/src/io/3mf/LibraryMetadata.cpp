@@ -231,6 +231,75 @@ namespace gladius::io
         return closure;
     }
 
+    namespace
+    {
+        /// @brief Removes build items, out-of-closure resources and round-trips the model so no
+        ///        dangling ResourceIdNode references survive the pruning.
+        std::optional<Lib3MF::PModel>
+        pruneModelToClosure(Lib3MF::PModel & sourceModel,
+                            std::unordered_set<Lib3MF_uint32> const & closure,
+                            events::SharedLogger logger)
+        {
+            auto wrapper = Lib3MF::CWrapper::loadLibrary();
+
+            // 4. Remove all build items — they reference the example/main function
+            //    and its mesh chain which are only needed for standalone viewing,
+            //    not for merging the library function into another document.
+            {
+                std::vector<Lib3MF::PBuildItem> buildItemsToRemove;
+                auto buildItemIter = sourceModel->GetBuildItems();
+                while (buildItemIter->MoveNext())
+                {
+                    buildItemsToRemove.push_back(buildItemIter->GetCurrent());
+                }
+                for (auto const & item : buildItemsToRemove)
+                {
+                    sourceModel->RemoveBuildItem(item.get());
+                }
+            }
+
+            // 5. Remove all resources outside the closure.
+            std::vector<Lib3MF::PResource> resourcesToRemove;
+            auto resIter = sourceModel->GetResources();
+            while (resIter->MoveNext())
+            {
+                auto res = resIter->GetCurrent();
+                if (res && closure.count(res->GetModelResourceID()) == 0)
+                {
+                    resourcesToRemove.push_back(res);
+                }
+            }
+
+            for (auto const & res : resourcesToRemove)
+            {
+                sourceModel->RemoveResource(res.get());
+            }
+
+            if (logger)
+            {
+                logger->addEvent(
+                  {fmt::format("Selective import: kept {} resources, removed {}",
+                               closure.size(),
+                               resourcesToRemove.size()),
+                   events::Severity::Info});
+            }
+
+            // 7. Round-trip through buffer to get a clean model without dangling
+            //    ResourceIdNode references from removed resources.
+            auto writer = sourceModel->QueryWriter("3mf");
+            std::vector<Lib3MF_uint8> buffer;
+            writer->WriteToBuffer(buffer);
+
+            auto cleanModel = wrapper->CreateModel();
+            auto cleanReader = cleanModel->QueryReader("3mf");
+            cleanReader->SetStrictModeActive(false);
+            cleanReader->ReadFromBuffer(buffer);
+
+            return cleanModel;
+        }
+
+    } // namespace
+
     std::optional<Lib3MF::PModel>
     pruneSourceForImport(std::filesystem::path const & filePath,
                          events::SharedLogger logger)
@@ -258,69 +327,13 @@ namespace gladius::io
             }
 
             // 3. Compute transitive dependency closure.
-            ResourceDependencyGraph depGraph(sourceModel, logger);
-            depGraph.buildGraph();
-
-            auto closure = computeSelectiveImportClosure(depGraph, taggedIds);
+            auto closure = computeSelectiveImportClosure(sourceModel, taggedIds, logger);
             if (!closure.has_value())
             {
                 return std::nullopt;
             }
 
-            // 4. Remove all build items — they reference the example/main function
-            //    and its mesh chain which are only needed for standalone viewing,
-            //    not for merging the library function into another document.
-            {
-                std::vector<Lib3MF::PBuildItem> buildItemsToRemove;
-                auto buildItemIter = sourceModel->GetBuildItems();
-                while (buildItemIter->MoveNext())
-                {
-                    buildItemsToRemove.push_back(buildItemIter->GetCurrent());
-                }
-                for (auto const & item : buildItemsToRemove)
-                {
-                    sourceModel->RemoveBuildItem(item.get());
-                }
-            }
-
-            // 5. Remove all resources outside the closure.
-            std::vector<Lib3MF::PResource> resourcesToRemove;
-            auto resIter = sourceModel->GetResources();
-            while (resIter->MoveNext())
-            {
-                auto res = resIter->GetCurrent();
-                if (res && closure->count(res->GetModelResourceID()) == 0)
-                {
-                    resourcesToRemove.push_back(res);
-                }
-            }
-
-            for (auto const & res : resourcesToRemove)
-            {
-                sourceModel->RemoveResource(res.get());
-            }
-
-            if (logger)
-            {
-                logger->addEvent(
-                  {fmt::format("Selective import: kept {} resources, removed {}",
-                               closure->size(),
-                               resourcesToRemove.size()),
-                   events::Severity::Info});
-            }
-
-            // 7. Round-trip through buffer to get a clean model without dangling
-            //    ResourceIdNode references from removed resources.
-            auto writer = sourceModel->QueryWriter("3mf");
-            std::vector<Lib3MF_uint8> buffer;
-            writer->WriteToBuffer(buffer);
-
-            auto cleanModel = wrapper->CreateModel();
-            auto cleanReader = cleanModel->QueryReader("3mf");
-            cleanReader->SetStrictModeActive(false);
-            cleanReader->ReadFromBuffer(buffer);
-
-            return cleanModel;
+            return pruneModelToClosure(sourceModel, *closure, logger);
         }
         catch (std::exception const & e)
         {
@@ -330,6 +343,55 @@ namespace gladius::io
                   {fmt::format("Selective import pruning failed for '{}': {}. "
                                "Falling back to full merge.",
                                filePath.string(),
+                               e.what()),
+                   events::Severity::Warning});
+            }
+            return std::nullopt;
+        }
+    }
+
+    std::optional<Lib3MF::PModel>
+    pruneSourceModelForImport(Lib3MF::PModel const & sourceModel,
+                              std::vector<Lib3MF_uint32> const & taggedModelResourceIds,
+                              events::SharedLogger logger)
+    {
+        try
+        {
+            if (!sourceModel || taggedModelResourceIds.empty())
+            {
+                return std::nullopt;
+            }
+
+            auto closure = computeSelectiveImportClosure(sourceModel, taggedModelResourceIds, logger);
+            if (!closure.has_value())
+            {
+                return std::nullopt;
+            }
+
+            auto copyToModel = [](Lib3MF::PModel from) -> Lib3MF::PModel
+            {
+                auto wrapper = Lib3MF::CWrapper::loadLibrary();
+                std::vector<Lib3MF_uint8> buffer;
+                auto writer = from->QueryWriter("3mf");
+                writer->WriteToBuffer(buffer);
+                auto copy = wrapper->CreateModel();
+                auto reader = copy->QueryReader("3mf");
+                reader->SetStrictModeActive(false);
+                reader->ReadFromBuffer(buffer);
+                return copy;
+            };
+
+            auto pruned = copyToModel(sourceModel);
+
+            return pruneModelToClosure(pruned, *closure, logger);
+        }
+        catch (std::exception const & e)
+        {
+            if (logger)
+            {
+                logger->addEvent(
+                  {fmt::format("Selective in-memory import pruning failed: {}. "
+                               "Falling back to full merge.",
                                e.what()),
                    events::Severity::Warning});
             }

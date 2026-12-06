@@ -101,6 +101,13 @@ namespace gladius::agent
             {
                 continue;
             }
+            // A declarative boolean Feature node (e.g. intersection/difference over two targets)
+            // is composed deterministically by DesignOrchestrator and does not need its own
+            // variant, interface, or leaf scratch checklist.
+            if (node.type == design::DesignNodeType::Feature && node.targets.size() >= 2)
+            {
+                continue;
+            }
             std::vector<std::string> missing;
             if (node.variantIds.empty())
             {
@@ -325,6 +332,7 @@ namespace gladius::agent
               {
                   DesignContextSnapshot snap;
                   snap.autonomy = autonomy;
+                  snap.supportsVision = m_ctx.supportsVision;
                   snap.designPhase = design::toString(m_graph.phase());
                   for (auto const & requirement : m_graph.requirements())
                   {
@@ -459,22 +467,13 @@ namespace gladius::agent
 
         if (config.finishAtEnd)
         {
-            for (auto const & item : m_todos.items())
-            {
-                for (auto const & entry : item.checklist)
-                {
-                    if (!entry.checked)
-                    {
-                        session.error = "Unchecked checklist entry: " + entry.label;
-                        return session;
-                    }
-                }
-            }
-            // The final ceremony is the same tool a single-agent run uses: it checks
-            // renderability, the active configuration and the remaining document gates.
+            // Run `finish_design` before checking for remaining unchecked entries so unscoped
+            // deterministic gates (e.g. from the Requirements phase) are evaluated against the
+            // composed target document first.
             tools::ToolRegistry fullRegistry;
             design::registerDesignTools(fullRegistry, m_ctx, design::DesignToolSurface::Full);
-            if (auto finish = fullRegistry.getTool("finish_design"))
+            if (auto finish = fullRegistry.getTool("finish_design");
+                finish && m_targetDocument != nullptr)
             {
                 auto const finishResult = coro::sync_wait(
                   finish->execute(nlohmann::json::object(), cancellation));
@@ -487,6 +486,17 @@ namespace gladius::agent
             }
             else
             {
+                for (auto const & item : m_todos.items())
+                {
+                    for (auto const & entry : item.checklist)
+                    {
+                        if (!entry.checked)
+                        {
+                            session.error = "Unchecked checklist entry: " + entry.label;
+                            return session;
+                        }
+                    }
+                }
                 m_graph.setPhase(design::DesignPhase::Complete);
             }
         }
