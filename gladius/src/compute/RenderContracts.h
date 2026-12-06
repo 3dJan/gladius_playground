@@ -63,8 +63,8 @@ namespace gladius::compute
     // Penumbra softness w for the adaptive rmshadows marcher. The knob is the world-space width
     // the penumbra transition spans; 10 mm reads as a soft but contact-accurate shadow on the
     // 400 mm build plate.
-    inline constexpr float DEFAULT_SHADOW_SOFTNESS_MM = 10.0f;
-    inline constexpr float DEFAULT_SHADOW_FAST_SOFTNESS_MM = 10.0f;
+    inline constexpr float DEFAULT_SHADOW_SOFTNESS_MM = 30.0f;
+    inline constexpr float DEFAULT_SHADOW_FAST_SOFTNESS_MM = 30.0f;
     inline constexpr float MIN_SHADOW_SOFTNESS_MM = 0.5f;
     inline constexpr float MAX_SHADOW_SOFTNESS_MM = 64.0f;
     inline constexpr float DEFAULT_SHADOW_EXIT_THRESHOLD = 0.005f;
