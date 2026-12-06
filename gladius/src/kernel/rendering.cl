@@ -522,79 +522,19 @@ float calcSoftshadow(float3 pos, float3 rayDirection, float mint, float tmax, PA
 
 float calcAmbientOcclusion(float3 pos, float3 normal, PAYLOAD_ARGS)
 {
-    // Determine quality mode
-    bool const fastAO = (renderingSettings.flags & RF_FAST_AO) != 0;
-    int const tapCount = fastAO ? 6 : 12;
-    float const radius = 0.15f;  // Larger radius for better detail capture
-    
-    // Build local coordinate system for hemisphere sampling
-    float3 tangent = (fabs(normal.x) > 0.9f) ? (float3)(0.f, 1.f, 0.f) : (float3)(1.f, 0.f, 0.f);
-    float3 bitangent = normalize(cross(normal, tangent));
-    float3 correctedTangent = cross(bitangent, normal);
-    
-    float occlusion = 0.f;
-    float totalWeight = 0.f;
-    
+    float occ = 0.f;
+    float sca = 1.f;
+    int const zero = min((int)(fabs(pos.x)), 0);    //trick the compiler to avoid inlining
     renderingSettings.approximation = AM_ONLY_PRECOMPSDF;
-    int const zero = min((int)(fabs(pos.x)), 0);    // trick the compiler to avoid inlining
-    
-    // Sample along hemisphere using golden angle spiral for better distribution
-    for (int i = zero; i < tapCount; i++)
+    for (int i = zero; i < 8; i++)
     {
-        float fi = (float)i;
-        float fraction = fi / (float)(tapCount - 1);
-        
-        // Golden angle spiral (137.5 degrees)
-        float goldenAngle = 2.39996f;
-        float theta = fi * goldenAngle;
-        float phi = fraction * 0.5f;  // Limit to upper hemisphere
-        
-        // Sample direction in local coordinates
-        float sinPhi = sin(phi);
-        float cosPhi = cos(phi);
-        float sinTheta = sin(theta);
-        float cosTheta = cos(theta);
-        
-        float3 sampleDir = normalize(
-            correctedTangent * (sinPhi * cosTheta) +
-            bitangent * (sinPhi * sinTheta) +
-            normal * cosPhi
-        );
-        
-        // Multi-distance sampling for better accuracy
-        float sampleDistances[3] = {0.01f, 0.05f, radius};
-        float sampleOcclusion = 0.f;
-        float sampleWeight = 0.f;
-        
-        for (int d = 0; d < 3; d++)
-        {
-            float distance = sampleDistances[d];
-            float3 samplePos = pos + sampleDir * distance;
-            float surfaceDist = mapCached(samplePos, PASS_PAYLOAD_ARGS).signedDistance;
-            
-            // Occlusion contribution based on how much closer the surface is
-            float contribution = max(0.f, distance - surfaceDist) / distance;
-            float weight = 1.f - (float)d / 3.f;  // Weight closer samples more
-            
-            sampleOcclusion += contribution * weight;
-            sampleWeight += weight;
-        }
-        
-        sampleOcclusion /= sampleWeight;
-        
-        // Cosine-weighted importance
-        float cosWeight = max(0.f, dot(sampleDir, normal));
-        occlusion += sampleOcclusion * cosWeight;
-        totalWeight += cosWeight;
+        float hr = 0.01f + 0.12f * (float) (i) / 4.f;
+        float3 aopos = normal * hr + pos;
+        float dd = mapCached(aopos, PASS_PAYLOAD_ARGS).signedDistance;
+        occ += -(dd - hr) * sca;
+        sca *= 0.95f;
     }
-    
-    occlusion /= max(totalWeight, 0.001f);
-    
-    // Smooth falloff curve for better visual quality
-    float aoFactor = 1.f - clamp(occlusion * 2.5f, 0.f, 1.f);
-    float smoothed = aoFactor * aoFactor * (3.f - 2.f * aoFactor);  // Smoothstep
-    
-    return smoothed * (0.5f + 0.5f * normal.y);
+    return clamp(1.f - 3.f * occ, 0.f, 1.f) * (0.5f + 0.5f * normal.y);
 }
 
 float3 reflect(float3 inVector, float3 normal)
