@@ -665,6 +665,12 @@ namespace gladius::ui
                 auto const completedTask = m_neutralSdfPrebakeTask;
                 m_neutralSdfPrebakeSubmission.reset();
                 m_neutralSdfPrebakeTask.reset();
+                if (status == compute::RenderSubmissionStatus::Succeeded)
+                {
+                    // Mirror the OpenCL path: the UI-side dirty flag is only cleared once a
+                    // bake actually committed.  Cancelled/failed bakes leave it set.
+                    m_preComputedSdfDirty.store(false, std::memory_order_release);
+                }
                 if (completedTask.has_value())
                 {
                     auto const mappedStatus =
@@ -1181,6 +1187,7 @@ namespace gladius::ui
         m_renderBackendSession.reset();
         m_dirty = true;
         markModelModifiedForCentering();
+        m_preComputedSdfDirty.store(true, std::memory_order_release);
         if (m_neutralSdfPrebakeSubmission)
         {
             m_neutralSdfPrebakeSubmission->requestCancellation();
@@ -1199,6 +1206,7 @@ namespace gladius::ui
     {
         m_dirty = true;
         markModelModifiedForCentering();
+        m_preComputedSdfDirty.store(true, std::memory_order_release);
         queueRenderDecision(m_neutralRenderScheduler.workflow().notifyParameterChanged(true));
         m_neutralRenderScheduler.requestCancellationForStale();
         if (m_neutralSdfPrebakeSubmission)
