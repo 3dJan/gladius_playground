@@ -125,6 +125,74 @@ namespace gladius::design::detail
             }
             return extras;
         }
+
+        /// @brief Builds an actionable failure response from ProgramSnippetApplier::apply()
+        nlohmann::json buildSnippetFailureResponse(ProgramSnippetApplyReport const & report,
+                                                   std::string const & scopeError)
+        {
+            nlohmann::json errs = nlohmann::json::array();
+            bool hasUnqualified = false;
+            bool hasArityOrParse = false;
+            bool hasDangling = false;
+            for (auto const & f : report.failed)
+            {
+                errs.push_back({{"name", f.displayName}, {"id", f.resourceId}, {"message", f.message}});
+                if (f.message.find("must be qualified as") != std::string::npos)
+                {
+                    hasUnqualified = true;
+                }
+                if (f.message.find("expects ") != std::string::npos
+                    || f.message.find("Failed to parse") != std::string::npos
+                    || f.message.find("Unsupported function") != std::string::npos
+                    || f.message.find("Unrecognized") != std::string::npos)
+                {
+                    hasArityOrParse = true;
+                }
+                if (f.message.find("not found") != std::string::npos
+                    || f.message.find("Dangling") != std::string::npos)
+                {
+                    hasDangling = true;
+                }
+            }
+
+            std::string hint =
+              "Nothing was applied: every function block in the snippet must parse cleanly. ";
+            if (hasUnqualified)
+            {
+                hint += "Use the id-qualified name (<name>_<id>) when calling another function. ";
+            }
+            if (hasArityOrParse)
+            {
+                hint += "Check the exact function signature, parameter order, and expression "
+                        "syntax (use get_program_snippet or get_model_summary to inspect "
+                        "existing signatures). ";
+            }
+            if (hasDangling)
+            {
+                hint += "Ensure referenced functions already exist in the document or are defined "
+                        "earlier in the same snippet. ";
+            }
+            if (!hasUnqualified && !hasArityOrParse && !hasDangling)
+            {
+                hint += "Prefix every function with `// Function: <name> (ID: <n>)` on the line "
+                        "before its signature, use <name>_<id> for cross-function calls, and "
+                        "connect every parameter.";
+            }
+            if (!scopeError.empty())
+            {
+                hint += " Also: " + scopeError;
+            }
+
+            nlohmann::json res = {{"success", false},
+                                  {"error", report.failed.front().message},
+                                  {"failed", std::move(errs)},
+                                  {"hint", std::move(hint)}};
+            if (!scopeError.empty())
+            {
+                res["scopeError"] = scopeError;
+            }
+            return res;
+        }
     } // namespace
 
     void registerDesignModelTools(tools::ToolRegistry & registry, DesignToolContext & ctx)
@@ -328,7 +396,9 @@ namespace gladius::design::detail
               {
                   res["notRenderedBecause"] = facts.blockersAsText();
               }
-              if (!withBounds)
+              bool const hasValidationErrors =
+                attachProgramValidationIfInvalid(ctx.document, res);
+              if (!withBounds && !hasValidationErrors)
               {
                   ctx.cache.cachedSummaryRevision = ctx.cache.assemblyRevision;
                   ctx.cache.cachedModelSummary = res;
@@ -569,7 +639,9 @@ namespace gladius::design::detail
                                         + (names.empty() ? std::string("<none>") : names)},
                               {"availableFunctions", available}};
                   }
-                  return {{"success", true}, {"snippet", filtered}};
+                  nlohmann::json res = {{"success", true}, {"snippet", filtered}};
+                  (void) attachProgramValidationIfInvalid(ctx.document, res);
+                  return res;
               }
               std::string capped =
                 agent_tool_output::capProgramListing(snippet, kMaxReadSnippetChars);
@@ -587,7 +659,9 @@ namespace gladius::design::detail
                   }
                   capped += "\nAvailable functions: " + names;
               }
-              return {{"success", true}, {"snippet", std::move(capped)}};
+              nlohmann::json res = {{"success", true}, {"snippet", std::move(capped)}};
+              (void) attachProgramValidationIfInvalid(ctx.document, res);
+              return res;
           });
 
         registry.registerSyncTool(
@@ -612,13 +686,8 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "snippet is required"}};
               }
-              {
-                  std::string scopeError;
-                  if (!checkComponentScope(ctx, snippet, scopeError))
-                  {
-                      return {{"success", false}, {"error", scopeError}};
-                  }
-              }
+              std::string scopeError;
+              bool const inScope = checkComponentScope(ctx, snippet, scopeError);
               std::string const scopedSnippet = normalizeScopedSnippet(ctx, snippet);
               try
               {
@@ -630,7 +699,13 @@ namespace gladius::design::detail
                       auto const token = ctx.document->waitForAssemblyToken();
                       auto assembly = ctx.document->getAssembly();
                       ExpressionParser parser;
-                      auto report = ProgramSnippetApplier::apply(scopedSnippet, *assembly, parser);
+                      // If the naming check failed, still parse against a throwaway copy so
+                      // real syntax/type/connection errors are never hidden behind it.
+                      std::optional<nodes::Assembly> scopeTestAssembly;
+                      nodes::Assembly & targetAssembly =
+                        inScope ? *assembly : scopeTestAssembly.emplace(*assembly);
+                      auto report =
+                        ProgramSnippetApplier::apply(scopedSnippet, targetAssembly, parser);
                       if (!report.failed.empty())
                       {
                           // A call written without its id is a mechanical mistake; qualify it and
@@ -644,27 +719,17 @@ namespace gladius::design::detail
                           std::string const qualified = autoQualifyCalls(scopedSnippet, messages);
                           if (qualified != scopedSnippet)
                           {
-                              report = ProgramSnippetApplier::apply(qualified, *assembly, parser);
+                              report =
+                                ProgramSnippetApplier::apply(qualified, targetAssembly, parser);
                           }
                       }
                       if (!report.failed.empty())
                       {
-                          nlohmann::json errs = nlohmann::json::array();
-                          for (auto const & f : report.failed)
-                          {
-                              errs.push_back({{"name", f.displayName}, {"message", f.message}});
-                          }
-                          return {{"success", false},
-                                  {"error", report.failed.front().message},
-                                  {"failed", std::move(errs)},
-                                  {"hint",
-                                   "Nothing was applied: the snippet is only accepted when "
-                                   "every listed function converts. Prefix every function with "
-                                   "the header comment `// Function: <name> (ID: <n>)` on the "
-                                   "line before its signature; IDs must already exist in the "
-                                   "document (see get_program_snippet). Use the qualified name "
-                                   "name_ID when calling another function, and give every "
-                                   "called parameter a source in the caller."}};
+                          return buildSnippetFailureResponse(report, scopeError);
+                      }
+                      if (!inScope)
+                      {
+                          return {{"success", false}, {"error", scopeError}};
                       }
                       for (auto & [fid, funcModel] : assembly->getFunctions())
                       {
@@ -721,12 +786,28 @@ namespace gladius::design::detail
                   }
                   if (!errors.empty())
                   {
-                      return {{"success", false},
-                              {"error", errors.front()},
-                              {"errors", errors},
-                              {"appliedFunctions", appliedCount},
-                              {"snippet",
-                               agent_tool_output::capProgramListing(normalizedSnippet, kMaxSnippetChars)}};
+                      nlohmann::json err = {
+                        {"success", false},
+                        {"error", errors.front()},
+                        {"errors", errors},
+                        {"appliedFunctions", appliedCount},
+                        {"snippet",
+                         agent_tool_output::capProgramListing(normalizedSnippet, kMaxSnippetChars)}};
+                      (void) attachProgramValidationIfInvalid(ctx.document, err);
+                      return err;
+                  }
+                  nlohmann::json validationResp;
+                  if (attachProgramValidationIfInvalid(ctx.document, validationResp))
+                  {
+                      validationResp["success"] = false;
+                      validationResp["error"] = validationResp["validationSummary"];
+                      validationResp["appliedFunctions"] = appliedCount;
+                      validationResp["appliedNames"] = appliedNames;
+                      validationResp["hint"] =
+                        "The snippet parsed, but the resulting graph has validation errors "
+                        "(such as unconnected inputs or type mismatches). Fix the reported "
+                        "issues and re-apply.";
+                      return validationResp;
                   }
                   // The snippet is not echoed back on success: the model just wrote it, and the copy
                   // would sit in history and be re-prefilled for every later turn.
@@ -782,16 +863,16 @@ namespace gladius::design::detail
               }
 
               std::string combined;
+              std::string scopeError;
               for (auto const & entry : args["snippets"])
               {
                   std::string part;
                   if (entry.is_string())
                   {
                       part = entry.get<std::string>();
-                      std::string scopeError;
-                      if (!checkComponentScope(ctx, part, scopeError))
+                      if (scopeError.empty())
                       {
-                          co_return {{"success", false}, {"error", scopeError}};
+                          (void) checkComponentScope(ctx, part, scopeError);
                       }
                       part = normalizeScopedSnippet(ctx, part);
                   }
@@ -824,20 +905,18 @@ namespace gladius::design::detail
                       auto const token = ctx.document->waitForAssemblyToken();
                       auto assembly = ctx.document->getAssembly();
                       ExpressionParser parser;
-                      auto const report = ProgramSnippetApplier::apply(combined, *assembly, parser);
+                      std::optional<nodes::Assembly> scopeTestAssembly;
+                      nodes::Assembly & targetAssembly =
+                        scopeError.empty() ? *assembly : scopeTestAssembly.emplace(*assembly);
+                      auto const report =
+                        ProgramSnippetApplier::apply(combined, targetAssembly, parser);
                       if (!report.failed.empty())
                       {
-                          nlohmann::json errs = nlohmann::json::array();
-                          for (auto const & f : report.failed)
-                          {
-                              errs.push_back({{"name", f.displayName}, {"message", f.message}});
-                          }
-                          co_return {{"success", false},
-                                  {"error", report.failed.front().message},
-                                  {"failed", std::move(errs)},
-                                  {"hint",
-                                   "Nothing was applied: every function block must parse cleanly. "
-                                   "Prefix each block with `// Function: <name> (ID: <n>)`."}};
+                          co_return buildSnippetFailureResponse(report, scopeError);
+                      }
+                      if (!scopeError.empty())
+                      {
+                          co_return {{"success", false}, {"error", scopeError}};
                       }
                       for (auto & [fid, funcModel] : assembly->getFunctions())
                       {
@@ -971,12 +1050,28 @@ namespace gladius::design::detail
                   }
                   if (!errors.empty())
                   {
-                      co_return {{"success", false},
-                              {"error", errors.front()},
-                              {"errors", errors},
-                              {"appliedFunctions", appliedCount},
-                              {"snippet",
-                               agent_tool_output::capProgramListing(normalizedSnippet, kMaxSnippetChars)}};
+                      nlohmann::json err = {
+                        {"success", false},
+                        {"error", errors.front()},
+                        {"errors", errors},
+                        {"appliedFunctions", appliedCount},
+                        {"snippet",
+                         agent_tool_output::capProgramListing(normalizedSnippet, kMaxSnippetChars)}};
+                      (void) attachProgramValidationIfInvalid(ctx.document, err);
+                      co_return err;
+                  }
+                  nlohmann::json validationResp;
+                  if (attachProgramValidationIfInvalid(ctx.document, validationResp))
+                  {
+                      validationResp["success"] = false;
+                      validationResp["error"] = validationResp["validationSummary"];
+                      validationResp["appliedFunctions"] = appliedCount;
+                      validationResp["appliedNames"] = appliedNames;
+                      validationResp["hint"] =
+                        "The snippets parsed, but the resulting graph has validation errors "
+                        "(such as unconnected inputs or type mismatches). Fix the reported "
+                        "issues and re-apply.";
+                      co_return validationResp;
                   }
 
                   notifyDesignStateChanged(ctx, DesignPhase::DevelopComponents);

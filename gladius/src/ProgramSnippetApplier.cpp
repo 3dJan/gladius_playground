@@ -366,7 +366,9 @@ namespace gladius
 
         if (blocks.empty())
         {
-            throw std::runtime_error("No function blocks found in program snippet");
+            throw std::runtime_error(
+              "No function blocks found in program snippet. Prefix every function with "
+              "`// Function: <name> (ID: <n>)` on the line before `<returnType> <name>(<args>) { ... }`.");
         }
         return blocks;
     }

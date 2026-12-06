@@ -1555,23 +1555,36 @@ namespace gladius
 
                                 // Parse and connect arguments
                                 auto fcArgs = fc->getArguments();
-                                if (!fcArgs.empty() && !arguments.empty())
+                                if (arguments.size() < fcArgs.size())
                                 {
-                                    size_t argCount = std::min(arguments.size(), fcArgs.size());
-                                    for (size_t i = 0; i < argCount; ++i)
+                                    throw std::runtime_error(
+                                      "Function '" + functionName + "' expects "
+                                      + std::to_string(fcArgs.size()) + " argument(s), got "
+                                      + std::to_string(arguments.size()));
+                                }
+                                size_t const argCount = std::min(arguments.size(), fcArgs.size());
+                                for (size_t i = 0; i < argCount; ++i)
+                                {
+                                    auto argNodeId = parseAndBuildGraph(
+                                      arguments[i], model, variableNodes);
+                                    if (argNodeId == 0)
                                     {
-                                        auto argNodeId = parseAndBuildGraph(
-                                          arguments[i], model, variableNodes);
-                                        if (argNodeId == 0)
-                                        {
-                                            return 0;
-                                        }
-                                        auto argPort = getOutputPortName(model, argNodeId);
-                                        connectNodes(model,
-                                                     argNodeId,
-                                                     argPort,
-                                                     fc->getId(),
-                                                     fcArgs[i].first);
+                                        throw std::runtime_error(
+                                          "Failed to parse argument " + std::to_string(i + 1)
+                                          + " ('" + fcArgs[i].first + "' = '" + arguments[i]
+                                          + "') in call to '" + functionName + "'");
+                                    }
+                                    auto argPort = getOutputPortName(model, argNodeId);
+                                    if (!connectNodes(model,
+                                                      argNodeId,
+                                                      argPort,
+                                                      fc->getId(),
+                                                      fcArgs[i].first))
+                                    {
+                                        throw std::runtime_error(
+                                          "Failed to connect argument " + std::to_string(i + 1)
+                                          + " ('" + fcArgs[i].first + "') in call to '"
+                                          + functionName + "'");
                                     }
                                 }
 
@@ -1592,7 +1605,7 @@ namespace gladius
                     }
                 }
 
-                return 0; // Unsupported function
+                throw std::runtime_error("Unsupported function '" + functionName + "'");
             }
         }
 
@@ -1600,7 +1613,7 @@ namespace gladius
         nodes::NodeId functionNodeId = createMathOperationNode(nodeTypeName, model);
         if (functionNodeId == 0)
         {
-            return 0;
+            throw std::runtime_error("Unsupported function '" + functionName + "'");
         }
 
         // Parse arguments
@@ -1611,13 +1624,17 @@ namespace gladius
         {
             if (arguments.size() != 1)
             {
-                return 0; // Wrong number of arguments
+                throw std::runtime_error(
+                  "Function '" + functionName + "' expects 1 argument, got "
+                  + std::to_string(arguments.size()));
             }
 
             nodes::NodeId argNodeId = parseAndBuildGraph(arguments[0], model, variableNodes);
             if (argNodeId == 0)
             {
-                return 0;
+                throw std::runtime_error(
+                  "Failed to parse argument '" + arguments[0] + "' in call to '" + functionName
+                  + "'");
             }
 
             std::string argPortName = getOutputPortName(model, argNodeId);
@@ -1627,7 +1644,9 @@ namespace gladius
         {
             if (arguments.size() != 2)
             {
-                return 0; // Wrong number of arguments
+                throw std::runtime_error(
+                  "Function '" + functionName + "' expects 2 arguments, got "
+                  + std::to_string(arguments.size()));
             }
 
             nodes::NodeId arg1NodeId = parseAndBuildGraph(arguments[0], model, variableNodes);
@@ -1639,7 +1658,8 @@ namespace gladius
 
             if (arg1NodeId == 0 || arg2NodeId == 0)
             {
-                return 0;
+                throw std::runtime_error(
+                  "Failed to parse argument in call to '" + functionName + "'");
             }
 
             std::string arg2PortName = getOutputPortName(model, arg2NodeId);
@@ -1651,7 +1671,9 @@ namespace gladius
         {
             if (arguments.size() != 3)
             {
-                return 0; // Wrong number of arguments
+                throw std::runtime_error(
+                  "Function '" + functionName + "' expects 3 arguments, got "
+                  + std::to_string(arguments.size()));
             }
 
             nodes::NodeId arg1NodeId = parseAndBuildGraph(arguments[0], model, variableNodes);
@@ -1665,7 +1687,8 @@ namespace gladius
 
             if (arg1NodeId == 0 || arg2NodeId == 0 || arg3NodeId == 0)
             {
-                return 0;
+                throw std::runtime_error(
+                  "Failed to parse argument in call to '" + functionName + "'");
             }
 
             std::string arg3PortName = getOutputPortName(model, arg3NodeId);
@@ -1679,7 +1702,9 @@ namespace gladius
         {
             if (arguments.size() != 4)
             {
-                return 0; // Wrong number of arguments
+                throw std::runtime_error(
+                  "Function 'select' expects 4 arguments, got "
+                  + std::to_string(arguments.size()));
             }
 
             nodes::NodeId arg1NodeId = parseAndBuildGraph(arguments[0], model, variableNodes);

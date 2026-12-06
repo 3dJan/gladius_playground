@@ -6,7 +6,9 @@
 #include "Document.h"
 #include "EventLogger.h"
 #include "ExpressionParser.h"
+#include "ExpressionToGraphConverter.h"
 #include "ProgramSnippetApplier.h"
+#include "nodes/DerivedNodes.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
@@ -501,5 +503,93 @@ namespace gladius::design::tests
         ASSERT_TRUE(result.value("success", false));
         EXPECT_NE(result.value("emptySceneNote", "").find("no_levelset"), std::string::npos)
           << result.dump();
+    }
+
+    TEST(SetProgramSnippet_OutOfScopeWithParseError, ToolCall_SurfacesParseErrorInsteadOfHidingIt)
+    {
+        // Arrange: scoped component where the agent both used the wrong prefix and called a
+        // non-existent function. The parse error must not be hidden behind the naming check.
+        DocumentHarness harness{true, DesignToolSurface::Component};
+        harness.ctx.componentScope = ComponentScope{"node_4", "outer_block", {}, {}};
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: node4_outer_block (ID: 50)\n"
+            "float node4_outer_block(vec3 pos) {\n"
+            "  return unknown_sdf_helper(pos);\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: parse failure is primary, and scopeError is also surfaced
+        EXPECT_FALSE(result.value("success", true));
+        EXPECT_NE(result.value("error", "").find("unknown_sdf_helper"), std::string::npos)
+          << result.dump();
+        EXPECT_TRUE(result.contains("failed")) << result.dump();
+        EXPECT_TRUE(result.contains("scopeError")) << result.dump();
+    }
+
+    TEST(SetProgramSnippet_MissingFunctionCallArgument, ToolCall_ReturnsDescriptiveArityError)
+    {
+        // Arrange: a 2-argument function called with only 1 argument
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        auto const calleeId = harness.addShapeFunction("box_two_args", 50);
+        auto calleeModel = harness.document->getAssembly()->findModel(calleeId);
+        ASSERT_NE(calleeModel, nullptr);
+        ExpressionParser parser;
+        ExpressionToGraphConverter::convertSnippetToGraph(
+          "return length(pos) - size;",
+          *calleeModel,
+          parser,
+          {{"pos", ArgumentType::Vector}, {"size", ArgumentType::Scalar}},
+          FunctionOutput::defaultOutput());
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: caller (ID: 51)\n"
+            "float caller(vec3 pos) {\n"
+            "  return box_two_args_50(pos);\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert
+        EXPECT_FALSE(result.value("success", true));
+        EXPECT_NE(result.value("error", "").find("expects 2 argument(s), got 1"), std::string::npos)
+          << result.dump();
+    }
+
+    TEST(QueryTools_InvalidProgramState, ToolCalls_ReturnValidationSummaryAndErrors)
+    {
+        // Arrange: create a function with an unconnected Addition node (MissingConnection)
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        auto const fnId = harness.addShapeFunction("broken_fn", 60);
+        auto fnModel = harness.document->getAssembly()->findModel(fnId);
+        ASSERT_NE(fnModel, nullptr);
+        auto * addNode = fnModel->create<nodes::Addition>();
+        ASSERT_NE(addNode, nullptr);
+        harness.document->markValidationDirty();
+
+        // Act: query tools should all surface the invalid program state
+        auto const summaryResult = harness.executor.executeSync(
+          "get_model_summary", {{"bounds", false}}, harness.cancellation);
+        auto const bboxResult = harness.executor.executeSync(
+          "get_bounding_box", nlohmann::json::object(), harness.cancellation);
+        auto const captureResult = harness.executor.executeSync(
+          "capture_viewport", {{"width", 64}, {"height", 64}}, harness.cancellation);
+
+        // Assert
+        for (auto const & res : {summaryResult, bboxResult, captureResult})
+        {
+            EXPECT_FALSE(res.value("programValid", true)) << res.dump();
+            EXPECT_GE(res.value("validationErrorCount", 0), 1) << res.dump();
+            EXPECT_NE(res.value("validationSummary", "").find("MissingConnection"),
+                      std::string::npos)
+              << res.dump();
+            ASSERT_TRUE(res.contains("validationErrors")) << res.dump();
+            ASSERT_FALSE(res["validationErrors"].empty()) << res.dump();
+        }
     }
 }

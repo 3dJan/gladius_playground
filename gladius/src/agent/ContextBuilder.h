@@ -37,6 +37,8 @@ namespace gladius::agent
         /// When set, orchestrator-level state (graph summary, todos, skills, knowledge) is
         /// withheld so a component agent only ever sees its own contract.
         std::string scopeNodeId;
+        /// @brief Required function-name prefix for scoped component runs (e.g. "outer_block")
+        std::string namespacePrefix;
         /// @brief Only the scoped node and its descendants; never the whole graph
         std::string subtreeSummary;
         /// @brief Pre-formatted interface contract the scoped node must obey

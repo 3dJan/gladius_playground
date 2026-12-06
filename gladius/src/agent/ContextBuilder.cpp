@@ -510,6 +510,12 @@ namespace gladius::agent
         if (scoped)
         {
             live << "- Assigned component: " << snapshot.scopeNodeId << "\n";
+            if (!snapshot.namespacePrefix.empty())
+            {
+                live << "- Function namespace prefix: " << snapshot.namespacePrefix
+                     << " (name every function you define '" << snapshot.namespacePrefix
+                     << "' or '" << snapshot.namespacePrefix << "_<helper>')\n";
+            }
             if (!snapshot.inheritedContract.empty())
             {
                 live << "- Inherited interface contract (hard constraints):\n"

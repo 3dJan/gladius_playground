@@ -894,4 +894,26 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(request.systemPrompt.find("sdf-modeling"), std::string::npos);
         EXPECT_EQ(live.find("sdf-modeling"), std::string::npos);
     }
+
+    TEST(ContextBuilder, ScopedRun_IncludesNamespacePrefixInCurrentState)
+    {
+        // Arrange
+        ContextBuilder builder;
+        builder.setRole(gladius::agent::AgentRole::Component);
+        Conversation conversation;
+        conversation.appendUserText("Model outer_block.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        DesignContextSnapshot snap;
+        snap.scopeNodeId = "node_4";
+        snap.namespacePrefix = "outer_block";
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, snap);
+        auto const live = liveContextText(request, request.messages.size() - 1);
+
+        // Assert: CURRENT STATE names the namespace prefix so the agent does not invent node_4_
+        EXPECT_NE(live.find("outer_block"), std::string::npos);
+        EXPECT_NE(live.find("namespace prefix"), std::string::npos);
+    }
 } // namespace agent::tests

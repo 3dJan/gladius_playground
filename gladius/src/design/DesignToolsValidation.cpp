@@ -437,9 +437,12 @@ namespace gladius::design::detail
               }
               if (capture.png.empty())
               {
-                  co_return {{"success", false},
-                          {"error", capture.error.empty() ? "Viewport capture returned empty image"
-                                                          : capture.error}};
+                  nlohmann::json err = {
+                    {"success", false},
+                    {"error", capture.error.empty() ? "Viewport capture returned empty image"
+                                                    : capture.error}};
+                  (void) attachProgramValidationIfInvalid(ctx.document, err);
+                  co_return err;
               }
               if (!fromCache)
               {
@@ -500,6 +503,7 @@ namespace gladius::design::detail
                   {
                       res["boundsWarning"] = failure->toText();
                   }
+                  (void) attachProgramValidationIfInvalid(ctx.document, res);
               }
               co_return res;
           });
@@ -641,11 +645,14 @@ namespace gladius::design::detail
                   {
                       res["boundsWarning"] = failure->toText();
                   }
+                  (void) attachProgramValidationIfInvalid(ctx.document, res);
                   co_return res;
               }
               catch (std::exception const & ex)
               {
-                  co_return nlohmann::json{{"success", false}, {"error", ex.what()}};
+                  nlohmann::json err = {{"success", false}, {"error", ex.what()}};
+                  (void) attachProgramValidationIfInvalid(ctx.document, err);
+                  co_return err;
               }
           });
 
@@ -721,6 +728,17 @@ namespace gladius::design::detail
 
               if (ctx.document != nullptr)
               {
+                  nlohmann::json invalidResp;
+                  if (attachProgramValidationIfInvalid(ctx.document, invalidResp))
+                  {
+                      invalidResp["success"] = false;
+                      invalidResp["valid"] = false;
+                      invalidResp["error"] = invalidResp["validationSummary"];
+                      invalidResp["hint"] =
+                        "Fix the reported graph validation errors (such as missing connections or "
+                        "type mismatches) with set_program_snippet, then call finish_design again.";
+                      co_return invalidResp;
+                  }
                   auto const & renderFacts = co_await collectFacts();
                   if (!renderFacts.isRenderable())
                   {
@@ -1080,7 +1098,9 @@ namespace gladius::design::detail
                 bbox.min.x < bbox.max.x && bbox.min.y < bbox.max.y && bbox.min.z < bbox.max.z;
               if (!valid)
               {
-                  return {{"success", false}, {"error", "Bounding box is empty or invalid"}};
+                  nlohmann::json err = {{"success", false}, {"error", "Bounding box is empty or invalid"}};
+                  (void) attachProgramValidationIfInvalid(ctx.document, err);
+                  return err;
               }
               double const centerX = 0.5 * (static_cast<double>(bbox.min.x) + bbox.max.x);
               double const centerY = 0.5 * (static_cast<double>(bbox.min.y) + bbox.max.y);
@@ -1176,6 +1196,7 @@ namespace gladius::design::detail
                   }
                   res["interpretation"] = std::move(probeInterpretation);
               }
+              (void) attachProgramValidationIfInvalid(ctx.document, res);
               return res;
           });
 
@@ -1197,15 +1218,17 @@ namespace gladius::design::detail
               PrintabilityLimits const limits = ruleSet.limits;
               auto const report =
                 ManufacturingValidator::analyzeDocument(*ctx.document, ctx.graph, limits, &ruleSet);
-              return {{"success", true},
-                      {"process", toString(ctx.graph.manufacturingProcess())},
-                      {"hasMeshMetrics", report.hasMeshMetrics},
-                      {"minWallThicknessMm", report.minWallThicknessMm},
-                      {"thresholdMm", limits.minWallThicknessMm},
-                      {"passed",
-                       report.minWallThicknessMm <= 0.0
-                         || report.minWallThicknessMm >= limits.minWallThicknessMm},
-                      {"warnings", report.warnings}};
+              nlohmann::json res = {{"success", true},
+                                    {"process", toString(ctx.graph.manufacturingProcess())},
+                                    {"hasMeshMetrics", report.hasMeshMetrics},
+                                    {"minWallThicknessMm", report.minWallThicknessMm},
+                                    {"thresholdMm", limits.minWallThicknessMm},
+                                    {"passed",
+                                     report.minWallThicknessMm <= 0.0
+                                       || report.minWallThicknessMm >= limits.minWallThicknessMm},
+                                    {"warnings", report.warnings}};
+              (void) attachProgramValidationIfInvalid(ctx.document, res);
+              return res;
           });
 
         registry.registerSyncTool(
@@ -1241,6 +1264,7 @@ namespace gladius::design::detail
               // "Not measured on purpose" must never read as "measured and clean".
               res["analysisSkipped"] = ruleSet.isUnconstrained();
               res["blockingViolations"] = hasBlockingViolations(evaluateRules(report, ruleSet));
+              (void) attachProgramValidationIfInvalid(ctx.document, res);
               return res;
           });
 

@@ -724,13 +724,17 @@ namespace gladius::agent
           AgentRunOptions{
             .isDesignComplete = [&ctx, &task]() { return ctx.componentReports.contains(task.nodeId); },
             .snapshotProvider =
-              [this, &task, &policy, &config]()
+              [this, &task, &policy, &config, &ctx]()
               {
                   DesignContextSnapshot snap;
                   snap.autonomy = policy.autonomy();
                   snap.supportsVision = config.componentLimits.supportsVision;
                   snap.designPhase = design::toString(m_graph.phase());
                   snap.scopeNodeId = task.nodeId;
+                  if (ctx.componentScope.has_value())
+                  {
+                      snap.namespacePrefix = ctx.componentScope->namespacePrefix;
+                  }
                   snap.subtreeSummary = m_graph.describeSubtree(task.nodeId);
                   snap.inheritedContract = m_graph.describeInheritedContract(task.nodeId);
                   std::string selectedVariant;

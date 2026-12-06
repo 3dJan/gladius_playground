@@ -10,6 +10,7 @@
 #include "../ExpressionParser.h"
 #include "../ProgramSnippetApplier.h"
 #include "../nodes/Assembly.h"
+#include "../nodes/IssueList.h"
 
 #include <algorithm>
 #include <array>
@@ -1151,5 +1152,103 @@ namespace gladius::design::detail
         {
             ctx.onDesignStateChanged();
         }
+    }
+
+    namespace
+    {
+        char const * issueTypeName(nodes::IssueType type) noexcept
+        {
+            switch (type)
+            {
+              case nodes::IssueType::MissingConnection:
+                  return "MissingConnection";
+              case nodes::IssueType::TypeMismatch:
+                  return "TypeMismatch";
+              case nodes::IssueType::InvalidReference:
+                  return "InvalidReference";
+              case nodes::IssueType::CyclicDependency:
+                  return "CyclicDependency";
+              case nodes::IssueType::FunctionNotFound:
+                  return "FunctionNotFound";
+              case nodes::IssueType::GraphSyncError:
+                  return "GraphSyncError";
+            }
+            return "Unknown";
+        }
+    } // namespace
+
+    bool attachProgramValidationIfInvalid(Document * document, nlohmann::json & response)
+    {
+        if (document == nullptr || !document->getAssembly())
+        {
+            return false;
+        }
+        bool const valid = document->validateAssemblyIfDirty(nodes::ValidationContext::Interactive);
+        auto const & issueList = document->getIssueList();
+        if (valid && !issueList.hasErrors())
+        {
+            return false;
+        }
+
+        auto const issues = issueList.getAll();
+        nlohmann::json errorArray = nlohmann::json::array();
+        std::ostringstream summary;
+        std::size_t errorCount = 0;
+        for (auto const & issue : issues)
+        {
+            if (issue.severity != nodes::IssueSeverity::Error)
+            {
+                continue;
+            }
+            ++errorCount;
+            char const * const typeStr = issueTypeName(issue.type);
+            errorArray.push_back({{"type", typeStr},
+                                  {"model", issue.model},
+                                  {"modelId", issue.modelId},
+                                  {"node", issue.node},
+                                  {"nodeId", issue.nodeId},
+                                  {"parameter", issue.parameter},
+                                  {"port", issue.port},
+                                  {"message", issue.message},
+                                  {"fixSuggestion", issue.fixSuggestion}});
+            summary << "- [" << typeStr << "] ";
+            if (!issue.model.empty())
+            {
+                summary << "In '" << issue.model << "'";
+            }
+            if (!issue.node.empty())
+            {
+                summary << ", node '" << issue.node << "'";
+            }
+            if (!issue.parameter.empty())
+            {
+                summary << ", parameter '" << issue.parameter << "'";
+            }
+            if (!issue.model.empty() || !issue.node.empty() || !issue.parameter.empty())
+            {
+                summary << ": ";
+            }
+            summary << issue.message;
+            if (!issue.fixSuggestion.empty())
+            {
+                summary << " Fix: " << issue.fixSuggestion;
+            }
+            summary << "\n";
+        }
+
+        if (errorCount == 0)
+        {
+            return false;
+        }
+
+        std::string const header =
+          "Program is in an invalid state (" + std::to_string(errorCount)
+          + " error(s)) and cannot be compiled/rendered until fixed; reported geometry or "
+            "renders may be stale:\n";
+        response["programValid"] = false;
+        response["validationErrorCount"] = errorCount;
+        response["validationSummary"] = header + summary.str();
+        response["validationErrors"] = std::move(errorArray);
+        return true;
     }
 } // namespace gladius::design::detail

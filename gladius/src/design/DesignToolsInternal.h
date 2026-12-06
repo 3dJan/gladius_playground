@@ -222,6 +222,16 @@ namespace gladius::design::detail
     [[nodiscard]] bool restorePreview(DesignToolContext & ctx, std::string & errorOut);
 
     /**
+     * @brief Validates the document's assembly and attaches any errors to a query response.
+     * @details When the node graph has validation errors (missing connections, type mismatches,
+     *          cyclic dependencies, etc.), compilation and rendering are skipped, so query tools
+     *          would otherwise return stale geometry or silent failures. Attaching a structured
+     *          summary lets the agent diagnose and fix the broken function immediately.
+     * @return True when the program has validation errors (and `response` was annotated).
+     */
+    bool attachProgramValidationIfInvalid(Document * document, nlohmann::json & response);
+
+    /**
      * @brief RAII wrapper that restores the document root whenever it leaves scope.
      * @details applyPreview/restorePreview is a two-step protocol; an exception or early return
      *          between the two steps would leave the design document rendering the preview as if
