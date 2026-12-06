@@ -783,6 +783,33 @@ namespace gladius::agent
                 }
                 components.push_back(std::move(component));
             }
+            // Declarative boolean Feature nodes (e.g. intersection/difference over two frozen
+            // operands) specify how their targets combine in main_3.
+            for (auto const & [featId, featNode] : m_graph.nodes())
+            {
+                if (featNode.type != design::DesignNodeType::Feature || featNode.targets.size() < 2)
+                {
+                    continue;
+                }
+                bool const allTargetsFrozen =
+                  std::all_of(featNode.targets.begin(),
+                              featNode.targets.end(),
+                              [&](std::string const & tid) { return functionByNode.contains(tid); });
+                if (!allTargetsFrozen)
+                {
+                    continue;
+                }
+                for (std::size_t ti = 1; ti < featNode.targets.size(); ++ti)
+                {
+                    auto const it = std::find(orderedIds.begin(), orderedIds.end(), featNode.targets[ti]);
+                    if (it != orderedIds.end())
+                    {
+                        std::size_t const idx = static_cast<std::size_t>(it - orderedIds.begin());
+                        components[idx].composition = design::toString(featNode.composition);
+                        components[idx].blendRadiusMm = featNode.blendRadiusMm;
+                    }
+                }
+            }
             std::string composeError;
             if (!design::composeMain3FromInterfaces(*m_targetDocument, components, composeError))
             {
@@ -845,6 +872,39 @@ namespace gladius::agent
 
             if (frozen[nodeId])
             {
+                result.frozenNodes.push_back(nodeId);
+                continue;
+            }
+
+            // A Feature node that combines two or more already-frozen target functions is a
+            // declarative boolean combinator; compose it deterministically in C++ instead of
+            // spawning an isolated scratch leaf that cannot see its operands.
+            if (auto const * featNode = m_graph.findNode(nodeId);
+                featNode != nullptr && featNode->type == design::DesignNodeType::Feature
+                && featNode->targets.size() >= 2
+                && std::all_of(featNode->targets.begin(),
+                               featNode->targets.end(),
+                               [&](std::string const & tid) { return functionByNode.contains(tid); }))
+            {
+                frozen[nodeId] = true;
+                (void) m_graph.freezeNode(nodeId);
+                if (auto const composeError = composeMainFromFrozen(); !composeError.empty())
+                {
+                    result.error = composeError;
+                    return result;
+                }
+                if (m_targetDocument != nullptr)
+                {
+                    if (auto const activeConfig = m_graph.activeConfiguration())
+                    {
+                        auto const facts = design::collectRenderabilityFacts(m_targetDocument);
+                        (void) m_todos.checkScopedDeterministicEntries(
+                          nodeId,
+                          design::buildChecklistGateEvaluator(
+                            m_graph, *activeConfig, m_targetDocument, facts, taskById.at(nodeId).maxFlatNodes));
+                    }
+                }
+                result.executionOrder.push_back(nodeId);
                 result.frozenNodes.push_back(nodeId);
                 continue;
             }

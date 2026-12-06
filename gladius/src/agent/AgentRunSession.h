@@ -134,6 +134,7 @@ namespace gladius::agent::detail
         Conversation m_providerConversation;
         std::size_t m_syncedConversationSize = 0;
         std::string m_lastCommittedLiveContext;
+        std::size_t m_lastCommittedLiveIndex = 0;
 
         // Segment budgets: a limit parks the run instead of failing it, and Continue starts a
         // fresh segment while the cumulative statistics stay in m_result.

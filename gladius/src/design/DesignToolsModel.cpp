@@ -2,6 +2,7 @@
 
 #include "AgentToolOutput.h"
 #include "Renderability.h"
+#include "ScratchDocument.h"
 #include "../Document.h"
 #include "../EventLogger.h"
 #include "../ExpressionParser.h"
@@ -858,6 +859,89 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", ex.what()}};
               }
+          });
+
+        nlohmann::json const composeMainSchema = nlohmann::json::parse(R"json({
+          "type": "object",
+          "required": ["components"],
+          "properties": {
+            "components": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["function"],
+                "properties": {
+                  "function": { "type": "string" },
+                  "operation": {
+                    "type": "string",
+                    "enum": ["union", "intersection", "difference", "smooth_union"]
+                  },
+                  "blendRadiusMm": { "type": "number", "minimum": 0.0 }
+                }
+              }
+            }
+          }
+        })json");
+
+        registry.registerSyncTool(
+          {"compose_main",
+           "Compose the root main_3(pos) function from one or more scalar f(pos) functions using "
+           "boolean operations (union, intersection, difference, smooth_union) without writing "
+           "main_3 boilerplate by hand.",
+           composeMainSchema,
+           tools::ToolPolicy::ModelModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document || !ctx.document->getAssembly())
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              if (!args.contains("components") || !args["components"].is_array()
+                  || args["components"].empty())
+              {
+                  return {{"success", false}, {"error", "components must be a non-empty array"}};
+              }
+
+              std::vector<ComposedComponent> components;
+              components.reserve(args["components"].size());
+              for (auto const & entry : args["components"])
+              {
+                  ComposedComponent comp;
+                  if (entry.is_string())
+                  {
+                      comp.functionName = entry.get<std::string>();
+                  }
+                  else if (entry.is_object())
+                  {
+                      comp.functionName = entry.value("function", "");
+                      comp.composition = entry.value("operation", "union");
+                      comp.blendRadiusMm = entry.value("blendRadiusMm", 0.0);
+                  }
+                  if (comp.functionName.empty())
+                  {
+                      return {{"success", false},
+                              {"error", "Each component entry must specify a non-empty function name"}};
+                  }
+                  components.push_back(std::move(comp));
+              }
+
+              std::string composeError;
+              if (!composeMain3FromInterfaces(*ctx.document, components, composeError))
+              {
+                  return {{"success", false}, {"error", composeError}};
+              }
+
+              auto const facts = collectRenderabilityFacts(ctx.document);
+              notifyDesignStateChanged(ctx, DesignPhase::DevelopComponents);
+              if (ctx.onDocumentModified)
+              {
+                  ctx.onDocumentModified();
+              }
+              return {{"success", true},
+                      {"composedCount", components.size()},
+                      {"rootFunctionId", facts.rootFunctionId},
+                      {"isRenderable", facts.isRenderable()}};
           });
     }
 } // namespace gladius::design::detail

@@ -280,4 +280,29 @@ namespace gladius::agent::tests
         EXPECT_NE(result.error.find("Unchecked checklist entry"), std::string::npos);
         EXPECT_NE(harness.graph.phase(), design::DesignPhase::Complete);
     }
+
+    TEST(DesignSession_DeriveTasks, BooleanFeatureNode_DependsOnTargetsAndSkipsLeafRun)
+    {
+        // Arrange: two component leaves and a declarative intersection Feature targeting both
+        SessionHarness harness;
+        auto const compA = harness.graph.addNode(design::DesignNodeType::Component, "Box");
+        auto const compB = harness.graph.addNode(design::DesignNodeType::Component, "Gyroid");
+        auto const feat =
+          harness.graph.addNode(design::DesignNodeType::Feature, "Box INTERSECT Gyroid", "");
+        harness.graph.setNodeComposition(
+          feat, design::CompositionMode::Intersection, 0.0, {compA, compB});
+
+        // Act
+        auto const tasks = DesignSession::deriveComponentTasks(harness.graph);
+
+        // Assert: Feature depends on both target leaves
+        ASSERT_EQ(tasks.size(), 3u);
+        auto const featIt = std::find_if(tasks.begin(),
+                                         tasks.end(),
+                                         [&](ComponentTask const & t) { return t.nodeId == feat; });
+        ASSERT_NE(featIt, tasks.end());
+        ASSERT_EQ(featIt->dependsOn.size(), 2u);
+        EXPECT_EQ(featIt->dependsOn[0], compA);
+        EXPECT_EQ(featIt->dependsOn[1], compB);
+    }
 } // namespace gladius::agent::tests

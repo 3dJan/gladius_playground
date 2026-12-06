@@ -377,6 +377,7 @@ namespace gladius::agent
             {
                 m_lastCommittedLiveContext = live;
                 m_providerConversation.appendUserText(std::move(live));
+                m_lastCommittedLiveIndex = m_providerConversation.size() - 1;
             }
         }
 
@@ -584,6 +585,17 @@ namespace gladius::agent
                   snapshot,
                   &contextStats,
                   /*appendLiveContext=*/false);
+                if (contextStats.messagesPruned > 0 && !m_lastCommittedLiveContext.empty())
+                {
+                    std::size_t const firstSent =
+                      m_providerConversation.size() >= contextStats.messagesSent
+                        ? m_providerConversation.size() - contextStats.messagesSent
+                        : 0;
+                    if (m_lastCommittedLiveIndex < firstSent)
+                    {
+                        m_lastCommittedLiveContext.clear();
+                    }
+                }
                 std::int64_t const buildMs =
                   m_trace ? m_trace->mark() - buildStartMs : 0;
 

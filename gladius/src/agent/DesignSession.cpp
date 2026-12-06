@@ -183,6 +183,16 @@ namespace gladius::agent
             }
             ComponentTask task;
             task.nodeId = nodeId;
+            if (node.type == design::DesignNodeType::Feature)
+            {
+                for (auto const & targetId : node.targets)
+                {
+                    if (graph.findNode(targetId) != nullptr)
+                    {
+                        task.dependsOn.push_back(targetId);
+                    }
+                }
+            }
             tasks.push_back(std::move(task));
         }
         return tasks;
