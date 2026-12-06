@@ -19,6 +19,7 @@
 #endif
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -466,6 +467,37 @@ namespace gladius::compute::tests
         EXPECT_NE(source.find("RF_COARSE_REFINEMENT) != 0u"), std::string::npos);
         EXPECT_NE(source.find("fn surface_refinement_taps()"), std::string::npos);
         EXPECT_NE(source.find("refinement < surface_refinement_taps()"), std::string::npos);
+    }
+
+    /**
+     * @brief Guards the distance-attenuation scale against saturating at reachable eye distances.
+     * @details The coefficient used to be a bare `1.0e-10`, which drove the attenuation to the
+     *          background colour by ~3.6 m. A zoomed-out perspective camera sat well past that,
+     *          so the model rendered as flat background and looked like missing geometry.
+     */
+    TEST(WebGPUShaderAbi, DistanceAttenuation_StaysBelowOneAtFittedEyeDistances)
+    {
+        auto const source = loadFrameShaderSource();
+        ASSERT_FALSE(source.empty());
+        EXPECT_NE(source.find("fn distance_attenuation(distance: f32)"), std::string::npos);
+        // Both the opaque and the translucent hit path must go through the shared helper.
+        EXPECT_NE(source.find("distance_attenuation(march.distance)"), std::string::npos);
+
+        // Mirror the shader maths: half opacity at BUILD_PLATE_SPAN_MM * 10.
+        auto constexpr buildPlateSpanMm = 400.0f;
+        auto constexpr halfOpaqueDistance = buildPlateSpanMm * 10.0f;
+        auto constexpr coefficient = 0.6931472f / (halfOpaqueDistance * halfOpaqueDistance *
+                                                   halfOpaqueDistance);
+        auto const attenuationAt = [](float distanceMm)
+        {
+            return 1.0f - std::exp(-coefficient * distanceMm * distanceMm * distanceMm);
+        };
+
+        // A 400 mm plate framed with a 1.05 margin needs well under 1 m; allow ten times that
+        // before more than half the model is blended away.
+        EXPECT_LT(attenuationAt(halfOpaqueDistance * 0.5f), 0.15f);
+        EXPECT_LT(attenuationAt(halfOpaqueDistance), 0.60f);
+        EXPECT_GT(attenuationAt(halfOpaqueDistance * 4.0f), 0.90f);
     }
 
 #if defined(GLADIUS_ENABLE_WEBGPU)

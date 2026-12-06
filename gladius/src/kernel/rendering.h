@@ -42,6 +42,10 @@ shadingIsolines(float3 pos, float rayLength, float3 rayDirection, float height, 
 
 float4 shadingBluePolymer(float3 pos, float3 normalOfSurface, float3 rayDirection, PAYLOAD_ARGS);
 
+/// Blend factor toward the background colour for a hit at `travelDist` millimetres. Anchored to
+/// the build-plate span so the falloff stays outside any legitimate viewing distance.
+float distanceAttenuation(float travelDist);
+
 float4 determineColor(struct RayCastResult raycastingResult,
                       float3 eyePosition,
                       float3 rayDirection,

@@ -68,7 +68,7 @@ struct DistanceColor axisArrow(float3 pos, float3 direction)
     struct DistanceColor axis;
     axis.type = 0.f;
     axis.color = (float4) (direction.xyz,1.f);
-    axis.signedDistance = cylinderFromTo(pos, (float3)(0.f), direction * 400.f, 0.1f);
+    axis.signedDistance = cylinderFromTo(pos, (float3)(0.f), direction * BUILD_PLATE_SPAN_MM, 0.1f);
     return axis;
 }
 
@@ -644,6 +644,21 @@ shadingMetal(float3 pos, float3 col, float3 normalOfSurface, float3 rayDirection
 }
 
 
+/// @brief Blend factor toward the background colour for a surface hit at `travelDist` millimetres.
+///
+/// The exponent is cubic in the ray distance, so the coefficient decides at which eye distance the
+/// model dissolves. The previous fixed coefficient reached 50% attenuation at ~1.9 m and full
+/// background at ~3.6 m, which erased the model for any zoomed-out perspective camera and read as
+/// missing geometry. Anchoring half opacity to ten build-plate spans keeps the falloff outside
+/// every legitimate viewing distance, so framing changes only ever tint the result.
+float distanceAttenuation(float travelDist)
+{
+    // 50% attenuation at ten build-plate spans (~4 m).
+    float const halfOpaqueDistance = BUILD_PLATE_SPAN_MM * 10.f;
+    float const coefficient = 0.6931472f / (halfOpaqueDistance * halfOpaqueDistance * halfOpaqueDistance);
+    return 1.f - exp(-coefficient * travelDist * travelDist * travelDist);
+}
+
 float4 determineColor(struct RayCastResult raycastingResult,
                       float3 eyePosition,
                       float3 rayDirection,
@@ -668,8 +683,7 @@ float4 determineColor(struct RayCastResult raycastingResult,
 
     
     float const travelDist = raycastingResult.traveledDistance;
-    float4 result =
-      mix(shadedColor, bgColor, 1.f - exp(-1.0E-10f * travelDist * travelDist * travelDist));
+    float4 const result = mix(shadedColor, bgColor, distanceAttenuation(travelDist));
     return result;
 }
 

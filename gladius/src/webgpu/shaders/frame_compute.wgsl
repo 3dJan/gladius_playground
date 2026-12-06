@@ -85,6 +85,9 @@ struct SceneSample {
     object_type: f32,
 };
 
+/// Edge length of the default build plate, used as the scale reference for distance effects.
+const BUILD_PLATE_SPAN_MM: f32 = 400.0f;
+
 fn signed_box(position: vec3<f32>, half_size: vec3<f32>) -> f32 {
     let distance = abs(position) - half_size;
     return length(max(distance, vec3<f32>(0.0))) + min(max(distance.x, max(distance.y, distance.z)), 0.0);
@@ -128,8 +131,8 @@ fn signed_cylinder_from_to(position: vec3<f32>, start: vec3<f32>, end: vec3<f32>
 }
 
 fn build_platform(position: vec3<f32>) -> f32 {
-    let width = 400.0f;
-    let depth = 400.0f;
+    let width = BUILD_PLATE_SPAN_MM;
+    let depth = BUILD_PLATE_SPAN_MM;
     let height = 20.0f;
     var local_position = position - vec3<f32>(0.5f * width, 0.5f * depth, 0.0f);
     local_position.x = abs(local_position.x);
@@ -505,9 +508,9 @@ fn evaluate_surface_from_model(position: vec3<f32>, model: vec4<f32>) -> SceneSa
 
     if ((flags & RF_SHOW_COORDINATE_SYSTEM) != 0u) {
         let axis_radius = 0.1f;
-        let x_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(400.0f, 0.0, 0.0), axis_radius);
-        let y_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(0.0, 400.0f, 0.0), axis_radius);
-        let z_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 400.0f), axis_radius);
+        let x_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(BUILD_PLATE_SPAN_MM, 0.0, 0.0), axis_radius);
+        let y_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(0.0, BUILD_PLATE_SPAN_MM, 0.0), axis_radius);
+        let z_axis = signed_cylinder_from_to(position, vec3<f32>(0.0), vec3<f32>(0.0, 0.0, BUILD_PLATE_SPAN_MM), axis_radius);
         if (x_axis < sample.distance) {
             sample.distance = x_axis;
             sample.color = vec3<f32>(1.0, 0.0, 0.0);
@@ -914,6 +917,21 @@ fn shade_for_hit(eye: vec3<f32>,
     return shade_surface(hit_position, ray_direction, hit_sample.color);
 }
 
+/// Distance attenuation toward the background colour.
+///
+/// The exponent is cubic in the ray distance and the coefficient is scaled by the build-plate
+/// span, so the falloff tracks the model scale instead of the absolute millimetre count. The
+/// previous bare `1.0e-10` constant saturated to the background at roughly 3.6 m of eye
+/// distance, which made a zoomed-out perspective camera erase the model entirely; anchoring the
+/// half-opacity point to the build plate keeps it far outside any legitimate viewing distance.
+fn distance_attenuation(distance: f32) -> f32 {
+    // 50% attenuation at ten build-plate spans (~4 m). Well beyond a fitted eye distance, so
+    // framing changes only ever tint the result instead of hiding it.
+    let half_opaque_distance = BUILD_PLATE_SPAN_MM * 10.0f;
+    let coefficient = 0.6931472f / (half_opaque_distance * half_opaque_distance * half_opaque_distance);
+    return 1.0f - exp(-coefficient * distance * distance * distance);
+}
+
 fn evaluate_plane_distance_field(position: vec3<f32>) -> vec3<f32> {
     let sdf = evaluateModel(position).w;
     let abs_sdf = abs(sdf);
@@ -1032,8 +1050,8 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         recordMetric(2u, 1u);
         let hit_sample = evaluate_surface_exact(ray_origin + ray_direction * march.distance);
         let shaded = shade_for_hit(ray_origin, ray_direction, march.distance, hit_sample);
-        let fog = 1.0f - exp(-1.0e-10f * march.distance * march.distance * march.distance);
-        output_pixels[pixel_index] = pack_rgba8(vec4<f32>(mix(shaded, background, fog), 1.0));
+        let attenuation = distance_attenuation(march.distance);
+        output_pixels[pixel_index] = pack_rgba8(vec4<f32>(mix(shaded, background, attenuation), 1.0));
         return;
     }
 
@@ -1053,8 +1071,8 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         recordMetric(2u, 1u);
         let hit_sample = evaluate_surface_exact(ray_origin + ray_direction * march.distance);
         let shaded = shade_for_hit(ray_origin, ray_direction, march.distance, hit_sample);
-        let fog = 1.0f - exp(-1.0e-10f * march.distance * march.distance * march.distance);
-        accumulated = accumulated + transmittance * mix(shaded, background, fog);
+        let attenuation = distance_attenuation(march.distance);
+        accumulated = accumulated + transmittance * mix(shaded, background, attenuation);
         // The build plate and helper geometry are solid terminal surfaces, not model volume.
         if (hit_sample.object_type != 1.0f) {
             break;

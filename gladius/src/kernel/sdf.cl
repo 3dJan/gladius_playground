@@ -1726,8 +1726,8 @@ __attribute__((noinline)) float payload(float3 pos, int startIndex, int endIndex
 
 float buildPlattform(float3 pos)
 {
-    float const width = 400.0f;
-    float const depth = 400.0f;
+    float const width = BUILD_PLATE_SPAN_MM;
+    float const depth = BUILD_PLATE_SPAN_MM;
     float const height = 20.0f;
 
     pos = translate3f(pos, (float3) (0.5f * width, 0.5 * depth, 0.f));

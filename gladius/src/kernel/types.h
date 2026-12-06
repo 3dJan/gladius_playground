@@ -14,6 +14,12 @@ typedef cl_float2 float2;
 
 #ifndef _TYPES_H
 #define _TYPES_H
+
+/// Edge length of the default build plate. Every scale-derived effect in the kernels is anchored
+/// to this value instead of an absolute millimetre count, so the look survives a scene rescale.
+/// Mirrored by BUILD_PLATE_SPAN_MM in src/webgpu/shaders/frame_compute.wgsl.
+#define BUILD_PLATE_SPAN_MM 400.0f
+
 enum PrimitiveType
 {
     SDF_OUTER_POLYGON,
