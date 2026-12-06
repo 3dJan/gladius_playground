@@ -209,6 +209,9 @@ namespace gladius::ui
           return m_activeQualityTier;
         }
         void saveQualityTierSelection(compute::QualityTierSelection selection) const;
+        /// @brief Persisted user choice: render frames may sample the prebaked SDF texture.
+        /// Disabled to fall back to the exact analytic march on every frame.
+        void savePrecomputedSdfAccelerationEnabled(bool enabled) const;
         /**
          * @brief Render quality actually in use: the user setting scaled by the active tier.
          * @details Every viewport-size computation must use this so the frame buffer, the
@@ -503,6 +506,8 @@ namespace gladius::ui
         [[nodiscard]] compute::QualityTierSelection loadQualityTierSelection();
         /// @brief True when the tier came from a query parameter or environment variable.
         bool m_qualityTierFromEnvironment{false};
+        /// @brief Loaded once at startup; gates RF_USE_PRECOMPUTED_SDF on every frame.
+        bool m_precomputedSdfAccelerationEnabled{true};
         /**
          * @brief Claims one of the few frames whose march-step counters feed calibration.
          * @details Metrics cost an extra shader variant and a CPU readback, so only a small window
@@ -781,6 +786,12 @@ namespace gladius::ui
                   auto settings = async_rendering::applyFrameAccelerationSettings(
                     tieredSettings,
                     task.type);
+                  // The user can opt out of the prebaked-SDF fast path (e.g. to work around a
+                  // corrupt bake on one platform); the shader then marches the exact graph.
+                  if (!m_precomputedSdfAccelerationEnabled)
+                  {
+                      settings.flags &= ~RF_USE_PRECOMPUTED_SDF;
+                  }
                   // A missing model bound is not the build-volume bound. The fallback cutoff
                   // plane would otherwise clip every object above z=0, including a freshly
                   // imported model, until the backend can provide authoritative bounds.

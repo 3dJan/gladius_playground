@@ -86,6 +86,18 @@ namespace gladius::ui
         m_configManager->save();
     }
 
+    void RenderWindow::savePrecomputedSdfAccelerationEnabled(bool enabled) const
+    {
+        if (m_configManager == nullptr)
+        {
+            return;
+        }
+
+        m_configManager->setValue(
+          "renderWindow", "precomputedSdfAccelerationEnabled", enabled);
+        m_configManager->save();
+    }
+
     void RenderWindow::setQualityTierSelection(compute::QualityTierSelection selection)
     {
         if (selection == m_qualityTierSelection)

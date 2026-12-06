@@ -168,6 +168,8 @@ namespace gladius::ui
         {
             m_permanentCenteringEnabled =
               m_configManager->getValue<bool>("renderWindow", "permanentCenteringEnabled", false);
+            m_precomputedSdfAccelerationEnabled = m_configManager->getValue<bool>(
+              "renderWindow", "precomputedSdfAccelerationEnabled", true);
         }
         setRenderQuality(m_neutralRenderSettings.quality);
         m_renderUpdateCoordinator.configureRealtime(loadRealtimeRaymarchConfig());
