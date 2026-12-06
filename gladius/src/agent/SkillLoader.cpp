@@ -8,13 +8,46 @@ namespace gladius::agent
     {
         registerSkill(
           {"sdf-modeling",
-           "Gladius implicit SDF snippet syntax, local variables, helper functions, and multi-material coloring.",
-           "# Gladius Implicit SDF Modeling\n"
-           "- `main` signature: `(vec3 color, float shape) main_3(vec3 pos)`\n"
-           "- Locals: declare with `float name = ...;` or `vec3 name = ...;` (typed assignments parse and evaluate correctly; prefer `float` for SDF intermediates). Reference locals by plain name (`name`), NEVER `in_name`.\n"
-           "- Function parameters: inside a function body, reference parameters as `in_paramName` only when editing normalized output; in new snippets, plain parameter names work.\n"
-           "- Keep `main` concise: decompose repeated primitives, lattices, and fasteners into separate helper functions.\n"
-           "- Remember `shape < 0` is inside the solid, `shape > 0` is outside, `min(a, b)` is union, `max(a, b)` is intersection, `max(a, -b)` is difference.\n"});
+           "Complete reference for the Gladius snippet language: types, operators, built-in functions, statements, locals, control flow, and SDF modeling rules.",
+           "# Gladius Snippet Language Reference\n"
+           "\n"
+           "## Function Structure\n"
+           "- Every function block starts with `// Function: name (ID: n)` on the line above its signature.\n"
+           "- Signatures: `float name_ID(vec3 pos, float r) { ... }` or multi-output `(float shape, vec3 color) name_ID(vec3 pos) { ... }`.\n"
+           "- The root function is `main (ID: 3)` with signature `(vec3 color, float shape) main_3(vec3 pos)`.\n"
+           "- Call helpers by qualified name: `sphere_5(pos, 5.0)`.\n"
+           "\n"
+           "## Types and Operators\n"
+           "- Types: `float`, `vec3`. No `vec2`, `vec4`, `int`, `bool`, or matrices.\n"
+           "- Operators: `+ - * /` (element-wise for vec3). No `^` (use `pow`). No bitwise ops.\n"
+           "- Component access: `pos.x`, `pos.y`, `pos.z`.\n"
+           "- Constructors: `vec3(x, y, z)`.\n"
+           "\n"
+           "## Built-in Functions\n"
+           "- Trig: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`.\n"
+           "- Math: `sqrt`, `abs`, `exp`, `log`, `pow`, `mod`, `fmod`, `min`, `max`, `clamp`, `sign`, `round`, `floor`, `ceil`, `fract`.\n"
+           "- Vector: `dot`, `cross`, `length`.\n"
+           "- No `step()` (use `clamp(-sdf * 100.0, 0.0, 1.0)` for membership masks).\n"
+           "\n"
+           "## Statements and Control Flow\n"
+           "- Typed assignments: `float name = expr;` or `vec3 name = expr;`. Reference locals by plain name, NEVER `in_name`.\n"
+           "- `return expr;` at the end of the body.\n"
+           "- `if` requires fully braced form: `if (a < b) { v = x; } else { v = y; }` (converts to select nodes). The shorthand `if (cond) a else b` is NOT parsed.\n"
+           "- No `for`, `while`, or recursion. Express repetition with `mod()` or `finiteRepetition()`, conditionals with `min`/`max`/`clamp`, and split complex shapes into helper functions.\n"
+           "\n"
+           "## SDF Modeling Rules\n"
+           "- `shape < 0` is inside the solid, `shape > 0` is outside.\n"
+           "- `min(a, b)` is UNION, `max(a, b)` is INTERSECTION, `max(a, -b)` is DIFFERENCE (never invert min/max; `b` must be positive outside / negative inside).\n"
+           "- Give mated solids >= 1.5 mm overlap (never zero-thickness coincident faces). Inset hole/perforation gates from free edges by >= holeRadius + 2 mm.\n"
+           "- Keep displacement low-frequency and small-amplitude: for `A * sin(w * x)`, keep `A * w < 0.3` to preserve the Lipschitz bound the ray-marcher assumes.\n"
+           "- Prefer library primitives and CSG (`sphere_5`, `box_4`, `csg/smooth_union`) over hand-rolled math; inspect signatures with `get_program_snippet` before sizing.\n"
+           "\n"
+           "## Anti-patterns\n"
+           "- Flat scene union in `main` with 20+ branches: group by space, gate with a cheap bounding SDF (`length(p - center) - radius`).\n"
+           "- Copy-paste variants: one parameterized function called with different args, not three near-identical functions.\n"
+           "- Hand-placed duplicates: use `operations/polar_repetition` or `operations/symmetryX|Y|Z` for radial/mirrored arrays.\n"
+           "- Deep min/max chains: import `csg/smooth_union` instead of writing polynomial blends inline.\n"
+           "- Volumetric noise in the shape channel: use it for color or a custom property, not `shape`.\n"});
 
         registerSkill(
           {"library-reuse",

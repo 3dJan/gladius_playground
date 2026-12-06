@@ -28,23 +28,23 @@ namespace gladius::agent
 
     namespace
     {
-        /// @brief Implicit-CAD snippet language and tool-argument rules shared by every role that writes geometry
+        /// @brief Implicit-CAD snippet language and tool-argument rules shared by every role that writes geometry.
+        /// @details Hard constraints only; the full language reference lives in the on-demand `sdf-modeling` skill.
         char const * const kSnippetRules
           =
-            "\nGLADIUS SNIPPET LANGUAGE RULES (follow strictly):\n"
+            "\nGLADIUS SNIPPET LANGUAGE RULES (follow strictly; load the `sdf-modeling` skill for the full language reference):\n"
             "- Every snippet you send to set_program_snippet lists one block per function, and each block MUST start with the "
             "header comment `// Function: <name> (ID: <n>)` on the line directly above its signature. A snippet without these "
             "headers is rejected as a whole. Copy the IDs from get_program_snippet / get_function_snippet; reuse existing IDs "
             "for existing functions and pick unused IDs for new ones.\n"
-            "- Function signatures: `float myFunc(vec3 pos, float r)` or `(vec3 color, float shape) main_3(vec3 pos)`.\n"
-            "- Declare local variables with a type prefix: `float name = ...;` or `vec3 name = ...;` "
-            "(e.g. `vec3 q = in_pos - center;`). `vec3(...)` is also an expression/constructor usable inline.\n"
-            "- Reference local variables by their plain name (`name`, NEVER `in_name`). `in_` is only for function parameters.\n"
-            "- No `for`/`while` loops or recursion; use `mod`, `clamp`, `round`, `min`, `max`, `abs`, `sin`, `cos`, `length`, `dot`.\n"
+            "- Declare local variables with a type prefix (`float name = ...;` or `vec3 name = ...;`) and reference them by "
+            "their plain name, NEVER `in_name` (that prefix is only for function parameters).\n"
+            "- No `for`/`while` loops or recursion; express repetition with mod()/finiteRepetition(), conditionals with "
+            "min/max/clamp, and split complex shapes into helper functions.\n"
             "- Keep `main` modular by calling helper functions.\n\n"
             "ROOT FUNCTION AND RESOURCE IDS (the model only renders when these are respected):\n"
-            "- The rendered solid is whatever the root function writes to its `shape` output (negative inside, zero surface).\n"
-            "- SDF boolean polarity: `min(a, b)` is UNION, `max(a, b)` is INTERSECTION, and `max(a, -b)` is SUBTRACTION "
+            "- The rendered solid is whatever the root function writes to its `shape` output (negative inside, zero surface). "
+            "SDF polarity: `min(a, b)` is UNION, `max(a, b)` is INTERSECTION, and `max(a, -b)` is SUBTRACTION "
             "(never invert `min`/`max`, and remember `b` must be positive outside / negative inside).\n"
             "- Template and library primitives (e.g. `sphere`, `difference`, or imported helpers) are external functions, "
             "NOT built-in snippet keywords: always inspect their signatures and parameter conventions (full extents vs "

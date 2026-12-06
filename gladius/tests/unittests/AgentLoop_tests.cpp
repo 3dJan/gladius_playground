@@ -1450,16 +1450,77 @@ namespace gladius::agent::tests
         EXPECT_FALSE(loader.summarizeForPrompt().empty());
     }
 
+    TEST(SkillLoader, SdfModelingSkill_CoversLocalsAndControlFlow)
+    {
+        // Arrange
+        SkillLoader loader;
+        auto const skill = loader.findSkill("sdf-modeling");
+        ASSERT_TRUE(skill.has_value());
+
+        // Act
+        std::string const & content = skill->content;
+
+        // Assert: the skill must document locals, control flow, and key language constraints
+        EXPECT_NE(content.find("float name = expr;"), std::string::npos)
+          << "Skill must document float locals";
+        EXPECT_NE(content.find("vec3 name = expr;"), std::string::npos)
+          << "Skill must document vec3 locals";
+        EXPECT_NE(content.find("in_name"), std::string::npos)
+          << "Skill must warn against in_name for locals";
+        EXPECT_NE(content.find("No `for`, `while`, or recursion"), std::string::npos)
+          << "Skill must state the no-loops constraint";
+        EXPECT_NE(content.find("min(a, b)"), std::string::npos)
+          << "Skill must document CSG polarity";
+    }
+
     namespace
     {
         /// @brief Design tool names that may appear inside backticks without naming a tool
-        std::set<std::string> const kSkillNonToolBackticks{"envelope",
+        std::set<std::string> const kSkillNonToolBackticks{"acos",
+                                                           "asin",
+                                                           "atan",
+                                                           "atan2",
+                                                           "abs",
+                                                           "b",
+                                                           "bool",
+                                                           "box_4",
+                                                           "ceil",
+                                                           "clamp",
+                                                           "cos",
+                                                           "cross",
+                                                           "dot",
+                                                           "envelope",
+                                                           "exp",
+                                                           "finiteRepetition",
+                                                           "float",
+                                                           "floor",
+                                                           "for",
+                                                           "fract",
+                                                           "fmod",
+                                                           "if",
                                                            "in_name",
                                                            "in_paramName",
+                                                           "int",
+                                                           "length",
+                                                           "log",
                                                            "main",
                                                            "max",
                                                            "min",
-                                                           "name"};
+                                                           "mod",
+                                                           "name",
+                                                           "pow",
+                                                           "round",
+                                                           "shape",
+                                                           "sign",
+                                                           "sin",
+                                                           "sphere_5",
+                                                           "sqrt",
+                                                           "step",
+                                                           "tan",
+                                                           "vec2",
+                                                           "vec3",
+                                                           "vec4",
+                                                           "while"};
 
         /// @brief Extracts every backtick-quoted token that looks like a tool reference
         /// @details Tokens of the form `name` or `name(arguments)`; parenthesised arguments are
