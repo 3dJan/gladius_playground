@@ -185,11 +185,15 @@ namespace gladius::webgpu
           });
 
         // Dawn fires the callback from ProcessEvents on this thread; the context gate is a
-        // recursive mutex, so the callback's own lock re-enters safely.
+        // recursive mutex, so the callback's own lock re-enters safely. The browser build
+        // cannot pump the host event loop here, so it skips the wait and reports failure
+        // through the not-complete path below.
+#ifndef __EMSCRIPTEN__
         while (!state->complete.load(std::memory_order_acquire) && m_context->isValid())
         {
             m_context->processEvents();
         }
+#endif
 
         if (!state->complete.load(std::memory_order_acquire))
         {

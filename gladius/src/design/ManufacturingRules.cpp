@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <vector>
 
 namespace gladius::design
 {
@@ -370,14 +371,26 @@ namespace gladius::design
 
     bool ManufacturingRuleCatalog::loadDefaultCatalogue()
     {
-        static std::array<char const *, 4> const kCandidatePaths = {
+        // The shipped JSON lives next to the sources; GLADIUS_SOURCE_DIR (from the top-level
+        // project) finds it regardless of the working directory. The working-directory-relative
+        // candidates cover installed layouts.
+        std::vector<std::filesystem::path> candidatePaths;
+#ifdef GLADIUS_SOURCE_DIR
+        candidatePaths.emplace_back(std::filesystem::path{GLADIUS_SOURCE_DIR} /
+                                    "resources" / "manufacturing_rules.json");
+#endif
+        static std::array<char const *, 4> const kRelativeCandidates = {
           "resources/manufacturing_rules.json",
           "gladius/resources/manufacturing_rules.json",
           "../resources/manufacturing_rules.json",
           "../../resources/manufacturing_rules.json"};
+        for (char const * candidate : kRelativeCandidates)
+        {
+            candidatePaths.emplace_back(candidate);
+        }
 
         nlohmann::json doc;
-        for (char const * candidate : kCandidatePaths)
+        for (auto const & candidate : candidatePaths)
         {
             if (std::filesystem::exists(candidate) && readJsonFile(candidate, doc))
             {

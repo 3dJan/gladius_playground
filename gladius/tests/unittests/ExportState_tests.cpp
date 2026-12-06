@@ -220,7 +220,10 @@ namespace gladius::ui::tests
 
         std::atomic<bool> sawCancelling{false};
         std::thread observer([&]() {
-            for (int i = 0; i < 1000; ++i)
+            // The phase must be observed within the whole export, not only in the first 1000
+            // yields: on a busy machine those can all elapse before the cancellation lands.
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+            while (std::chrono::steady_clock::now() < deadline)
             {
                 if (m_state.getPhase() == ExportPhase::Cancelling)
                 {

@@ -261,6 +261,7 @@ target_link_libraries(${BINARY}_lib_mcp PUBLIC ${DEPENDENCIES_CORE})
 target_link_libraries(${BINARY} PUBLIC ${BINARY}_lib)
 
 foreach(target ${BINARY}_lib ${BINARY}_lib_mcp ${BINARY})
+    target_compile_definitions(${target} PUBLIC GLADIUS_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     if(GLADIUS_UI_BACKEND_NORMALIZED STREQUAL "OPENGL")
         target_compile_definitions(${target} PUBLIC GLADIUS_UI_BACKEND_OPENGL=1)
     else()
