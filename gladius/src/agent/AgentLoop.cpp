@@ -550,16 +550,20 @@ namespace gladius::agent
                 ? response.errorInfo
                 : classifyErrorText(response.error, false, false, response.providerName);
             bool const isHttp400 = response.error.find("HTTP 400") != std::string::npos;
+            // Two messages are enough to retry when the payload budget can still bite: a single
+            // oversized opening message is the case the byte budget exists for, and the old
+            // three-message floor made that case unrecoverable.
+            bool const hasRoomToCompact = m_contextBuilder.contextPolicy().maxPayloadBytes > 0
+                                       || m_contextBuilder.contextPolicy().maxContextTokens > 0;
             bool const canCompactAndRetry =
               (errInfo.kind == ProviderErrorKind::ContextLengthExceeded
                || (isHttp400 && errInfo.kind == ProviderErrorKind::Unknown))
-              && stats.messagesSent > 2
+              && stats.messagesSent > (hasRoomToCompact ? 1 : 2)
               && m_contextOverflowRetries < MAX_CONTEXT_OVERFLOW_RETRIES;
             if (canCompactAndRetry)
             {
                 ++m_contextOverflowRetries;
                 ContextPolicy tightened = m_contextBuilder.contextPolicy();
-                tightened.maxImagesInHistory = 1;
                 tightened.imagePruneChunk = 1;
                 tightened.maxHistoryMessages =
                   std::max<std::size_t>(4, stats.messagesSent / 2);
@@ -570,11 +574,24 @@ namespace gladius::agent
                     tightened.maxContextTokens =
                       std::max<std::size_t>(2048, tightened.maxContextTokens / 2);
                 }
+                // Halving the token budget does nothing when the images are what overflowed: the
+                // endpoint refuses a body it cannot read before it counts any tokens. The byte budget
+                // is the one that can actually shrink the request, and it is the only one that reaches
+                // the opening message the user's attachments live in.
+                if (tightened.maxPayloadBytes > 0)
+                {
+                    tightened.maxPayloadBytes =
+                      std::max<std::size_t>(4096, tightened.maxPayloadBytes / 2);
+                }
+                tightened.maxImagesInHistory = m_contextOverflowRetries >= 2 ? 0 : 1;
                 m_contextBuilder.setContextPolicy(tightened);
                 recordNote("context_overflow_retry",
                            {{"turnIndex", m_result.modelTurns},
                             {"attempt", m_contextOverflowRetries},
-                            {"newMaxHistoryMessages", tightened.maxHistoryMessages}});
+                            {"newMaxHistoryMessages", tightened.maxHistoryMessages},
+                            {"newMaxPayloadBytes", tightened.maxPayloadBytes},
+                            {"payloadBytes", stats.payloadBytes},
+                            {"imageBytesSent", stats.imageBytesSent}});
                 co_return TurnOutcome::Retry;
             }
             m_result.error =

@@ -205,4 +205,53 @@ namespace gladius::agent::tests
         EXPECT_NE(err.message.find("context window"), std::string::npos);
         EXPECT_FALSE(err.isSettingsFixable());
     }
+
+    TEST(ProviderError, ClassifyHttpError_Status400WithNoBody_ReportsAnOversizedRequest)
+    {
+        // Arrange: a streamed request whose error body never arrived
+        // Act
+        auto const err = classifyHttpError(400, "", false, "Local / Strata");
+
+        // Assert: the size is named rather than a generic rejection, and the compaction hint applies
+        EXPECT_EQ(err.kind, ProviderErrorKind::ContextLengthExceeded);
+        EXPECT_NE(err.message.find("too large"), std::string::npos);
+        EXPECT_NE(err.hint.find("new session"), std::string::npos);
+        EXPECT_FALSE(err.isSettingsFixable());
+    }
+
+    TEST(ProviderError, ClassifyHttpError_Status400WithABody_StaysAGenericRejection)
+    {
+        // Arrange: a 400 that says something else is not a size problem
+        char const * body = "{\"error\":{\"message\":\"temperature must be between 0 and 2\"}}";
+
+        // Act
+        auto const err = classifyHttpError(400, body, false, "Local / Strata");
+
+        // Assert
+        EXPECT_EQ(err.kind, ProviderErrorKind::Unknown);
+        EXPECT_NE(err.message.find("rejected the request"), std::string::npos);
+    }
+
+    TEST(ProviderError, ClassifyHttpError_Status402_NoBody_StillReadsAsQuota)
+    {
+        // Arrange: the size wording must not swallow a real quota response
+        // Act
+        auto const err = classifyHttpError(402, "", false, "Local / Strata");
+
+        // Assert
+        EXPECT_EQ(err.kind, ProviderErrorKind::QuotaExceeded);
+    }
+
+    TEST(ProviderError, ClassifyErrorText_StrataPromptTooLong_ReadsAsContextExceeded)
+    {
+        // Arrange: the exact sentence the local engine answers a 400 with
+        char const * text = "Local / Strata/qwen4: HTTP 400: prompt is too long: 307222 tokens "
+                            "> 262135 maximum; request exceeds the context window";
+
+        // Act
+        auto const err = classifyErrorText(text, false, false, "Local / Strata");
+
+        // Assert: the run can compact and retry instead of failing
+        EXPECT_EQ(err.kind, ProviderErrorKind::ContextLengthExceeded);
+    }
 } // namespace gladius::agent::tests

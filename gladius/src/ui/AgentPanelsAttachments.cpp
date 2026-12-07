@@ -5,6 +5,7 @@
 #include "ClipboardImageHelper.h"
 #include "ImageAttachmentPolicy.h"
 #include "WebImageAttachmentBridge.h"
+#include "../io/ImageNormalizer.h"
 #include "../Document.h"
 
 #include <IconsFontAwesome5.h>
@@ -94,13 +95,46 @@ namespace gladius::ui
             return false;
         }
 
+        // A full-size picture is worth far fewer tokens than it costs bytes, and it is the images that
+        // push a long session past the endpoint's context and request-body limits. Shrink it here, at
+        // the one point every attach path shares, so neither the preview nor the request carries it.
+        io::ImageNormalisation normalised = io::normaliseImageForRequest(bytes, resolved);
+
+        // The batch is bounded as a whole: several pictures that each fit the per-image limit still
+        // overflow the request together. Shrink the heaviest one rather than refuse the attach.
+        std::vector<io::ImageNormalisation> batch;
+        batch.reserve(m_pendingImages.size() + 1u);
+        batch.emplace_back(io::ImageNormalisation{std::vector<std::byte>{}, resolved, false, 0u});
+        for (auto const & existing : m_pendingImages)
+        {
+            batch.push_back(
+              io::ImageNormalisation{existing.bytes, existing.mimeType, false, 0u});
+        }
+        batch.front() = std::move(normalised);
+        if (!io::fitImagesToAggregateBudget(batch))
+        {
+            m_lastError = "Attached images are limited to "
+                        + io::ImageSizeBudget::aggregateLimitDescription() + ": " + filename;
+            return false;
+        }
+
         std::string const key = "att_" + std::to_string(m_nextAttachmentId++);
+        io::ImageNormalisation const attached = std::move(batch.front());
         m_pendingImages.push_back(PendingImageAttachment{
-          filename.empty() ? "image." + resolved.substr(resolved.find('/') + 1u) : filename,
-          std::move(bytes),
-          resolved,
+          filename.empty()
+            ? "image." + attached.mimeType.substr(attached.mimeType.find('/') + 1u)
+            : filename,
+          std::move(attached.bytes),
+          std::move(attached.mimeType),
           "",
           key});
+        // An earlier attachment may have been shrunk to make room; keep the strip in step with what
+        // the request would carry.
+        for (std::size_t i = 0; i < m_pendingImages.size() - 1u && i + 1u < batch.size(); ++i)
+        {
+            m_pendingImages[i].bytes = std::move(batch[i + 1u].bytes);
+            m_pendingImages[i].mimeType = std::move(batch[i + 1u].mimeType);
+        }
         m_lastError.clear();
         return true;
     }

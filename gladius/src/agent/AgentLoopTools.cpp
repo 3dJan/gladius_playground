@@ -1,5 +1,7 @@
 #include "AgentRunSession.h"
 
+#include "../io/ImageNormalizer.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <optional>
@@ -157,7 +159,12 @@ namespace gladius::agent
                 result["imageError"] = "The tool returned an undecodable image payload";
                 return;
             }
-            outcome.image = ImageContent{std::move(bytes), mime};
+            // A capture is worth far fewer tokens than it costs bytes, and repeated captures are what
+            // push a long run past the endpoint's context and request-body limits. Shrink it where it
+            // enters the conversation, so neither the request nor the history carries the full size.
+            io::ImageNormalisation const normalised = io::normaliseImageForRequest(bytes, mime);
+            outcome.image
+              = ImageContent{std::move(normalised.bytes), std::move(normalised.mimeType)};
             if (!m_limits.supportsVision)
             {
                 result["imageAttached"] = false;

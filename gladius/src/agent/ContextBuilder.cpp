@@ -448,6 +448,59 @@ namespace gladius::agent
         }
     } // namespace
 
+    namespace
+    {
+        /// @brief Wire bytes one message will carry, images counted as the base64 they become
+        [[nodiscard]] std::size_t requestBytes(Message const & msg) noexcept
+        {
+            std::size_t bytes = 16;
+            for (auto const & part : msg.parts)
+            {
+                if (auto const * t = std::get_if<TextContent>(&part))
+                {
+                    bytes += t->text.size();
+                }
+                else if (auto const * tc = std::get_if<ToolCall>(&part))
+                {
+                    bytes += tc->name.size() + tc->arguments.dump().size();
+                }
+                else if (auto const * tr = std::get_if<ToolResult>(&part))
+                {
+                    bytes += tr->value.dump().size();
+                }
+                else if (auto const * img = std::get_if<ImageContent>(&part))
+                {
+                    bytes += (img->data.size() / 3u) * 4u;
+                }
+            }
+            return bytes;
+        }
+
+        /// @brief Wire bytes of a whole message list
+        [[nodiscard]] std::size_t requestBytes(std::vector<Message> const & messages) noexcept
+        {
+            std::size_t total = 0;
+            for (auto const & msg : messages)
+            {
+                total += requestBytes(msg);
+            }
+            return total;
+        }
+
+        /// @brief Wire bytes of the tool schemas, which share the request with the history
+        template<typename ToolList>
+        [[nodiscard]] std::size_t toolSchemaBytes(ToolList const & tools) noexcept
+        {
+            std::size_t total = 0;
+            for (auto const & tool : tools)
+            {
+                total += tool.name.size() + tool.description.size() + tool.inputSchema.dump().size();
+            }
+            return total;
+        }
+
+    } // namespace
+
     CompletionRequest ContextBuilder::build(Conversation const & conversation,
                                             tools::ToolRegistry const & registry,
                                             PrivacySettings const & privacy,
@@ -458,10 +511,18 @@ namespace gladius::agent
         CompletionRequest req;
         req.systemPrompt = buildStaticSystemPrompt(snapshot, privacy);
         req.tools = registry.definitions();
-        req.messages = filterHistory(conversation, privacy, stats);
+        // The system prompt and the tool schemas occupy a large fixed part of every request that
+        // pruning can never reclaim, so the history is measured against what is left of the budget.
+        std::size_t const fixedBytes = req.systemPrompt.size() + toolSchemaBytes(req.tools);
+        req.messages = filterHistory(conversation, privacy, stats, fixedBytes);
         // Providers need to know where the conversation ends: any trailing ephemeral block is
         // regenerated every turn, so a cache breakpoint must never be placed on it.
         req.conversationMessages = req.messages.size();
+
+        if (stats != nullptr)
+        {
+            stats->payloadBytes = fixedBytes + requestBytes(req.messages);
+        }
 
         if (appendLiveContext)
         {
@@ -620,24 +681,28 @@ namespace gladius::agent
         // and a mutated system block would invalidate the whole prompt cache.
         if (privacy.allowModelMetadata && !snapshot.manufacturingConstraints.empty())
         {
-            live << "- Manufacturing constraints:\n" << snapshot.manufacturingConstraints;
+            live << "- Manufacturing constraints:\n"
+                 << capSection(snapshot.manufacturingConstraints, 2000, "get_active_configuration");
         }
         // Never a suggestion: until the scene contains a level set and a build item, every snippet
         // the model writes is unreachable no matter how correct the math is.
         if (!snapshot.renderabilitySummary.empty())
         {
-            live << "- THE MODEL DOES NOT RENDER YET: " << snapshot.renderabilitySummary << "\n";
+            live << "- THE MODEL DOES NOT RENDER YET: "
+                 << capSection(snapshot.renderabilitySummary, 2000, "check_printability")
+               << "\n";
         }
         // The scene renders, but the extent is not trusted: the geometry is cut off at the edge of
         // the evaluation domain, so every screenshot looks clean while features are missing.
         if (!snapshot.renderWarningSummary.empty())
         {
-            live << "- MODEL WARNING: " << snapshot.renderWarningSummary << "\n";
+            live << "- MODEL WARNING: " << capSection(snapshot.renderWarningSummary, 1000, "check_printability")
+               << "\n";
         }
         if (!snapshot.requirementChangesSummary.empty())
         {
             live << "- USER REQUIREMENT CHANGES (update your plan accordingly):\n"
-                 << snapshot.requirementChangesSummary;
+                 << capSection(snapshot.requirementChangesSummary, 2000, "get_design_summary");
         }
         if (privacy.allowModelMetadata)
         {
@@ -687,6 +752,109 @@ namespace gladius::agent
 
     namespace
     {
+        /// @brief Tokens a picture of `pixelCount` costs, from the standard tiling rule
+        /// @details Providers resize an image to a tile grid and charge per tile, so the cost is the
+        ///          pixel count, not the encoded size: a 2048 px capture is four times a 1024 px one.
+        ///          The 750 px tile and the 1600 px longest-side clamp are the values vision models
+        ///          share, which keeps the estimate close enough to prune on without decoding.
+        [[nodiscard]] std::size_t estimateImageTokens(std::size_t pixelCount) noexcept
+        {
+            constexpr std::size_t TILE_PIXELS = 750u;
+            constexpr std::size_t MAX_TILES = 16u;
+            std::size_t const tiles
+              = std::min(MAX_TILES, std::max<std::size_t>(1u, (pixelCount + TILE_PIXELS - 1u)
+                                                                / TILE_PIXELS));
+            return tiles * 160u;
+        }
+
+        /**
+         * @brief Tokens one image block costs, without decoding it
+         * @details The pixel count is read from the encoded bytes when they carry a header, and falls
+         *          back to a byte-derived figure otherwise. Decoding every image on every turn would
+         *          cost more than the estimate saves, and a picture the builder cannot read still has
+         *          to be budgeted for.
+         */
+        [[nodiscard]] std::size_t estimateImageTokens(ImageContent const & image) noexcept
+        {
+            auto const readU32Be = [](std::vector<std::byte> const & d, std::size_t at) -> std::size_t
+            {
+                if (at + 4u > d.size())
+                {
+                    return 0u;
+                }
+                return (static_cast<std::size_t>(static_cast<unsigned char>(d[at])) << 24)
+                     | (static_cast<std::size_t>(static_cast<unsigned char>(d[at + 1u])) << 16)
+                     | (static_cast<std::size_t>(static_cast<unsigned char>(d[at + 2u])) << 8)
+                     | static_cast<std::size_t>(static_cast<unsigned char>(d[at + 3u]));
+            };
+
+            // PNG: the 8-byte signature, then IHDR whose width and height are big-endian u32 at 16.
+            static unsigned char const kPngSignature[8]
+              = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+            auto const isPng = image.data.size() >= 24u
+                            && std::equal(std::begin(kPngSignature),
+                                          std::end(kPngSignature),
+                                          image.data.begin(),
+                                          [](unsigned char a, std::byte b)
+                                          {
+                                              return a == static_cast<unsigned char>(b);
+                                          });
+            if (isPng)
+            {
+                auto const w = readU32Be(image.data, 16u);
+                auto const h = readU32Be(image.data, 20u);
+                if (w > 0 && h > 0)
+                {
+                    return estimateImageTokens(w * h);
+                }
+            }
+
+            // JPEG: walk the markers to the start-of-frame segment that carries the dimensions.
+            if (image.data.size() >= 4u
+                && static_cast<unsigned char>(image.data[0]) == 0xFFu
+                && static_cast<unsigned char>(image.data[1]) == 0xD8u)
+            {
+                std::size_t i = 2u;
+                while (i + 9u < image.data.size())
+                {
+                    if (static_cast<unsigned char>(image.data[i]) != 0xFFu)
+                    {
+                        break;
+                    }
+                    auto const marker = static_cast<unsigned char>(image.data[i + 1u]);
+                    // 0xD8-0xD9 stand alone; C0-C3 and C5-CF are the frame headers.
+                    auto const isFrameHeader = marker >= 0xC0u && marker <= 0xCFu
+                                            && marker != 0xC4u && marker != 0xC8u && marker != 0xCCu;
+                    if (isFrameHeader)
+                    {
+                        auto const h = readU32Be(image.data, i + 5u) >> 16;
+                        auto const w = readU32Be(image.data, i + 7u) >> 16;
+                        if (w > 0 && h > 0)
+                        {
+                            return estimateImageTokens(w * h);
+                        }
+                        break;
+                    }
+                    if (marker == 0xD8u || marker == 0xD9u)
+                    {
+                        i += 2u;
+                        continue;
+                    }
+                    auto const segment = readU32Be(image.data, i + 2u);
+                    if (segment < 2u)
+                    {
+                        break;
+                    }
+                    i += 2u + segment;
+                }
+            }
+
+            // Unreadable bytes: the encoded size is the only evidence left. Base64 inflates by four
+            // thirds on the wire, and a picture that big is expensive whatever its dimensions are.
+            std::size_t const base64Bytes = (image.data.size() / 3u) * 4u;
+            return std::max<std::size_t>(256u, base64Bytes / 4u);
+        }
+
         /// @brief True when a message carries blocks of the given kind
         template<typename Block>
         [[nodiscard]] bool hasBlock(Message const & msg)
@@ -732,7 +900,8 @@ namespace gladius::agent
 
     std::vector<Message> ContextBuilder::filterHistory(Conversation const & conversation,
                                                        PrivacySettings const & privacy,
-                                                       ContextBuildStats * stats) const
+                                                       ContextBuildStats * stats,
+                                                       std::size_t fixedBytes) const
     {
         auto const & messages = conversation.messages();
 
@@ -752,38 +921,38 @@ namespace gladius::agent
             std::size_t const chunks
               = (excess + m_policy.pruneChunkMessages - 1) / m_policy.pruneChunkMessages;
             std::size_t const requested = chunks * m_policy.pruneChunkMessages;
-            // The opening message is the design request itself: it is cheap, and losing it makes the
-            // model forget the task, so it survives every prune.
+            // The opening message is the design request itself. It survives the message-count prune
+            // because losing it makes the model forget the task; the payload-byte prune below may
+            // still drop it, because a request the endpoint refuses accomplishes nothing at all.
             firstSent = alignToPruneBoundary(messages, requested);
         }
 
+        auto estimateMessageTokens = [](Message const & msg) -> std::size_t {
+            std::size_t chars = 16;
+            std::size_t imageTokens = 0;
+            for (auto const & part : msg.parts)
+            {
+                if (auto const * t = std::get_if<TextContent>(&part))
+                {
+                    chars += t->text.size();
+                }
+                else if (auto const * tc = std::get_if<ToolCall>(&part))
+                {
+                    chars += tc->name.size() + tc->arguments.dump().size();
+                }
+                else if (auto const * tr = std::get_if<ToolResult>(&part))
+                {
+                    chars += tr->value.dump().size();
+                }
+                else if (auto const * img = std::get_if<ImageContent>(&part))
+                {
+                    imageTokens += estimateImageTokens(*img);
+                }
+            }
+            return (chars + 3) / 4 + imageTokens;
+        };
         if (m_policy.maxContextTokens > 0 && messages.size() > 1)
         {
-            auto estimateMessageTokens = [](Message const & msg) -> std::size_t {
-                std::size_t chars = 16;
-                std::size_t imageTokens = 0;
-                for (auto const & part : msg.parts)
-                {
-                    if (auto const * t = std::get_if<TextContent>(&part))
-                    {
-                        chars += t->text.size();
-                    }
-                    else if (auto const * tc = std::get_if<ToolCall>(&part))
-                    {
-                        chars += tc->name.size() + tc->arguments.dump().size();
-                    }
-                    else if (auto const * tr = std::get_if<ToolResult>(&part))
-                    {
-                        chars += tr->value.dump().size();
-                    }
-                    else if (std::holds_alternative<ImageContent>(part))
-                    {
-                        imageTokens += 1024;
-                    }
-                }
-                return (chars + 3) / 4 + imageTokens;
-            };
-
             std::size_t totalTokens = 0;
             for (std::size_t i = firstSent; i < messages.size(); ++i)
             {
@@ -802,6 +971,39 @@ namespace gladius::agent
                 {
                     std::size_t const t = estimateMessageTokens(messages[i]);
                     totalTokens = (totalTokens > t) ? (totalTokens - t) : 0;
+                }
+                firstSent = nextFirst;
+            }
+        }
+
+        // The request-body limit is a byte limit, not a token one, and no token budget reaches it: a
+        // few full-size pictures are refused before their tokens are ever counted. This is also the
+        // only budget that can drop the opening message, which is where the user's attachments live
+        // and which every other prune is written to spare.
+        if (m_policy.maxPayloadBytes > 0 && messages.size() > 1)
+        {
+            std::size_t totalBytes = fixedBytes;
+            for (std::size_t i = firstSent; i < messages.size(); ++i)
+            {
+                totalBytes += requestBytes(messages[i]);
+            }
+            while (totalBytes > m_policy.maxPayloadBytes && firstSent + 1 < messages.size())
+            {
+                std::size_t const step = std::max<std::size_t>(1, m_policy.pruneChunkMessages / 2);
+                // The opening message is spared until everything else is gone: losing the design
+                // request makes the model forget the task, but a request the endpoint refuses is worse.
+                std::size_t const limit
+                  = (firstSent == 0 && messages.size() > 2) ? messages.size() - 1 : messages.size();
+                std::size_t nextFirst =
+                  alignToPruneBoundary(messages, std::min(limit, firstSent + step));
+                if (nextFirst <= firstSent)
+                {
+                    break;
+                }
+                for (std::size_t i = firstSent; i < nextFirst; ++i)
+                {
+                    std::size_t const b = requestBytes(messages[i]);
+                    totalBytes = (totalBytes > b) ? (totalBytes - b) : 0;
                 }
                 firstSent = nextFirst;
             }
@@ -867,6 +1069,8 @@ namespace gladius::agent
                     if (stats != nullptr)
                     {
                         ++stats->imagesKept;
+                        stats->imageBytesSent
+                          += static_cast<std::size_t>(std::get<ImageContent>(part).data.size());
                     }
                     continue;
                 }

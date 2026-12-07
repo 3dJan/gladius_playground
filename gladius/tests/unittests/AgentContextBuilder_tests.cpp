@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <lodepng.h>
+
 #include <string>
 #include <vector>
 
@@ -28,6 +30,21 @@ namespace agent::tests
             snap.designGraphSummary = "functions: helper_sphere_9\n";
             snap.todoSummary = todoState;
             return snap;
+        }
+
+        /// @brief A real PNG of the given size, so the estimator reads dimensions off the header
+        [[nodiscard]] std::vector<std::byte> makePng(unsigned width, unsigned height)
+        {
+            std::vector<unsigned char> rgba(
+              static_cast<std::size_t>(width) * height * 4u, static_cast<unsigned char>(128));
+            std::vector<unsigned char> png;
+            lodepng::encode(png, rgba, width, height, LCT_RGBA, 8);
+            std::vector<std::byte> bytes(png.size());
+            for (std::size_t i = 0; i < png.size(); ++i)
+            {
+                bytes[i] = static_cast<std::byte>(png[i]);
+            }
+            return bytes;
         }
 
         /// @brief Byte-level signature of one message's content parts
@@ -947,5 +964,166 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         // Assert: CURRENT STATE names the namespace prefix so the agent does not invent node_4_
         EXPECT_NE(live.find("outer_block"), std::string::npos);
         EXPECT_NE(live.find("namespace prefix"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, ImageTokens_AreMeasuredFromThePicture_NotAFlatConstant)
+    {
+        // Arrange: one small picture and one large one, the only difference between them
+        Conversation small;
+        small.appendUserText("Design a bracket.");
+        small.appendUserImage(makePng(256u, 256u), "image/png");
+
+        Conversation large;
+        large.appendUserText("Design a bracket.");
+        large.appendUserImage(makePng(2048u, 2048u), "image/png");
+
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0;
+        policy.maxContextTokens = 100000; // High enough that neither is pruned, so both are sent
+        builder.setContextPolicy(policy);
+        ToolRegistry registry;
+        PrivacySettings privacy;
+
+        gladius::agent::ContextBuildStats smallStats;
+        gladius::agent::ContextBuildStats largeStats;
+        auto const smallRequest = builder.build(small, registry, privacy, {}, &smallStats);
+        auto const largeRequest = builder.build(large, registry, privacy, {}, &largeStats);
+
+        // Assert: the token budgets saw a real difference, which a flat per-image constant cannot
+        EXPECT_EQ(smallStats.imagesKept, 1u);
+        EXPECT_EQ(largeStats.imagesKept, 1u);
+        EXPECT_GT(largeStats.imageBytesSent, smallStats.imageBytesSent);
+        EXPECT_GT(largeStats.payloadBytes, smallStats.payloadBytes);
+        EXPECT_EQ(smallRequest.messages.size(), largeRequest.messages.size());
+    }
+
+    TEST(ContextBuilder, MaxPayloadBytes_DropsTheImageHeavyOpeningMessage)
+    {
+        // Arrange: the opening message carries the images, so every other budget spares it
+        Conversation conversation;
+        conversation.appendUserImage(makePng(2048u, 2048u), "image/png");
+        for (int i = 0; i < 4; ++i)
+        {
+            conversation.appendUserText("Turn " + std::to_string(i));
+        }
+
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0; // The message-count budget is not what is being tested
+        policy.maxContextTokens = 0;
+        policy.maxImagesInHistory = 0;
+        // Below the opening message's own base64 weight, so only dropping it can fit
+        policy.maxPayloadBytes = 4096;
+        policy.pruneChunkMessages = 2;
+        builder.setContextPolicy(policy);
+
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        gladius::agent::ContextBuildStats stats;
+        auto const request = builder.build(conversation, registry, privacy, {}, &stats);
+
+        // Assert: the bytes came down under the budget, and the images went with them
+        EXPECT_GT(stats.messagesPruned, 0u);
+        EXPECT_LT(stats.payloadBytes, policy.maxPayloadBytes);
+        EXPECT_EQ(stats.imagesKept, 0u);
+        EXPECT_GE(request.messages.size(), 1u);
+    }
+
+    TEST(ContextBuilder, MaxPayloadBytes_LetsLaterMessagesSurviveBeforeTheOpeningOne)
+    {
+        // Arrange: the opening message is heavy, but the later ones are heavier still
+        Conversation conversation;
+        conversation.appendUserImage(makePng(1024u, 1024u), "image/png");
+        for (int i = 0; i < 6; ++i)
+        {
+            conversation.appendUserText(std::string(2000, 'x') + std::to_string(i));
+        }
+
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0;
+        policy.maxContextTokens = 0;
+        policy.maxImagesInHistory = 0;
+        policy.maxPayloadBytes = 8000;
+        policy.pruneChunkMessages = 2;
+        builder.setContextPolicy(policy);
+
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        gladius::agent::ContextBuildStats stats;
+        auto const request = builder.build(conversation, registry, privacy, {}, &stats);
+
+        // Assert: history went, but the design request is still the first thing sent
+        EXPECT_GT(stats.messagesPruned, 0u);
+        EXPECT_LT(stats.payloadBytes, policy.maxPayloadBytes);
+        ASSERT_FALSE(request.messages.empty());
+        bool taskSurvived = false;
+        for (auto const & part : request.messages.front().parts)
+        {
+            if (auto const * text = std::get_if<gladius::agent::TextContent>(&part))
+            {
+                taskSurvived = text->text.find("Turn 0") != std::string::npos;
+            }
+        }
+        EXPECT_TRUE(taskSurvived) << "the design request must survive while history remains";
+    }
+
+    TEST(ContextBuilder, MaxPayloadBytes_WithFakeImageBytes_StillPrunesOnMeasuredSize)
+    {
+        // Arrange: existing tests feed bytes that are not a picture at all
+        Conversation conversation;
+        std::vector<std::byte> const junk{std::byte{1}, std::byte{2}};
+        conversation.appendUserImage(junk, "image/png");
+        for (int i = 0; i < 4; ++i)
+        {
+            conversation.appendUserText(std::string(3000, 'y') + std::to_string(i));
+        }
+
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0;
+        policy.maxContextTokens = 0;
+        policy.maxImagesInHistory = 0;
+        policy.maxPayloadBytes = 5000;
+        policy.pruneChunkMessages = 2;
+        builder.setContextPolicy(policy);
+
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        gladius::agent::ContextBuildStats stats;
+        auto const request = builder.build(conversation, registry, privacy, {}, &stats);
+
+        // Assert: the undecodable image is budgeted by its bytes, and the request fits
+        EXPECT_GT(stats.messagesPruned, 0u);
+        EXPECT_LT(stats.payloadBytes, policy.maxPayloadBytes);
+        EXPECT_GE(request.messages.size(), 1u);
+    }
+
+    TEST(ContextBuilder, LiveContext_CapsEverySectionSoOneRunawayCannotOverflowTheRequest)
+    {
+        // Arrange: the sections that are written straight through, with no cap of their own
+        constexpr std::size_t kHuge = 200000;
+        DesignContextSnapshot snapshot;
+        snapshot.manufacturingConstraints = std::string(kHuge, 'm');
+        snapshot.renderabilitySummary = std::string(kHuge, 'r');
+        snapshot.renderWarningSummary = std::string(kHuge, 'w');
+        snapshot.requirementChangesSummary = std::string(kHuge, 'c');
+
+        ContextBuilder builder;
+        ToolRegistry registry;
+        PrivacySettings privacy;
+
+        // Act
+        auto const request = builder.build(Conversation{}, registry, privacy, snapshot);
+        auto const live = liveContextText(request, request.messages.size() - 1);
+
+        // Assert: each section is truncated and points at the tool that reads the rest
+        EXPECT_LT(live.size(), kHuge);
+        EXPECT_NE(live.find("chars omitted"), std::string::npos);
+        EXPECT_NE(live.find("Manufacturing constraints"), std::string::npos);
+        EXPECT_NE(live.find("THE MODEL DOES NOT RENDER YET"), std::string::npos);
+        EXPECT_NE(live.find("MODEL WARNING"), std::string::npos);
+        EXPECT_NE(live.find("USER REQUIREMENT CHANGES"), std::string::npos);
     }
 } // namespace agent::tests

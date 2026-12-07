@@ -108,6 +108,15 @@ namespace gladius::agent
         std::size_t maxImagesInHistory = 0;
         /// @brief Images dropped at once once the image budget is exceeded
         std::size_t imagePruneChunk = 2;
+        /**
+         * @brief Most bytes the whole request may carry, images included; 0 is unlimited.
+         * @details The token estimate cannot see this: an endpoint refuses a request that is too large
+         *          for its request-body limit long before the token count matters, and a handful of
+         *          full-size pictures is what gets there. Pruning on measured bytes catches that, and
+         *          it is the only budget that can shrink the opening message, which is where a
+         *          user's attachments live and which no token budget ever reaches.
+         */
+        std::size_t maxPayloadBytes = 0;
     };
 
     /// @brief What a build() kept or dropped, so the caller can put it in the trace
@@ -120,6 +129,10 @@ namespace gladius::agent
         std::size_t messagesSent = 0;
         /// @brief Oldest messages dropped because the history budget was exceeded
         std::size_t messagesPruned = 0;
+        /// @brief Bytes of image payload actually sent
+        std::size_t imageBytesSent = 0;
+        /// @brief Total bytes of the request as measured: system prompt, tool schemas and history
+        std::size_t payloadBytes = 0;
     };
 
     /// @brief Builds provider-neutral CompletionRequests while respecting privacy settings
@@ -194,9 +207,16 @@ namespace gladius::agent
         [[nodiscard]] std::string buildStaticSystemPrompt(DesignContextSnapshot const & snapshot,
                                                           PrivacySettings const & privacy) const;
 
+        /**
+         * @brief Selects the messages worth sending, within the history budgets
+         * @param fixedBytes Bytes the system prompt and the tool schemas already occupy
+         * @details The payload budget is a property of the whole request, so the caller hands over the
+         *          part pruning can never reclaim and the history is measured against what is left.
+         */
         [[nodiscard]] std::vector<Message> filterHistory(Conversation const & conversation,
                                                          PrivacySettings const & privacy,
-                                                         ContextBuildStats * stats) const;
+                                                         ContextBuildStats * stats,
+                                                         std::size_t fixedBytes = 0) const;
 
         ContextPolicy m_policy;
         bool m_geometryToolSurface = false;

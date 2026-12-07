@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #endif
+#include <algorithm>
 #include <mutex>
 
 namespace gladius::agent
@@ -21,6 +22,12 @@ namespace gladius::agent
             static std::once_flag flag;
             std::call_once(flag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
         }
+
+        /// @brief Most raw bytes kept alongside an SSE stream, for the error path only
+        /// @details A refused request answers with a small JSON body that is not an event stream, so
+        ///          the parser swallows it and the failure reaches the user as a bare "HTTP 400: ".
+        ///          Keeping a bounded prefix preserves that body without buffering a long answer.
+        constexpr std::size_t kMaxCapturedBodyBytes = 64u * 1024u;
 
         struct CurlWriteContext
         {
@@ -40,9 +47,10 @@ namespace gladius::agent
             {
                 ctx->sseParser->feed(std::string(ptr, total));
             }
-            else if (ctx->responseBody != nullptr)
+            if (ctx->responseBody != nullptr && ctx->responseBody->size() < kMaxCapturedBodyBytes)
             {
-                ctx->responseBody->append(ptr, total);
+                std::size_t const room = kMaxCapturedBodyBytes - ctx->responseBody->size();
+                ctx->responseBody->append(ptr, std::min(total, room));
             }
             return total;
         }

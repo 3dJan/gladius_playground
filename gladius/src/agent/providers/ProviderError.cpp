@@ -274,6 +274,18 @@ namespace gladius::agent
             }
             if (statusCode != 0)
             {
+                if (statusCode == 400 && trimDetail(detail).empty())
+                {
+                    // A 400 with nothing to read is the request the endpoint could not accept, and on
+                    // a long session that is almost always its size: the context window or the
+                    // request-body limit. Saying "rejected" sends the user to look for a fault that is
+                    // not there, so name the likely cause and the fix that works.
+                    return make(ProviderErrorKind::ContextLengthExceeded,
+                                "The request was too large for " + labelOr(label, "the provider")
+                                  + " to accept.",
+                                "Start a new session, or pick a model with a larger context window.",
+                                detail);
+                }
                 std::string const message
                   = "The provider rejected the request (HTTP " + std::to_string(statusCode) + ").";
                 return make(ProviderErrorKind::Unknown,

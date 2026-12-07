@@ -20,6 +20,7 @@
 #include "../agent/trace/AgentTrace.h"
 #include "../agent/trace/AgentTraceProfile.h"
 #include "../design/Renderability.h"
+#include "../io/ImageNormalizer.h"
 #if defined(GLADIUS_ENABLE_OPENCL)
 #include "../compute/ComputeCore.h"
 #endif
@@ -227,6 +228,11 @@ namespace gladius::ui
         }
         policy.maxImagesInHistory = 2;
         policy.imagePruneChunk = 2;
+        // The token budget alone does not keep a request acceptable: an endpoint also refuses a body
+        // that is too large to read, which is a byte limit no token count sees. Sized well under the
+        // smallest request-body limit in use so the history is pruned before the request is refused.
+        policy.maxPayloadBytes = io::ImageSizeBudget::kMaxAggregateImageBytes
+                              + io::ImageSizeBudget::kMaxAggregateImageBytes / 2;
         m_contextBuilder.setContextPolicy(policy);
     }
 
