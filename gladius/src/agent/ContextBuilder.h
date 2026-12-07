@@ -62,6 +62,7 @@ namespace gladius::agent
         Component,     ///< Component designer: solves one scoped node in isolation
         Review,        ///< Orchestrator review gate: evaluates one component against its contract
         ProductOwner,  ///< Scrum owner: reviews an iteration and decides what happens next
+        Librarian,     ///< Library scout: selects and imports reusable items before components run
     };
 
     /// @brief Stable lowercase name of an agent role (trace/event field)

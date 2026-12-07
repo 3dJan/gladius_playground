@@ -62,9 +62,33 @@ namespace gladius::ui
         return m_running.load() ? m_uiTodos : m_todos;
     }
 
+    std::map<std::string, std::vector<design::LibraryRef>> const &
+    AgentPanels::uiLibrarySelection() const noexcept
+    {
+        if (m_running.load())
+        {
+            return m_uiLibrarySelection;
+        }
+        return m_toolCtx != nullptr ? m_toolCtx->librarySelection : m_uiLibrarySelection;
+    }
+
+    bool AgentPanels::uiLibrarySelectionReported() const noexcept
+    {
+        if (m_running.load())
+        {
+            return m_uiLibrarySelectionReported;
+        }
+        return m_toolCtx != nullptr && m_toolCtx->librarySelectionReported;
+    }
+
     void AgentPanels::publishUiSnapshot()
     {
         PublishedDesignState snapshot{m_graph, m_todos};
+        if (m_toolCtx != nullptr)
+        {
+            snapshot.librarySelection = m_toolCtx->librarySelection;
+            snapshot.librarySelectionReported = m_toolCtx->librarySelectionReported;
+        }
         std::lock_guard<std::mutex> lock(m_publishedStateMutex);
         m_publishedState = std::move(snapshot);
     }
@@ -84,6 +108,8 @@ namespace gladius::ui
         {
             m_uiGraph = std::move(snapshot->graph);
             m_uiTodos = std::move(snapshot->todos);
+            m_uiLibrarySelection = std::move(snapshot->librarySelection);
+            m_uiLibrarySelectionReported = snapshot->librarySelectionReported;
         }
     }
 

@@ -247,6 +247,11 @@ namespace gladius::ui
         [[nodiscard]] design::DesignGraph const & uiGraph() const noexcept;
         /// @brief Authoritative todo store when idle, or the UI's published snapshot while running
         [[nodiscard]] design::TodoStore const & uiTodos() const noexcept;
+        /// @brief Library research of the current run, read from the UI-side snapshot
+        [[nodiscard]] std::map<std::string, std::vector<design::LibraryRef>> const &
+        uiLibrarySelection() const noexcept;
+        /// @brief True once the librarian reported a selection (possibly empty)
+        [[nodiscard]] bool uiLibrarySelectionReported() const noexcept;
         /// @brief Copies `m_graph` and `m_todos` for the UI thread (run thread only)
         void publishUiSnapshot();
         /// @brief Moves the latest published snapshot into `m_uiGraph` and `m_uiTodos` (UI thread)
@@ -493,10 +498,15 @@ namespace gladius::ui
         design::TodoStore m_todos;
         /// @brief UI-thread snapshot of `m_todos`, updated from `m_publishedState` while running
         design::TodoStore m_uiTodos;
+        /// @brief UI-thread snapshot of the librarian's selection while a run is active
+        std::map<std::string, std::vector<design::LibraryRef>> m_uiLibrarySelection;
+        bool m_uiLibrarySelectionReported = false;
         struct PublishedDesignState
         {
             design::DesignGraph graph;
             design::TodoStore todos;
+            std::map<std::string, std::vector<design::LibraryRef>> librarySelection;
+            bool librarySelectionReported = false;
         };
         mutable std::mutex m_publishedStateMutex;
         std::optional<PublishedDesignState> m_publishedState;

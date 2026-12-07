@@ -1,4 +1,5 @@
 #include "agent/DesignSession.h"
+#include "TestDataPath.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
@@ -10,8 +11,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <atomic>
+#include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -217,6 +221,111 @@ namespace gladius::agent::tests
         EXPECT_TRUE(result.error.empty());
         EXPECT_EQ(harness.graph.requirements().size(), 1u);
         ASSERT_EQ(result.componentTasks.size(), 1u);
+    }
+
+    TEST(DesignSession_Run, LibrarianRunsAfterDecompositionAndFeedsCandidates)
+    {
+        // Arrange: a sandbox library the librarian prompt can list
+        auto const root =
+          std::filesystem::temp_directory_path() / "gladius_librarian_session_test";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "widgets");
+        std::filesystem::copy_file(
+          gladius::tests::resolveTestDataPath("testdata/SimpleGyroid.3mf"),
+          root / "widgets" / "gyroid_widget.3mf",
+          std::filesystem::copy_options::overwrite_existing);
+        ::setenv("GLADIUS_USER_LIBRARY_DIR", root.string().c_str(), 1);
+
+        SessionHarness harness;
+        DesignSession session(harness.ctx, harness.graph, harness.todos, nullptr);
+        std::vector<AgentRole> roles;
+        std::string librarianPrompt;
+        session.setPhaseRunner(
+          [&](AgentRole role, std::string const & prompt, AgentLimits const &)
+          {
+              SessionPhaseOutcome outcome;
+              outcome.completed = true;
+              roles.push_back(role);
+              if (role == AgentRole::Requirements)
+              {
+                  addRequirementsWithChecklist(harness);
+              }
+              else if (role == AgentRole::Decomposition)
+              {
+                  (void) addReadyLeaf(harness);
+              }
+              else if (role == AgentRole::Librarian)
+              {
+                  librarianPrompt = prompt;
+                  harness.ctx.librarySelection["node_1"] = {
+                    design::LibraryRef{"widgets", "gyroid_widget", "gyroid", {}, 24}};
+              }
+              return outcome;
+          });
+
+        DesignSessionConfig config;
+        config.runComponents = false;
+        config.finishAtEnd = false;
+
+        // Act
+        auto const result = session.run("Design a bracket", config, io::CancellationToken{});
+        ::unsetenv("GLADIUS_USER_LIBRARY_DIR");
+        std::filesystem::remove_all(root);
+
+        // Assert: the librarian runs between decomposition and components, sees the component
+        // and the whole catalogue, and its selection reaches the task
+        ASSERT_TRUE(result.completed) << result.error;
+        auto const librarian = std::find(roles.begin(), roles.end(), AgentRole::Librarian);
+        ASSERT_NE(librarian, roles.end());
+        auto const decomposition =
+          std::find(roles.begin(), roles.end(), AgentRole::Decomposition);
+        ASSERT_NE(decomposition, roles.end());
+        EXPECT_LT(decomposition, librarian);
+        EXPECT_NE(librarianPrompt.find("node_1"), std::string::npos);
+        EXPECT_NE(librarianPrompt.find("gyroid_widget"), std::string::npos);
+        ASSERT_EQ(result.componentTasks.size(), 1u);
+        ASSERT_EQ(result.componentTasks[0].libraryCandidates.size(), 1u);
+        EXPECT_EQ(result.componentTasks[0].libraryCandidates[0].functionId, 24u);
+    }
+
+    TEST(DesignSession_Run, LibrarianFailure_DoesNotAbortTheDesign)
+    {
+        // Arrange
+        SessionHarness harness;
+        DesignSession session(harness.ctx, harness.graph, harness.todos, nullptr);
+        session.setPhaseRunner(
+          [&harness](AgentRole role, std::string const &, AgentLimits const &)
+          {
+              SessionPhaseOutcome outcome;
+              outcome.completed = true;
+              if (role == AgentRole::Requirements)
+              {
+                  addRequirementsWithChecklist(harness);
+              }
+              else if (role == AgentRole::Decomposition)
+              {
+                  (void) addReadyLeaf(harness);
+              }
+              else if (role == AgentRole::Librarian)
+              {
+                  outcome.completed = false;
+                  outcome.error = "no catalog";
+              }
+              return outcome;
+          });
+
+        DesignSessionConfig config;
+        config.runComponents = false;
+        config.finishAtEnd = false;
+
+        // Act
+        auto const result = session.run("Design a bracket", config, io::CancellationToken{});
+
+        // Assert: advisory only
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_EQ(result.librarianError, "no catalog");
+        ASSERT_EQ(result.componentTasks.size(), 1u);
+        EXPECT_TRUE(result.componentTasks[0].libraryCandidates.empty());
     }
 
     TEST(DesignSession_Run, IncompleteDecomposition_FailsBeforeComponentPhase)

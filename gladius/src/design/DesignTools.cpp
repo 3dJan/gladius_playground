@@ -85,6 +85,16 @@ namespace gladius::design
                                                             "set_program_snippets",
                                                             "update_todo_item"};
 
+        /// @brief Librarian: sees the whole catalogue and imports what the components need
+        constexpr char const * const kLibrarianSurface[] = {"get_children",
+                                                            "get_library_item",
+                                                            "get_model_summary",
+                                                            "get_node",
+                                                            "get_program_snippet",
+                                                            "import_library_item",
+                                                            "report_library_selection",
+                                                            "search_library_items"};
+
         /// @brief Product owner: reviews the iteration and decides what happens next
         constexpr char const * const kProductOwnerSurface[] = {"add_function",
                                                                "add_requirement",
@@ -139,6 +149,8 @@ namespace gladius::design
             return kReviewSurface;
         case DesignToolSurface::ProductOwner:
             return kProductOwnerSurface;
+        case DesignToolSurface::Librarian:
+            return kLibrarianSurface;
         }
         return {};
     }

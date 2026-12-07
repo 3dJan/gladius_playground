@@ -324,4 +324,17 @@ namespace gladius::design
         }
         return out;
     }
+
+    std::vector<LibraryEntry> LibraryIndex::entries()
+    {
+        refresh();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        std::vector<LibraryEntry> out;
+        out.reserve(m_entries.size());
+        for (auto const & item : m_entries)
+        {
+            out.push_back(item.second);
+        }
+        return out;
+    }
 } // namespace gladius::design

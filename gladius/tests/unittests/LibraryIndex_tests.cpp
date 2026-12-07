@@ -93,4 +93,22 @@ namespace gladius::design::tests
         EXPECT_FALSE(missing.has_value());
         std::filesystem::remove_all(root);
     }
+
+    TEST(LibraryIndex_Entries, ScannedRoot_ReturnsEveryEntrySorted)
+    {
+        // Arrange
+        auto const root = makeSandbox("entries");
+        LibraryIndex index({root});
+
+        // Act
+        auto const entries = index.entries();
+
+        // Assert: the whole catalogue is readable, not just search hits
+        ASSERT_EQ(entries.size(), 2u);
+        EXPECT_EQ(entries[0].name, "gyroid_widget");
+        EXPECT_EQ(entries[1].name, "implicit_gyroid");
+        EXPECT_EQ(entries[0].category, "widgets");
+        EXPECT_FALSE(entries[0].path.empty());
+        std::filesystem::remove_all(root);
+    }
 } // namespace gladius::design::tests

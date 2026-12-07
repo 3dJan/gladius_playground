@@ -76,7 +76,13 @@ namespace gladius::ui
                 (void) id;
                 (variant.status == design::DesignStatus::Rejected ? rejected : ready)++;
             }
-            if (graph.variants().empty())
+            std::size_t libraryItems = 0;
+            for (auto const & [nodeId, refs] : uiLibrarySelection())
+            {
+                (void) nodeId;
+                libraryItems += refs.size();
+            }
+            if (graph.variants().empty() && libraryItems == 0)
             {
                 return "No alternatives generated yet";
             }
@@ -84,6 +90,10 @@ namespace gladius::ui
             if (rejected > 0)
             {
                 text += ", " + std::to_string(rejected) + " rejected";
+            }
+            if (libraryItems > 0)
+            {
+                text += ", " + std::to_string(libraryItems) + " library items imported";
             }
             return text;
         }
@@ -264,6 +274,7 @@ namespace gladius::ui
         m_artifacts.setDesignState(
           running ? m_uiGraph : m_graph, running ? m_uiTodos : m_todos, running);
         m_artifacts.bindRequirementEdits(running ? &m_requirementEdits : nullptr);
+        m_artifacts.setLibrarySelection(&uiLibrarySelection(), uiLibrarySelectionReported());
         std::array<AgentWorkflowView::ArtifactRenderer, kWorkflowPhaseCount> const renderers = {
           [this]() { m_artifacts.renderUnderstand(m_workflowAnimation); },
           [this]() { m_artifacts.renderDecompose(m_workflowAnimation); },

@@ -70,10 +70,17 @@ namespace gladius::agent
           .maxModelTurns = 16,
           .maxToolCalls = 48,
           .maxWallTime = std::chrono::minutes(4)};
+        /// @brief Budget of the librarian pass that pre-imports library items for the components
+        AgentLimits librarianLimits{
+          .maxModelTurns = 6,
+          .maxToolCalls = 24,
+          .maxWallTime = std::chrono::minutes(2)};
         OrchestratorConfig orchestrator;
         AutonomyLevel autonomy = AutonomyLevel::WorkAutonomously;
         bool runRequirements = true;
         bool runDecomposition = true;
+        /// @brief Select and import library items before any component context is built
+        bool runLibrarian = true;
         bool runComponents = true;
         /// @brief Mark the design complete once every checklist entry is checked
         bool finishAtEnd = true;
@@ -88,8 +95,13 @@ namespace gladius::agent
         /// @brief Tool calls of the role phases; the orchestration counts its own
         std::size_t requirementsToolCalls = 0;
         std::size_t decompositionToolCalls = 0;
+        std::size_t librarianTurns = 0;
+        std::size_t librarianToolCalls = 0;
         TokenUsage requirementsUsage;
         TokenUsage decompositionUsage;
+        TokenUsage librarianUsage;
+        /// @brief Why the librarian pass failed, when it did (the design continues regardless)
+        std::string librarianError;
         OrchestratorResult orchestration;
         std::vector<ComponentTask> componentTasks;
     };
@@ -162,6 +174,11 @@ namespace gladius::agent
         deriveComponentTasks(design::DesignGraph const & graph);
 
       private:
+        /// @brief Prompt of the librarian pass: component list, full catalogue, imported functions
+        [[nodiscard]] std::string buildLibrarianPrompt(
+          std::string const & userRequest,
+          std::vector<ComponentTask> const & tasks);
+
         [[nodiscard]] SessionPhaseOutcome runRolePhase(AgentRole role,
                                                        design::DesignToolSurface surface,
                                                        std::string const & prompt,

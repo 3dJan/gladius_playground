@@ -287,6 +287,9 @@ namespace gladius::design::detail
                   ctx.document->refreshModelBlocking();
                   ctx.document->markFileAsChanged();
                   ctx.document->signalStructuralEdit();
+                  // The assembly changed: without this the cached program listing keeps serving
+                  // the pre-import functions and the imported function looks invisible.
+                  ctx.cache.invalidate();
                   if (ctx.onDocumentModified)
                   {
                       ctx.onDocumentModified();
@@ -315,6 +318,134 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", ex.what()}};
               }
+          });
+
+        // Deeply nested item schema kept as JSON text so the shape stays readable.
+        nlohmann::json const librarySelectionSchema = nlohmann::json::parse(R"json({
+  "type": "object",
+  "required": ["selections"],
+  "properties": {
+    "selections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["nodeId", "items"],
+        "properties": {
+          "nodeId": {"type": "string"},
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["category", "name"],
+              "properties": {
+                "category": {"type": "string"},
+                "name": {"type": "string"},
+                "functionIds": {"type": "array", "items": {"type": "integer"}},
+                "description": {"type": "string"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "rationale": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+})json");
+
+        registry.registerSyncTool(
+          {"report_library_selection",
+           "Record which library items were imported for which component node so the component "
+           "agents inherit them instead of searching again.",
+           librarySelectionSchema,
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!args.contains("selections") || !args["selections"].is_array())
+              {
+                  return {{"success", false}, {"error", "selections must be an array"}};
+              }
+              std::size_t recorded = 0;
+              for (auto const & selection : args["selections"])
+              {
+                  if (!selection.is_object())
+                  {
+                      continue;
+                  }
+                  std::string const nodeId = selection.value("nodeId", "");
+                  if (nodeId.empty() || ctx.graph.findNode(nodeId) == nullptr)
+                  {
+                      return {{"success", false}, {"error", "Unknown nodeId: " + nodeId}};
+                  }
+                  auto & refs = ctx.librarySelection[nodeId];
+                  if (!selection.contains("items") || !selection["items"].is_array())
+                  {
+                      continue;
+                  }
+                  for (auto const & item : selection["items"])
+                  {
+                      if (!item.is_object())
+                      {
+                          continue;
+                      }
+                      std::string const category = item.value("category", "");
+                      std::string const name = item.value("name", "");
+                      if (category.empty() || name.empty())
+                      {
+                          continue;
+                      }
+                      std::vector<std::string> tags;
+                      if (item.contains("tags") && item["tags"].is_array())
+                      {
+                          for (auto const & tag : item["tags"])
+                          {
+                              if (tag.is_string())
+                              {
+                                  tags.push_back(tag.get<std::string>());
+                              }
+                          }
+                      }
+                      std::vector<std::uint32_t> functionIds;
+                      if (item.contains("functionIds") && item["functionIds"].is_array())
+                      {
+                          for (auto const & id : item["functionIds"])
+                          {
+                              if (id.is_number_unsigned() || id.is_number_integer())
+                              {
+                                  functionIds.push_back(id.get<std::uint32_t>());
+                              }
+                          }
+                      }
+                      if (functionIds.empty())
+                      {
+                          functionIds.push_back(0);
+                      }
+                      for (auto const functionId : functionIds)
+                      {
+                          design::LibraryRef ref{category,
+                                                 name,
+                                                 item.value("description", ""),
+                                                 tags,
+                                                 functionId};
+                          bool const duplicate = std::any_of(
+                            refs.begin(),
+                            refs.end(),
+                            [&](design::LibraryRef const & existing)
+                            {
+                                return existing.category == ref.category
+                                       && existing.name == ref.name
+                                       && existing.functionId == ref.functionId;
+                            });
+                          if (!duplicate)
+                          {
+                              refs.push_back(std::move(ref));
+                              ++recorded;
+                          }
+                      }
+                  }
+              }
+              ctx.librarySelectionReported = true;
+              return {{"success", true}, {"recorded", recorded}};
           });
 
         design::registerCoroutineTool(registry,

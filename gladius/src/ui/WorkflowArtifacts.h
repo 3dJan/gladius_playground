@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,17 @@ namespace gladius::ui
         void bindRequirementEdits(design::RequirementEditQueue * edits) noexcept
         {
             m_requirementEdits = edits;
+        }
+
+        /// @brief Library research of the active run: imported items per component node
+        /// @details Points at the UI-side snapshot while the run is active, so the panel never
+        ///          reads state the run thread is mutating.
+        void setLibrarySelection(
+          std::map<std::string, std::vector<design::LibraryRef>> const * selection,
+          bool reported) noexcept
+        {
+            m_librarySelection = selection;
+            m_libraryReported = reported;
         }
 
         /// @brief Rows the requirements section draws: graph plus staged edits
@@ -162,6 +174,10 @@ namespace gladius::ui
         design::TodoStore * m_todos = nullptr;
         tools::CheckpointManager * m_checkpoints = nullptr;
         bool m_readOnly = false;
+        /// @brief Library selection to draw under Explore; null hides the section
+        std::map<std::string, std::vector<design::LibraryRef>> const * m_librarySelection =
+          nullptr;
+        bool m_libraryReported = false;
         Document * m_document = nullptr;
         std::function<void()> m_onDocumentModified;
         PreviewTextureResolver m_previewTexture;

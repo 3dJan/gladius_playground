@@ -990,6 +990,34 @@ namespace gladius::ui
             }
         }
 
+        if (m_librarySelection != nullptr)
+        {
+            ImGui::Spacing();
+            sectionLabel(ICON_FA_SEARCH, "Library research");
+            if (m_librarySelection->empty())
+            {
+                ImGui::TextDisabled(m_libraryReported
+                                      ? "No library item matched the components."
+                                      : "Scanning the library for reusable components...");
+            }
+            else
+            {
+                for (auto const & [nodeId, refs] : *m_librarySelection)
+                {
+                    ImGui::TextDisabled("%s", nodeId.c_str());
+                    for (auto const & ref : refs)
+                    {
+                        std::string line = ref.category + "/" + ref.name;
+                        if (ref.functionId != 0)
+                        {
+                            line += " -> function id " + std::to_string(ref.functionId);
+                        }
+                        ImGui::BulletText("%s", line.c_str());
+                    }
+                }
+            }
+        }
+
         if (!m_graph->referenceImages().empty())
         {
             ImGui::Spacing();

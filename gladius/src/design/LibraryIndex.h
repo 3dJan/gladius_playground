@@ -80,6 +80,11 @@ namespace gladius::design
         /// @brief Known categories and their entry counts
         [[nodiscard]] std::vector<LibraryCategory> categories();
 
+        /// @brief Every indexed entry, sorted by category then name
+        /// @details Used by the librarian prompt, which reasons over the whole catalogue
+        ///          instead of guessing search keywords.
+        [[nodiscard]] std::vector<LibraryEntry> entries();
+
       private:
         struct FileStamp
         {

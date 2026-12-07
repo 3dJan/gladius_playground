@@ -22,6 +22,8 @@ namespace gladius::agent
             return "review";
         case AgentRole::ProductOwner:
             return "product_owner";
+        case AgentRole::Librarian:
+            return "librarian";
         }
         return "default";
     }
@@ -306,12 +308,15 @@ namespace gladius::agent
                    "origin, and sign discipline\n"
                    "  are hard constraints, not suggestions. Never change another component's "
                    "geometry.\n"
-                   "- Begin with search_library_items / get_library_item / import_library_item; "
-                   "only write math\n"
-                   "  for what the library cannot give you, and when an entry matches, import it "
-                   "and stop\n"
-                   "  re-deriving its math. Read an imported or existing function's exact "
-                   "signature with\n"
+                   "- LIBRARY CANDIDATES in CURRENT STATE are already imported for you: call them "
+                   "directly by their function id and never import them again. ADAPT a candidate "
+                   "instead of discarding it when it does not match exactly: translate it into "
+                   "your contract frame, intersect it with your envelope, and subtract the "
+                   "features that belong to sibling components (an entry may implement the whole "
+                   "part, not just your leaf). Only when the list is empty (or misses a feature) "
+                   "use search_library_items / get_library_item / import_library_item, and only "
+                   "write math for what the library cannot give you. Read an imported or existing "
+                   "function's exact signature with\n"
                    "  get_program_snippet before calling it: the parameter order and types are "
                    "authoritative there.\n"
                    "- Apply it in one begin_edit / set_program_snippet / commit_edit cycle, then "
@@ -374,6 +379,31 @@ namespace gladius::agent
               "- add_variant_feedback or reject_variant on evidence; update the requirement when the requirement itself\n"
               "  is what failed. Say precisely which dimension or property deviates and by how much.\n"
               "- End with a short verdict line: PASS, or REDO with the concrete correction the designer must apply.\n";
+            break;
+        case AgentRole::Librarian:
+            out += "ROLE - LIBRARIAN:\n"
+                   "You prepare reusable library items for the component design agents that run "
+                   "after you.\n"
+                   "- COMPONENTS lists every leaf you serve; LIBRARY CATALOG lists every available "
+                   "item with its description, tags and functions.\n"
+                   "- Pick entries that genuinely implement a component or a feature it needs. "
+                   "Prefer one entry that serves several components over many near-duplicates.\n"
+                   "- When one entry implements a whole part spanning several components, assign "
+                   "it to one owner component and say in the other components' rationale what "
+                   "the owner provides and what the sibling must remove or add on top, so the "
+                   "same feature is never implemented twice.\n"
+                   "- Library items are starting points, not exact fits: the designer adapts "
+                   "them to its contract (frame translation, envelope intersection, feature "
+                   "removal). Prefer an entry the group can adapt over one that is exact for a "
+                   "single leaf but useless to the rest.\n"
+                   "- Import a chosen entry with import_library_item(category, name) at most once. "
+                   "It returns the resolved function id, name and snippet: keep those ids, never "
+                   "assume names.\n"
+                   "- If an entry is already imported (see ALREADY IMPORTED), reuse its function "
+                   "ids instead of importing it again.\n"
+                   "- Do not write geometry and do not modify the document beyond importing.\n"
+                   "- Finish with report_library_selection: map each served component nodeId to "
+                   "the imported items and their function ids. Omit components you cannot serve.\n";
             break;
         }
 

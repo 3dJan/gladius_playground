@@ -100,7 +100,9 @@ namespace gladius::design
         /// @brief Review gate: reads, one viewport capture and verdict tools, no geometry writes
         Review,
         /// @brief Product owner: reviews an iteration and decides continue/complete/redecompose
-        ProductOwner
+        ProductOwner,
+        /// @brief Librarian: selects and imports reusable library items before component runs
+        Librarian
     };
 
     /// @brief Tools the given surface keeps; an empty span means "everything"
@@ -246,6 +248,12 @@ namespace gladius::design
         IterationDecision * iterationDecision = nullptr;
         /// @brief Identical validation-error signatures seen this run, for repeated-retry hints
         std::map<std::string, std::size_t> validationErrorCounts;
+        /// @brief Library items the librarian imported, keyed by component node id
+        /// @details Filled by `report_library_selection`; DesignSession merges it into the
+        ///          ComponentTask candidates so a leaf inherits what was already imported.
+        std::map<std::string, std::vector<LibraryRef>> librarySelection;
+        /// @brief True once the librarian called report_library_selection (an empty selection counts)
+        bool librarySelectionReported = false;
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

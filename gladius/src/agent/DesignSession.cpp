@@ -52,6 +52,79 @@ namespace gladius::agent
                        || node.type == design::DesignNodeType::Component
                        || node.type == design::DesignNodeType::Feature);
         }
+
+        /// @brief Clips free text to a prompt-friendly length
+        std::string clipText(std::string const & text, std::size_t maxChars)
+        {
+            if (text.size() <= maxChars)
+            {
+                return text;
+            }
+            return text.substr(0, maxChars) + "...";
+        }
+
+        /// @brief One compact catalogue line: category/name, description, tags and functions
+        std::string renderLibraryEntry(design::LibraryEntry const & entry)
+        {
+            std::ostringstream out;
+            out << "- " << entry.category << "/" << entry.name;
+            if (!entry.description.empty())
+            {
+                out << ": " << clipText(entry.description, 160);
+            }
+            if (!entry.tags.empty())
+            {
+                out << " [tags:";
+                for (std::size_t i = 0; i < std::min<std::size_t>(entry.tags.size(), 6); ++i)
+                {
+                    out << " " << entry.tags[i];
+                }
+                out << "]";
+            }
+            if (!entry.functionNames.empty())
+            {
+                out << " [functions:";
+                for (std::size_t i = 0;
+                     i < std::min<std::size_t>(entry.functionNames.size(), 6);
+                     ++i)
+                {
+                    out << " " << entry.functionNames[i];
+                }
+                out << "]";
+            }
+            out << "\n";
+            return out.str();
+        }
+
+        /// @brief Appends the librarian's selection to the matching component tasks
+        void mergeLibrarySelection(
+          std::vector<ComponentTask> & tasks,
+          std::map<std::string, std::vector<design::LibraryRef>> const & selection)
+        {
+            for (auto & task : tasks)
+            {
+                auto const it = selection.find(task.nodeId);
+                if (it == selection.end())
+                {
+                    continue;
+                }
+                for (auto const & ref : it->second)
+                {
+                    bool const duplicate = std::any_of(
+                      task.libraryCandidates.begin(),
+                      task.libraryCandidates.end(),
+                      [&ref](design::LibraryRef const & existing)
+                      {
+                          return existing.category == ref.category && existing.name == ref.name
+                                 && existing.functionId == ref.functionId;
+                      });
+                    if (!duplicate)
+                    {
+                        task.libraryCandidates.push_back(ref);
+                    }
+                }
+            }
+        }
     } // namespace
 
     std::string requirementsPhaseGate(design::DesignGraph const & graph,
@@ -336,7 +409,14 @@ namespace gladius::agent
           limits,
           cancellation,
           AgentRunOptions{
-            .isDesignComplete = [this]() { return m_ctx.subtaskReports > 0; },
+            .isDesignComplete = [this, role]()
+            {
+                if (role == AgentRole::Librarian)
+                {
+                    return m_ctx.librarySelectionReported;
+                }
+                return m_ctx.subtaskReports > 0;
+            },
             .snapshotProvider =
               [this, autonomy]()
               {
@@ -367,12 +447,95 @@ namespace gladius::agent
         outcome.toolCalls = result.toolCalls;
         outcome.usage = result.usage;
         outcome.error = result.error;
-        outcome.completed = result.completed && m_ctx.subtaskReports > 0;
-        if (result.completed && m_ctx.subtaskReports == 0)
+        outcome.completed =
+          result.completed
+          && (role == AgentRole::Librarian ? m_ctx.librarySelectionReported
+                                           : m_ctx.subtaskReports > 0);
+        if (result.completed && !outcome.completed)
         {
-            outcome.error = "Phase ended without report_subtask";
+            outcome.error = role == AgentRole::Librarian
+                              ? "Phase ended without report_library_selection"
+                              : "Phase ended without report_subtask";
         }
         return outcome;
+    }
+
+    std::string DesignSession::buildLibrarianPrompt(
+      std::string const & userRequest,
+      std::vector<ComponentTask> const & tasks)
+    {
+        std::ostringstream prompt;
+        prompt << userRequest
+               << "\n\nPHASE: LIBRARIAN. Prepare reusable library items for the component design "
+                  "agents that run after you.\n"
+                  "For every component below, decide whether an existing library entry would save "
+                  "the designer work. One entry may serve several components.\n";
+
+        prompt << "\nCOMPONENTS (" << tasks.size() << "):\n";
+        for (auto const & task : tasks)
+        {
+            auto const * node = m_graph.findNode(task.nodeId);
+            prompt << "- " << task.nodeId;
+            if (node != nullptr)
+            {
+                prompt << " '" << node->name << "' (" << design::toString(node->type) << ")";
+            }
+            prompt << "\n";
+            std::string const subtree = m_graph.describeSubtree(task.nodeId);
+            if (!subtree.empty())
+            {
+                prompt << "  scope: " << clipText(subtree, 600) << "\n";
+            }
+            std::string const contract = m_graph.describeInheritedContract(task.nodeId);
+            if (!contract.empty())
+            {
+                prompt << "  contract: " << clipText(contract, 400) << "\n";
+            }
+        }
+
+        auto const entries = m_libraryIndex.entries();
+        prompt << "\nLIBRARY CATALOG (" << entries.size() << " entries):\n";
+        std::size_t budget = 12000;
+        for (auto const & entry : entries)
+        {
+            std::string const line = renderLibraryEntry(entry);
+            if (line.size() > budget)
+            {
+                prompt << "- ... catalogue truncated (" << entries.size()
+                       << " entries total); use search_library_items for the rest ...\n";
+                break;
+            }
+            prompt << line;
+            budget -= line.size();
+        }
+
+        if (m_targetDocument != nullptr && m_targetDocument->getAssembly() != nullptr)
+        {
+            prompt << "\nALREADY IMPORTED FUNCTIONS (reuse these ids, do not import again):\n";
+            auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+            auto const assembly = m_targetDocument->getAssembly();
+            std::size_t listed = 0;
+            for (auto const & [functionId, model] : assembly->getFunctions())
+            {
+                if (model == nullptr)
+                {
+                    continue;
+                }
+                if (listed >= 40)
+                {
+                    prompt << "- ... more functions omitted ...\n";
+                    break;
+                }
+                prompt << "- " << functionId << ": " << model->getDisplayName().value_or("")
+                       << "\n";
+                ++listed;
+            }
+        }
+
+        prompt << "\nImport useful entries with import_library_item, then call "
+                  "report_library_selection mapping each served nodeId to the imported function "
+                  "ids. Do not write geometry.\n";
+        return prompt.str();
     }
 
     DesignSessionResult DesignSession::run(std::string const & userRequest,
@@ -458,6 +621,37 @@ namespace gladius::agent
         }
 
         session.componentTasks = deriveComponentTasks(m_graph);
+
+        if (config.runLibrarian && !session.componentTasks.empty())
+        {
+            // Runs before any leaf conversation exists: imported functions are in the assembly
+            // when the component agent captures its baseline and reads the program state.
+            m_graph.setPhase(design::DesignPhase::GenerateSolutionPrinciples);
+            m_ctx.librarySelection.clear();
+            m_ctx.librarySelectionReported = false;
+            std::string const prompt = buildLibrarianPrompt(userRequest, session.componentTasks);
+            auto const outcome =
+              m_phaseRunner
+                ? m_phaseRunner(AgentRole::Librarian, prompt, config.librarianLimits)
+                : runRolePhase(AgentRole::Librarian,
+                               design::DesignToolSurface::Librarian,
+                               prompt,
+                               config.librarianLimits,
+                               config.autonomy,
+                               cancellation,
+                               trace);
+            session.librarianTurns = outcome.modelTurns;
+            session.librarianToolCalls = outcome.toolCalls;
+            session.librarianUsage = outcome.usage;
+            if (!outcome.completed)
+            {
+                // Advisory: components still run and the orchestrator falls back to its own
+                // per-task library search.
+                session.librarianError = outcome.error.empty() ? "Librarian phase did not complete"
+                                                               : outcome.error;
+            }
+            mergeLibrarySelection(session.componentTasks, m_ctx.librarySelection);
+        }
 
         if (config.runComponents)
         {

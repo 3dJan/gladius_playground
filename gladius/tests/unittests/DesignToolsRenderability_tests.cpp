@@ -8,6 +8,7 @@
 #include "ExpressionParser.h"
 #include "ExpressionToGraphConverter.h"
 #include "ProgramSnippetApplier.h"
+#include "TestDataPath.h"
 #include "nodes/DerivedNodes.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
@@ -25,6 +26,7 @@
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -743,6 +745,45 @@ namespace gladius::design::tests
         ASSERT_TRUE(result.value("success", false)) << result.dump();
         ASSERT_EQ(result["checkpoints"].size(), 1u) << result.dump();
         EXPECT_EQ(result["checkpoints"][0]["label"], "first");
+    }
+
+    TEST(ImportLibraryItem_ThenProgramSnippet, ToolCalls_FindTheImportedFunction)
+    {
+        // Arrange: a sandbox library with one importable item
+        auto const root =
+          std::filesystem::temp_directory_path() / "gladius_library_import_test";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "widgets");
+        std::filesystem::copy_file(
+          gladius::tests::resolveTestDataPath("testdata/SimpleGyroid.3mf"),
+          root / "widgets" / "gyroid_widget.3mf",
+          std::filesystem::copy_options::overwrite_existing);
+        ::setenv("GLADIUS_USER_LIBRARY_DIR", root.string().c_str(), 1);
+
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+        // Prime the listing cache the way a first inspection would.
+        auto const before = harness.executor.executeSync(
+          "get_program_snippet", {{"functions", {"main"}}}, harness.cancellation);
+        ASSERT_TRUE(before.value("success", false)) << before.dump();
+
+        // Act
+        auto const imported = harness.executor.executeSync(
+          "import_library_item",
+          {{"category", "widgets"}, {"name", "gyroid_widget"}},
+          harness.cancellation);
+        ASSERT_TRUE(imported.value("success", false)) << imported.dump();
+        std::string const functionName = imported.value("functionName", std::string{});
+        ASSERT_FALSE(functionName.empty());
+        auto const after = harness.executor.executeSync(
+          "get_program_snippet", {{"functions", {functionName}}}, harness.cancellation);
+
+        ::unsetenv("GLADIUS_USER_LIBRARY_DIR");
+        std::filesystem::remove_all(root);
+
+        // Assert: an import invalidates the cached listing, so the new function is addressable
+        EXPECT_TRUE(after.value("success", false)) << after.dump();
+        EXPECT_FALSE(after.value("snippet", std::string{}).empty()) << after.dump();
     }
 
     TEST(PlaneMissesBox, PlaneThroughBox_ReturnsFalse)

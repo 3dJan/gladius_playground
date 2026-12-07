@@ -90,6 +90,7 @@ namespace gladius::agent
                 return {};
             }
             std::ostringstream out;
+            bool anyImported = false;
             for (auto const & candidate : candidates)
             {
                 out << "- " << candidate.category << "/" << candidate.name;
@@ -97,10 +98,18 @@ namespace gladius::agent
                 {
                     out << ": " << candidate.description;
                 }
+                if (candidate.functionId != 0)
+                {
+                    anyImported = true;
+                    out << " (already imported as function id " << candidate.functionId << ")";
+                }
                 out << "\n";
             }
-            out << "If one of these already implements the node, import it and adapt it to the "
-                   "interface contract instead of writing new math.\n";
+            out << (anyImported
+                      ? "These entries are already imported: call the listed functions directly "
+                        "instead of importing or re-deriving them.\n"
+                      : "If one of these already implements the node, import it and adapt it to "
+                        "the interface contract instead of writing new math.\n");
             return out.str();
         }
     } // namespace
