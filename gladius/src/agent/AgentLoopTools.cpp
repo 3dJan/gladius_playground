@@ -317,6 +317,9 @@ namespace gladius::agent
                 ToolCallOutcome const callOutcome = co_await executeSingleToolCall(call);
                 traceToolCall(call, turn, callOutcome, toolStartMs);
                 nlohmann::json result = callOutcome.result;
+                // Observed before the failure annotation below so repeated results keep hashing
+                // equal; the annotation is diagnostics, not new information.
+                m_stallDetector.observeToolResult(call.name, result);
                 if (!callOutcome.success)
                 {
                     turnHadFailure = true;

@@ -2344,6 +2344,61 @@ namespace gladius::agent::tests
         EXPECT_LT(res.modelTurns, 30u);
     }
 
+    TEST(AgentLoop, Run_ParaphrasedReasoningWithoutProgress_EscalatesThenBlocksTodo)
+    {
+        // Arrange: a model that keeps re-deriving the same conclusion in slightly different
+        // words while cycling through a few read-only inspections
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"inspect", "Inspect", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        tools::ToolExecutor executor(registry);
+
+        std::string const base =
+          "The plane intersection shows the root model, so the preview bounds cannot be compared "
+          "directly and every dimension has to be re-derived before the checklist entry can be "
+          "trusted.";
+        ScriptedProvider provider;
+        provider.customName = "paraphraser";
+        for (int i = 0; i < 40; ++i)
+        {
+            provider.responses.push(CompletionResponse{
+              base + " Attempt " + std::to_string(i % 3) + " reaches the same conclusion.",
+              {ToolCall{"c" + std::to_string(i), "inspect", {{"offsetMm", i % 3}}}},
+              "tool_calls",
+              true,
+              ""});
+        }
+
+        Conversation conv;
+        conv.appendUserText("Check the vase");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.maxModelTurns = 30; // generous: the stall guard must fire first
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv,
+          provider,
+          registry,
+          executor,
+          ctxBuilder,
+          policy,
+          queue,
+          limits,
+          cancel,
+          AgentRunOptions{.isDesignComplete = []() { return false; }}));
+
+        // Assert: paraphrases are recognised as a stall and the todo is blocked
+        EXPECT_GE(res.stallEscalations, 1u);
+        EXPECT_TRUE(res.stallBlocked);
+        EXPECT_LT(res.modelTurns, 30u);
+    }
+
     TEST(ObservationStallDetector, RepeatedIdenticalCalls_EscalateAtThresholdThenAllowBlock)
     {
         ObservationStallDetector detector{5};
@@ -2430,6 +2485,212 @@ namespace gladius::agent::tests
 
         // Assert
         EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+    }
+
+    namespace
+    {
+        std::string const nearDuplicateBase =
+          "The plane intersection shows the root model, so the preview bounds cannot be compared "
+          "directly and every dimension has to be re-derived before the checklist entry is "
+          "trusted.";
+    } // namespace
+
+    TEST(ObservationStallDetector, NearDuplicateText_RepeatedParaphrases_Escalates)
+    {
+        // Arrange: each block rewords the same conclusion instead of repeating it verbatim
+        ObservationStallDetector detector{5};
+        detector.observeText(nearDuplicateBase);
+        detector.observeText(nearDuplicateBase + " Rechecking.");
+        detector.observeText(nearDuplicateBase + " Rechecking once more.");
+        detector.observeText(nearDuplicateBase + " Rechecking yet again.");
+
+        // Act
+        auto const verdict = detector.check();
+
+        // Assert
+        EXPECT_EQ(verdict, ObservationStallDetector::Verdict::Escalate);
+        EXPECT_EQ(detector.reason(), ObservationStallDetector::Reason::NearDuplicateText);
+    }
+
+    TEST(ObservationStallDetector, NearDuplicateText_UnrelatedBlocks_NoEscalation)
+    {
+        // Arrange: three long blocks about different things
+        ObservationStallDetector detector{5};
+        detector.observeText(
+          "The signature of the helper takes a position and a radius, and the call site passes "
+          "them in the same order, so the argument mapping is correct and the shape is returned.");
+        detector.observeText(
+          "The mesh exporter writes the triangle indices after the vertex buffer, and the byte "
+          "offset of every attribute is aligned to four bytes so the reader can cast in place.");
+        detector.observeText(
+          "The wall thickness of the tube is measured by sampling the distance field along the "
+          "normal, and the minimum over all samples decides whether the manufacturing gate passes.");
+
+        // Assert
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+    }
+
+    TEST(ObservationStallDetector, NearDuplicateText_ShortBoilerplate_NoEscalation)
+    {
+        // Arrange: near-identical but too short to be reasoning about anything
+        ObservationStallDetector detector{5};
+        detector.observeText("Checking bounds now.");
+        detector.observeText("Checking bounds now!");
+        detector.observeText("Checking bounds now?");
+
+        // Assert: the exact-text counter sees three distinct strings and the near-duplicate
+        // detector ignores blocks below its minimum length
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+    }
+
+    TEST(ObservationStallDetector, NearDuplicateCycle_AlternatingParaphrases_Escalates)
+    {
+        // Arrange: two topics alternate, each reworded slightly, so consecutive blocks are
+        // never similar but every second block is
+        ObservationStallDetector detector{5};
+        std::string const bounds =
+          "The bounds reported by the preview come from the root model, so the dimensions of the "
+          "checklist cannot be compared directly and must be re-derived.";
+        std::string const studs =
+          "The stud cross section contains eight circles whose total area matches the pitch grid, "
+          "which means the top face is solid and the height gate is satisfied.";
+        detector.observeText(bounds);
+        detector.observeText(studs);
+        detector.observeText(bounds + " One more time.");
+        detector.observeText(studs + " One more time.");
+        detector.observeText(bounds + " Again.");
+
+        // Act
+        auto const verdict = detector.check();
+
+        // Assert
+        EXPECT_EQ(verdict, ObservationStallDetector::Verdict::Escalate);
+        EXPECT_EQ(detector.reason(), ObservationStallDetector::Reason::NearDuplicateCycle);
+    }
+
+    TEST(ObservationStallDetector, NoProgressToolWindow_ManyCallsFewSignatures_Escalates)
+    {
+        // Arrange: twelve read-only calls that never repeat five times exactly but cycle
+        // through only three argument sets
+        ObservationStallDetector detector{5};
+        for (int i = 0; i < 12; ++i)
+        {
+            detector.observeToolCall("inspect", {{"offsetMm", i % 3}});
+        }
+
+        // Act
+        auto const verdict = detector.check();
+
+        // Assert
+        EXPECT_EQ(verdict, ObservationStallDetector::Verdict::Escalate);
+        EXPECT_EQ(detector.reason(), ObservationStallDetector::Reason::NoProgress);
+    }
+
+    TEST(ObservationStallDetector, NoProgressToolWindow_MutationResets)
+    {
+        // Arrange: churn, then a mutation, then a short new streak
+        ObservationStallDetector detector{5};
+        for (int i = 0; i < 10; ++i)
+        {
+            detector.observeToolCall("inspect", {{"offsetMm", i % 2}});
+        }
+        detector.noteMutation();
+        for (int i = 0; i < 4; ++i)
+        {
+            detector.observeToolCall("inspect", {{"offsetMm", i % 2}});
+        }
+
+        // Assert
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+    }
+
+    TEST(ObservationStallDetector, NoProgressToolWindow_RepeatedResults_Escalates)
+    {
+        // Arrange: twelve distinct calls whose results carry only two distinct values
+        ObservationStallDetector detector{5};
+        for (int i = 0; i < 12; ++i)
+        {
+            detector.observeToolCall("inspect", {{"offsetMm", i}});
+            detector.observeToolResult("inspect", {{"areaMm2", i % 2}});
+        }
+
+        // Act
+        auto const verdict = detector.check();
+
+        // Assert
+        EXPECT_EQ(verdict, ObservationStallDetector::Verdict::Escalate);
+        EXPECT_EQ(detector.reason(), ObservationStallDetector::Reason::NoProgress);
+    }
+
+    TEST(ObservationStallDetector, NoProgressToolWindow_NovelResults_NoEscalation)
+    {
+        // Arrange: twelve distinct calls, each returning new information
+        ObservationStallDetector detector{5};
+        for (int i = 0; i < 12; ++i)
+        {
+            detector.observeToolCall("inspect", {{"offsetMm", i}});
+            detector.observeToolResult("inspect", {{"areaMm2", i}});
+        }
+
+        // Assert
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+    }
+
+    TEST(ObservationStallDetector, Mutation_ClearsNearDuplicateHistory)
+    {
+        // Arrange: a pending paraphrase streak, then a mutation
+        ObservationStallDetector detector{5};
+        detector.observeText(nearDuplicateBase);
+        detector.observeText(nearDuplicateBase + " Rechecking.");
+        detector.observeText(nearDuplicateBase + " Rechecking once more.");
+        detector.noteMutation();
+        detector.observeText(nearDuplicateBase + " Rechecking yet again.");
+
+        // Assert: the history is gone, so one block cannot extend the old streak
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+        EXPECT_EQ(detector.reason(), ObservationStallDetector::Reason::None);
+    }
+
+    TEST(ObservationStallDetector, Escalation_ClearsNearDuplicateStreak)
+    {
+        // Arrange: trigger once
+        ObservationStallDetector detector{5};
+        detector.observeText(nearDuplicateBase);
+        detector.observeText(nearDuplicateBase + " Rechecking.");
+        detector.observeText(nearDuplicateBase + " Rechecking once more.");
+        detector.observeText(nearDuplicateBase + " Rechecking yet again.");
+        ASSERT_EQ(detector.check(), ObservationStallDetector::Verdict::Escalate);
+
+        // Act: escalate, then build the same streak again
+        detector.noteEscalation();
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+        detector.observeText(nearDuplicateBase + " Trying.");
+        detector.observeText(nearDuplicateBase + " Trying again.");
+        detector.observeText(nearDuplicateBase + " Trying once more.");
+        detector.observeText(nearDuplicateBase + " Trying yet again.");
+
+        // Assert: the streak is detected again and the escalation memory survives
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::Escalate);
+        EXPECT_TRUE(detector.hasEscalated());
+    }
+
+    TEST(ObservationStallDetector, ZeroThreshold_DisablesNewDetectors)
+    {
+        // Arrange: every new signal would fire with a non-zero threshold
+        ObservationStallDetector detector{0};
+        for (int i = 0; i < 6; ++i)
+        {
+            detector.observeText(nearDuplicateBase + " Rechecking.");
+        }
+        for (int i = 0; i < 20; ++i)
+        {
+            detector.observeToolCall("inspect", {{"offsetMm", i % 2}});
+            detector.observeToolResult("inspect", {{"areaMm2", i % 2}});
+        }
+
+        // Assert
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+        EXPECT_EQ(detector.reason(), ObservationStallDetector::Reason::None);
     }
 
     TEST(AgentLoop, Run_RepeatedFailingToolCall_AnnotatesTheResult)

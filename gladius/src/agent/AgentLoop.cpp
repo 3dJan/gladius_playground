@@ -508,7 +508,9 @@ namespace gladius::agent
                       + std::to_string(m_result.stallEscalations) + ")";
                     recordNote("stall_blocked",
                                {{"turnIndex", m_result.modelTurns},
-                                {"repeats", m_stallDetector.worstRepeatCount()}});
+                                {"repeats", m_stallDetector.worstRepeatCount()},
+                                {"reason",
+                                 ObservationStallDetector::toString(m_stallDetector.reason())}});
                     if (m_options.onStallBlocked)
                     {
                         m_options.onStallBlocked(reason);
@@ -525,10 +527,12 @@ namespace gladius::agent
 
             ++m_result.stallEscalations;
             m_stallEscalationRequested = true;
+            auto const stallReason = m_stallDetector.reason();
             m_stallDetector.noteEscalation();
             recordNote("stall_escalated",
                        {{"turnIndex", m_result.modelTurns},
-                        {"repeats", m_stallDetector.worstRepeatCount()}});
+                        {"repeats", m_stallDetector.worstRepeatCount()},
+                        {"reason", ObservationStallDetector::toString(stallReason)}});
             m_conversation.appendUserText(STALL_NUDGE);
             return true;
         }
