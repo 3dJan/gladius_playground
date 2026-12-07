@@ -188,7 +188,7 @@ namespace gladius::compute::tests
             EXPECT_FALSE(calibration.addSample(100'000'000ull, 40.0).has_value());
         }
         EXPECT_NEAR(0.0, calibration.sampledBusyMs(), 0.001);
-        EXPECT_NEAR(0.0, calibration.sampledSteps(), 0.001);
+        EXPECT_EQ(0u, calibration.sampledSteps());
         EXPECT_TRUE(calibration.wantsSample());
         // A frame rejected for its duration does not spend the warmup budget either.
         calibration.claimFrame();

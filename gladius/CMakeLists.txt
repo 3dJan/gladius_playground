@@ -65,7 +65,9 @@ else()
 endif()
 
 if(GLADIUS_ENABLE_OPENVDB)
-  set(VCPKG_MANIFEST_FEATURES "${VCPKG_MANIFEST_FEATURES};openvdb")
+  # Append instead of concatenating onto an undefined variable: that produced a
+  # leading empty list item, which vcpkg reports as "feature  was passed".
+  list(APPEND VCPKG_MANIFEST_FEATURES "openvdb")
 endif()
 
 if(NOT GLADIUS_ENABLE_OPENCL AND NOT GLADIUS_ENABLE_WEBGPU)

@@ -1,4 +1,5 @@
 #include "agent/DesignSession.h"
+#include "EnvironmentVariableOverrides.h"
 #include "TestDataPath.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
@@ -234,7 +235,7 @@ namespace gladius::agent::tests
           gladius::tests::resolveTestDataPath("testdata/SimpleGyroid.3mf"),
           root / "widgets" / "gyroid_widget.3mf",
           std::filesystem::copy_options::overwrite_existing);
-        ::setenv("GLADIUS_USER_LIBRARY_DIR", root.string().c_str(), 1);
+        gladius::tests::setEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR", root.string());
 
         SessionHarness harness;
         DesignSession session(harness.ctx, harness.graph, harness.todos, nullptr);
@@ -269,7 +270,7 @@ namespace gladius::agent::tests
 
         // Act
         auto const result = session.run("Design a bracket", config, io::CancellationToken{});
-        ::unsetenv("GLADIUS_USER_LIBRARY_DIR");
+        gladius::tests::unsetEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR");
         std::filesystem::remove_all(root);
 
         // Assert: the librarian runs between decomposition and components, sees the component

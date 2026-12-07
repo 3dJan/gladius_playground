@@ -178,7 +178,7 @@ namespace gladius::compute
             std::array<double, 3> point{};
             for (std::size_t axis = 0u; axis < 3u; ++axis)
             {
-                point[axis] = static_cast<double>((corner & (1u << axis)) != 0u
+                point[axis] = static_cast<double>((corner & (1ull << axis)) != 0u
                                                     ? bounds.max[axis]
                                                     : bounds.min[axis]);
             }

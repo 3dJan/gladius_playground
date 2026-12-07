@@ -4,6 +4,7 @@
 #include "agentBench/AgentBenchReport.h"
 #include "agentBench/AgentBenchTask.h"
 #include "agentBench/HeadlessAgentHost.h"
+#include "EnvironmentVariableOverrides.h"
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -804,7 +805,7 @@ namespace gladius::agent::bench::tests
 
     TEST(AgentBenchTaskFilter, SemicolonAndCommaLists_ParseIds)
     {
-        setenv("GLADIUS_AGENT_BENCH_TASKS", "sphere_r5; cpu_cooler,wheel_assembly ", 1);
+        gladius::tests::setEnvironmentVariable("GLADIUS_AGENT_BENCH_TASKS", "sphere_r5; cpu_cooler,wheel_assembly ");
         auto const config = agent::bench::BenchRunConfig::fromEnvironment();
         ASSERT_EQ(config.taskFilter.size(), 3u);
         EXPECT_EQ(config.taskFilter[0], "sphere_r5");
@@ -812,7 +813,7 @@ namespace gladius::agent::bench::tests
         EXPECT_EQ(config.taskFilter[2], "wheel_assembly");
         EXPECT_TRUE(config.selectsTask("cpu_cooler"));
         EXPECT_FALSE(config.selectsTask("lego_brick_3x4"));
-        unsetenv("GLADIUS_AGENT_BENCH_TASKS");
+        gladius::tests::unsetEnvironmentVariable("GLADIUS_AGENT_BENCH_TASKS");
     }
 
     TEST(AgentBenchHarness, AutoTopology_RoutesSimpleToSingleAndCompoundToHierarchical)

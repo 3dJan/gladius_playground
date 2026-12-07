@@ -651,7 +651,9 @@ namespace gladius::compute::tests
             return std::pair{result, metrics};
         };
 
-        auto const [unskipped, unskippedMetrics] = run(0u);
+        auto const unskippedResult = run(0u);
+        auto const & unskipped = unskippedResult.first;
+        auto const & unskippedMetrics = unskippedResult.second;
         ASSERT_TRUE(unskipped.has_value());
         ASSERT_TRUE(unskippedMetrics.has_value());
         for (auto const pixel : unskipped->pixels)
@@ -659,7 +661,9 @@ namespace gladius::compute::tests
             EXPECT_EQ(pixel, 0xFF1A1A1Au);
         }
 
-        auto const [skipped, skippedMetrics] = run(RF_SKIP_BACKGROUND_RAYS);
+        auto const skippedResult = run(RF_SKIP_BACKGROUND_RAYS);
+        auto const & skipped = skippedResult.first;
+        auto const & skippedMetrics = skippedResult.second;
         ASSERT_TRUE(skipped.has_value());
         ASSERT_TRUE(skippedMetrics.has_value());
         for (auto const pixel : skipped->pixels)
@@ -720,8 +724,10 @@ namespace gladius::compute::tests
             return std::pair{result, metrics};
         };
 
-        auto const far = std::array<float, 3>{2000.0f, 2000.0f, 2000.0f};
-        auto const [farUnflagged, farUnflaggedMetrics] = run(far, 0u);
+        auto const farPoint = std::array<float, 3>{2000.0f, 2000.0f, 2000.0f};
+        auto const farUnflaggedResult = run(farPoint, 0u);
+        auto const & farUnflagged = farUnflaggedResult.first;
+        auto const & farUnflaggedMetrics = farUnflaggedResult.second;
         ASSERT_TRUE(farUnflagged.has_value());
         ASSERT_TRUE(farUnflaggedMetrics.has_value());
         for (auto const pixel : farUnflagged->pixels)
@@ -729,7 +735,9 @@ namespace gladius::compute::tests
             EXPECT_EQ(pixel, 0xFF1A1A1Au);
         }
 
-        auto const [farCulled, farCulledMetrics] = run(far, RF_TILE_CULLING);
+        auto const farCulledResult = run(farPoint, RF_TILE_CULLING);
+        auto const & farCulled = farCulledResult.first;
+        auto const & farCulledMetrics = farCulledResult.second;
         ASSERT_TRUE(farCulled.has_value());
         ASSERT_TRUE(farCulledMetrics.has_value());
         for (auto const pixel : farCulled->pixels)
@@ -747,8 +755,10 @@ namespace gladius::compute::tests
         EXPECT_EQ(farCulledMetrics->culledTiles, 9u);
 
         // A tile whose rays can reach the bounds must keep marching.
-        auto const near = std::array<float, 3>{1050.0f, 1050.0f, 1050.0f};
-        auto const [nearCulled, nearCulledMetrics] = run(near, RF_TILE_CULLING);
+        auto const nearPoint = std::array<float, 3>{1050.0f, 1050.0f, 1050.0f};
+        auto const nearCulledResult = run(nearPoint, RF_TILE_CULLING);
+        auto const & nearCulled = nearCulledResult.first;
+        auto const & nearCulledMetrics = nearCulledResult.second;
         ASSERT_TRUE(nearCulled.has_value());
         ASSERT_TRUE(nearCulledMetrics.has_value());
         EXPECT_EQ(nearCulledMetrics->totalRays, farCulledMetrics->totalRays);
