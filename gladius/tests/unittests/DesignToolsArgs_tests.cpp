@@ -108,6 +108,29 @@ namespace gladius::design::tests
         EXPECT_TRUE(offenders.empty()) << nlohmann::json(offenders).dump();
     }
 
+    TEST(AddRequirement_DerivedByAi, ToolCall_RecordsAgentProvenance)
+    {
+        // Arrange
+        ToolHarness harness;
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "add_requirement",
+          {{"description", "assumed 0.2 mm acceptance band"}, {"mandatory", true}},
+          harness.cancellation);
+
+        // Assert: anything the agent authors is marked as AI-derived
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        std::string const id = result.value("requirementId", "");
+        auto const & requirements = harness.graph.requirements();
+        auto const it = std::find_if(
+          requirements.begin(),
+          requirements.end(),
+          [&](Requirement const & r) { return r.id == id; });
+        ASSERT_NE(it, requirements.end());
+        EXPECT_TRUE(it->derivedByAi);
+    }
+
     TEST(StoreKnowledge_SingleStringTags, ToolCall_SucceedsWithOneTag)
     {
         ToolHarness harness;

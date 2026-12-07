@@ -53,7 +53,7 @@ namespace gladius::design::tests
         };
         ASSERT_TRUE(catalogue.loadFromJson(catalogueDoc));
         catalogue.addCompatibilityRule(
-          {{{"node_1", "var_2"}, {"node_2", "var_4"}}, false, "Incompatible stand/shade interface"});
+          {{{"stand", "var_2"}, {"shade", "var_4"}}, false, "Incompatible stand/shade interface"});
 
         tools::TransactionManager tx;
         tools::CheckpointManager checkpoints;
@@ -96,11 +96,11 @@ namespace gladius::design::tests
         // Turn 2: envelope variants + configurations
         provider.turns.push(agent::CompletionResponse{
           "Creating envelope variants.",
-          {{"c5", "create_variant", {{"nodeId", "node_1"}, {"name", "Pedestal"}, {"fidelity", "envelope"}}},
-           {"c6", "create_variant", {{"nodeId", "node_1"}, {"name", "Tripod"}, {"fidelity", "envelope"}}},
-           {"c7", "create_variant", {{"nodeId", "node_2"}, {"name", "Cone"}, {"fidelity", "envelope"}}},
-           {"c8", "create_variant", {{"nodeId", "node_2"}, {"name", "Ribbed"}, {"fidelity", "envelope"}}},
-           {"c9", "create_variant", {{"nodeId", "node_3"}, {"name", "RearSlot"}, {"fidelity", "envelope"}}}},
+          {{"c5", "create_variant", {{"nodeId", "stand"}, {"name", "Pedestal"}, {"fidelity", "envelope"}}},
+           {"c6", "create_variant", {{"nodeId", "stand"}, {"name", "Tripod"}, {"fidelity", "envelope"}}},
+           {"c7", "create_variant", {{"nodeId", "shade"}, {"name", "Cone"}, {"fidelity", "envelope"}}},
+           {"c8", "create_variant", {{"nodeId", "shade"}, {"name", "Ribbed"}, {"fidelity", "envelope"}}},
+           {"c9", "create_variant", {{"nodeId", "cable_route"}, {"name", "RearSlot"}, {"fidelity", "envelope"}}}},
           "tool_calls",
           true,
           ""});
@@ -108,12 +108,12 @@ namespace gladius::design::tests
         // Turn 3: build 3 concepts, activate Concept A, freeze Stand, capture viewport, hybridize, finish
         provider.turns.push(agent::CompletionResponse{
           "Evaluating concepts and hybridizing.",
-          {{"c10", "create_configuration", {{"name", "Concept A"}, {"selectedVariants", {{"node_1", "var_1"}, {"node_2", "var_3"}, {"node_3", "var_5"}}}}},
-           {"c11", "create_configuration", {{"name", "Concept B"}, {"selectedVariants", {{"node_1", "var_2"}, {"node_2", "var_4"}, {"node_3", "var_5"}}}}},
+          {{"c10", "create_configuration", {{"name", "Concept A"}, {"selectedVariants", {{"stand", "var_1"}, {"shade", "var_3"}, {"cable_route", "var_5"}}}}},
+           {"c11", "create_configuration", {{"name", "Concept B"}, {"selectedVariants", {{"stand", "var_2"}, {"shade", "var_4"}, {"cable_route", "var_5"}}}}},
            {"c12", "activate_configuration", {{"configurationId", "cfg_1"}}},
-           {"c13", "freeze_component", {{"nodeId", "node_1"}, {"frozen", true}}},
+           {"c13", "freeze_component", {{"nodeId", "stand"}, {"frozen", true}}},
            {"c14", "capture_viewport", {{"width", 512}, {"height", 512}, {"camera", "isometric"}}},
-           {"c15", "hybridize_variants", {{"name", "Hybrid Lamp"}, {"baseConfigId", "cfg_1"}, {"overrideConfigId", "cfg_2"}, {"overrideNodeIds", {"node_2"}}}},
+           {"c15", "hybridize_variants", {{"name", "Hybrid Lamp"}, {"baseConfigId", "cfg_1"}, {"overrideConfigId", "cfg_2"}, {"overrideNodeIds", {"shade"}}}},
            {"c16", "activate_configuration", {{"configurationId", "cfg_3"}}},
            {"c17", "finish_design", nlohmann::json::object()}},
           "tool_calls",
@@ -145,7 +145,7 @@ namespace gladius::design::tests
         auto const active = graph.activeConfiguration();
         ASSERT_TRUE(active.has_value());
         EXPECT_EQ(active->name, "Hybrid Lamp");
-        EXPECT_EQ(active->selectedVariants.at("node_1"), "var_1"); // Frozen Pedestal preserved
-        EXPECT_EQ(active->selectedVariants.at("node_2"), "var_4"); // Hybridized Ribbed shade
+        EXPECT_EQ(active->selectedVariants.at("stand"), "var_1"); // Frozen Pedestal preserved
+        EXPECT_EQ(active->selectedVariants.at("shade"), "var_4"); // Hybridized Ribbed shade
     }
 } // namespace gladius::design::tests

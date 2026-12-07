@@ -504,6 +504,32 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
                   std::string::npos);
     }
 
+    TEST(ContextBuilder, ScopedSnapshot_RendersGoalAndAddressedRequirements)
+    {
+        // Arrange: a leaf that must know the user intent behind its scoped node
+        ContextBuilder builder;
+        Conversation conversation;
+        conversation.appendUserText("Model the rim only.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        auto scoped = makeSnapshot("0/5 done");
+        scoped.scopeNodeId = "n3";
+        scoped.goalSummary = "Design a 4x8 LEGO brick";
+        scoped.componentRequirementsSummary =
+          "- req_2 [functional, mandatory, AI-derived]: body envelope 64 x 32 x 9.6 mm\n";
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, scoped);
+        auto const live = liveContextText(request, request.messages.size() - 1);
+
+        // Assert: the goal and the requirement provenance reach the leaf, unlike before
+        EXPECT_NE(live.find("User goal: Design a 4x8 LEGO brick"), std::string::npos);
+        EXPECT_NE(live.find("Requirements this component must satisfy"), std::string::npos);
+        EXPECT_NE(live.find("req_2"), std::string::npos);
+        EXPECT_NE(live.find("AI-derived"), std::string::npos);
+        EXPECT_NE(live.find("body envelope 64 x 32 x 9.6 mm"), std::string::npos);
+    }
+
     TEST(ContextBuilder, ScopedSnapshot_ShowOnlyAssignedChecklist)
     {
         // Arrange

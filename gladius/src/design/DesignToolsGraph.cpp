@@ -45,7 +45,10 @@ namespace gladius::design::detail
                   return {{"success", false}, {"error", "description is required"}};
               }
               std::string const id = ctx.graph.addRequirement(
-                desc, args.value("category", "functional"), args.value("mandatory", true));
+                desc,
+                args.value("category", "functional"),
+                args.value("mandatory", true),
+                /*derivedByAi=*/true);
               notifyDesignStateChanged(ctx);
               return {{"success", true}, {"requirementId", id}};
           });
@@ -755,7 +758,10 @@ namespace gladius::design::detail
                   {
                       if (entry.is_string())
                       {
-                          auto const id = ctx.graph.addRequirement(entry.get<std::string>());
+                          auto const id = ctx.graph.addRequirement(entry.get<std::string>(),
+                                                                   "functional",
+                                                                   true,
+                                                                   /*derivedByAi=*/true);
                           decision.addedRequirements.push_back(id);
                       }
                   }

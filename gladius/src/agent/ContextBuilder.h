@@ -41,6 +41,10 @@ namespace gladius::agent
         std::string namespacePrefix;
         /// @brief Only the scoped node and its descendants; never the whole graph
         std::string subtreeSummary;
+        /// @brief The user's original design goal, so a scoped agent knows the intent behind its node
+        std::string goalSummary;
+        /// @brief Requirements the scoped node must satisfy, with provenance markers
+        std::string componentRequirementsSummary;
         /// @brief Pre-formatted interface contract the scoped node must obey
         std::string inheritedContract;
         /// @brief Active variant of the scoped node, so the designer models one thing only

@@ -545,6 +545,12 @@ namespace gladius::agent
         live << "CURRENT STATE (authoritative, most recent):\n"
              << "- Design phase: " << snapshot.designPhase << "\n";
 
+        if (!snapshot.goalSummary.empty())
+        {
+            live << "- User goal: "
+                 << capSection(snapshot.goalSummary, 1000, "get_design_summary");
+        }
+
         if (scoped)
         {
             live << "- Assigned component: " << snapshot.scopeNodeId << "\n";
@@ -553,6 +559,14 @@ namespace gladius::agent
                 live << "- Function namespace prefix: " << snapshot.namespacePrefix
                      << " (name every function you define '" << snapshot.namespacePrefix
                      << "' or '" << snapshot.namespacePrefix << "_<helper>')\n";
+            }
+            if (!snapshot.componentRequirementsSummary.empty())
+            {
+                live << "- Requirements this component must satisfy (AI-derived marks agent "
+                        "assumptions, not user statements):\n"
+                     << capSection(snapshot.componentRequirementsSummary,
+                                   2000,
+                                   "get_design_summary");
             }
             if (!snapshot.inheritedContract.empty())
             {

@@ -49,7 +49,8 @@ namespace gladius::design
 
         std::string addRequirement(std::string description,
                                    std::string category = "functional",
-                                   bool mandatory = true);
+                                   bool mandatory = true,
+                                   bool derivedByAi = false);
 
         bool updateRequirement(std::string const & id,
                                std::string description,

@@ -200,6 +200,10 @@ namespace gladius::design
         std::string description;
         std::string category = "functional";
         bool mandatory = true;
+        /// @brief True when an agent authored or derived this requirement, false for user input
+        /// @details Provenance only: it never changes gating, but the leaf agents and the user
+        ///          can tell an AI-derived constraint from something the user actually asked for.
+        bool derivedByAi = false;
     };
 
     struct Constraint

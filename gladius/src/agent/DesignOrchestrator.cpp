@@ -884,6 +884,30 @@ namespace gladius::agent
                   }
                   snap.subtreeSummary = m_graph.describeSubtree(task.nodeId);
                   snap.inheritedContract = m_graph.describeInheritedContract(task.nodeId);
+                  snap.goalSummary = m_graph.goal();
+                  if (auto const * scopedNode = m_graph.findNode(task.nodeId))
+                  {
+                      std::ostringstream requirementContext;
+                      for (auto const & requirementId : scopedNode->addressedRequirements)
+                      {
+                          auto const & requirements = m_graph.requirements();
+                          auto const requirementIt
+                            = std::find_if(requirements.begin(),
+                                           requirements.end(),
+                                           [&requirementId](design::Requirement const & requirement)
+                                           { return requirement.id == requirementId; });
+                          if (requirementIt == requirements.end())
+                          {
+                              continue;
+                          }
+                          requirementContext
+                            << "- " << requirementIt->id << " [" << requirementIt->category
+                            << (requirementIt->mandatory ? ", mandatory" : ", optional")
+                            << (requirementIt->derivedByAi ? ", AI-derived" : ", user-stated")
+                            << "]: " << requirementIt->description << "\n";
+                      }
+                      snap.componentRequirementsSummary = requirementContext.str();
+                  }
                   std::string selectedVariant;
                   if (auto const active = m_graph.activeConfiguration())
                   {

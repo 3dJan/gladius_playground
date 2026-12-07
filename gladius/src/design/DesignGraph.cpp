@@ -4,6 +4,7 @@
 #include "InterfaceCompliance.h"
 
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <sstream>
 
@@ -11,6 +12,47 @@ namespace gladius::design
 {
     namespace
     {
+        /// @brief Readable node id derived from a node name: lowercase ASCII, single underscores
+        /// @details "Brick Body Shell" becomes "brick_body_shell"; punctuation and non-ASCII bytes
+        ///          collapse into the separator. The length cap keeps ids usable in prompts and
+        ///          in `name_ID` function addressing.
+        [[nodiscard]] std::string slugifyNodeId(std::string const & name)
+        {
+            constexpr std::size_t MAX_NODE_ID_LENGTH = 48;
+            std::string slug;
+            slug.reserve(std::min(name.size(), MAX_NODE_ID_LENGTH));
+            bool lastWasSeparator = true;
+            for (unsigned char const c : name)
+            {
+                if (std::isalnum(c) != 0)
+                {
+                    // CamelCase becomes snake_case: "CableRoute" -> "cable_route".
+                    if (std::isupper(c) != 0 && !slug.empty() && slug.back() != '_'
+                        && (std::islower(static_cast<unsigned char>(slug.back())) != 0
+                            || std::isdigit(static_cast<unsigned char>(slug.back())) != 0))
+                    {
+                        slug.push_back('_');
+                    }
+                    slug.push_back(static_cast<char>(std::tolower(c)));
+                    lastWasSeparator = false;
+                }
+                else if (!lastWasSeparator)
+                {
+                    slug.push_back('_');
+                    lastWasSeparator = true;
+                }
+                if (slug.size() >= MAX_NODE_ID_LENGTH)
+                {
+                    break;
+                }
+            }
+            while (!slug.empty() && slug.back() == '_')
+            {
+                slug.pop_back();
+            }
+            return slug;
+        }
+
         /// @brief Serialize limits without a rule list (legacy "printabilityLimits" shape plus new keys)
         [[nodiscard]] nlohmann::json legacyLimitsJson(PrintabilityLimits const & limits)
         {
@@ -51,10 +93,15 @@ namespace gladius::design
 
     std::string DesignGraph::addRequirement(std::string description,
                                             std::string category,
-                                            bool mandatory)
+                                            bool mandatory,
+                                            bool derivedByAi)
     {
         std::string const id = "req_" + std::to_string(m_nextReqId++);
-        m_requirements.push_back(Requirement{id, std::move(description), std::move(category), mandatory});
+        m_requirements.push_back(Requirement{id,
+                                             std::move(description),
+                                             std::move(category),
+                                             mandatory,
+                                             derivedByAi});
         return id;
     }
 
@@ -147,7 +194,22 @@ namespace gladius::design
                                      std::string const & parentNodeId,
                                      std::vector<std::string> addressedRequirements)
     {
-        std::string const id = "node_" + std::to_string(m_nextNodeId++);
+        // The node id is the readable identity the agent and the user see in every tool call,
+        // so it is derived from the node name instead of a bare counter. Names can repeat or
+        // be empty, hence the numeric suffix and the fallback.
+        std::string base = slugifyNodeId(name);
+        if (base.empty())
+        {
+            base = "node_" + std::to_string(m_nextNodeId);
+        }
+        ++m_nextNodeId;
+        std::string id = base;
+        std::size_t suffix = 2;
+        while (m_nodes.find(id) != m_nodes.end())
+        {
+            id = base + "_" + std::to_string(suffix++);
+        }
+
         DesignNode node;
         node.id = id;
         node.type = type;
@@ -733,7 +795,11 @@ namespace gladius::design
         nlohmann::json reqs = nlohmann::json::array();
         for (auto const & r : m_requirements)
         {
-            reqs.push_back({{"id", r.id}, {"description", r.description}, {"category", r.category}, {"mandatory", r.mandatory}});
+            reqs.push_back({{"id", r.id},
+                            {"description", r.description},
+                            {"category", r.category},
+                            {"mandatory", r.mandatory},
+                            {"derivedByAi", r.derivedByAi}});
         }
 
         nlohmann::json nodesArr = nlohmann::json::array();
@@ -922,7 +988,8 @@ namespace gladius::design
                   r.value("id", ""),
                   r.value("description", ""),
                   r.value("category", "functional"),
-                  r.value("mandatory", true)});
+                  r.value("mandatory", true),
+                  r.value("derivedByAi", false)});
             }
         }
 

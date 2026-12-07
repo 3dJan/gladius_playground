@@ -257,7 +257,7 @@ namespace gladius::agent::tests
               else if (role == AgentRole::Librarian)
               {
                   librarianPrompt = prompt;
-                  harness.ctx.librarySelection["node_1"] = {
+                  harness.ctx.librarySelection["body"] = {
                     design::LibraryRef{"widgets", "gyroid_widget", "gyroid", {}, 24}};
               }
               return outcome;
@@ -281,7 +281,7 @@ namespace gladius::agent::tests
           std::find(roles.begin(), roles.end(), AgentRole::Decomposition);
         ASSERT_NE(decomposition, roles.end());
         EXPECT_LT(decomposition, librarian);
-        EXPECT_NE(librarianPrompt.find("node_1"), std::string::npos);
+        EXPECT_NE(librarianPrompt.find("body"), std::string::npos);
         EXPECT_NE(librarianPrompt.find("gyroid_widget"), std::string::npos);
         ASSERT_EQ(result.componentTasks.size(), 1u);
         ASSERT_EQ(result.componentTasks[0].libraryCandidates.size(), 1u);

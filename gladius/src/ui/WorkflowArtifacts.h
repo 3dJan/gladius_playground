@@ -128,6 +128,9 @@ namespace gladius::ui
             float descriptionWidth = 0.0f;
             float classX = 0.0f;
             float classWidth = 0.0f;
+            /// @brief Left edge of the provenance tag drawn in front of the class toggle
+            float provenanceX = 0.0f;
+            float provenanceWidth = 0.0f;
             float trailingX = 0.0f;
             float trailingWidth = 0.0f;
         };

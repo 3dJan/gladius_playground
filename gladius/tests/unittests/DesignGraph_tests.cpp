@@ -738,4 +738,52 @@ namespace gladius::design::tests
         EXPECT_DOUBLE_EQ(res["limits"]["minWallThicknessMm"].get<double>(),
                          unconstrained->limits.minWallThicknessMm);
     }
+
+    TEST(DesignGraph_NodeNaming, AddNode_DerivesReadableIdsAndSuffixesDuplicates)
+    {
+        // Arrange
+        DesignGraph graph;
+
+        // Act
+        auto const body = graph.addNode(DesignNodeType::Component, "Brick Body Shell");
+        auto const studs = graph.addNode(DesignNodeType::Function, "Stud Grid 4x8");
+        auto const camel = graph.addNode(DesignNodeType::Component, "CableRoute");
+        auto const duplicate = graph.addNode(DesignNodeType::Component, "Brick Body Shell");
+        auto const empty = graph.addNode(DesignNodeType::Component, "");
+
+        // Assert: ids carry the name, camel case becomes snake case, duplicates get a suffix
+        EXPECT_EQ(body, "brick_body_shell");
+        EXPECT_EQ(studs, "stud_grid_4x8");
+        EXPECT_EQ(camel, "cable_route");
+        EXPECT_EQ(duplicate, "brick_body_shell_2");
+        EXPECT_EQ(empty.rfind("node_", 0), 0u);
+        EXPECT_EQ(graph.findNode(body)->name, "Brick Body Shell");
+    }
+
+    TEST(DesignGraph_RequirementProvenance, RoundTrip_PreservesDerivedByAi)
+    {
+        // Arrange
+        DesignGraph graph;
+        auto const aiId = graph.addRequirement("assumed 0.1 mm clearance", "functional", true, true);
+        auto const userId = graph.addRequirement("user wants a matte finish", "aesthetic", false);
+
+        // Act
+        DesignGraph restored;
+        ASSERT_TRUE(restored.fromJson(graph.toJson()));
+
+        // Assert
+        auto const & requirements = restored.requirements();
+        auto const ai = std::find_if(
+          requirements.begin(),
+          requirements.end(),
+          [&](Requirement const & r) { return r.id == aiId; });
+        auto const user = std::find_if(
+          requirements.begin(),
+          requirements.end(),
+          [&](Requirement const & r) { return r.id == userId; });
+        ASSERT_NE(ai, requirements.end());
+        ASSERT_NE(user, requirements.end());
+        EXPECT_TRUE(ai->derivedByAi);
+        EXPECT_FALSE(user->derivedByAi);
+    }
 } // namespace gladius::design::tests

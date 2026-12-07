@@ -131,12 +131,15 @@ namespace gladius::ui
         columns.rowLeft = ImGui::GetCursorScreenPos().x;
         columns.rowRight = columns.rowLeft + ImGui::GetContentRegionAvail().x;
         columns.classWidth = ImGui::CalcTextSize("Required").x + style.FramePadding.x;
+        columns.provenanceWidth = ImGui::CalcTextSize("AI").x + style.ItemSpacing.x;
         columns.trailingWidth = ImGui::CalcTextSize(ICON_FA_TIMES).x + style.FramePadding.x * 2.f;
 
         columns.trailingX = columns.rowRight - columns.trailingWidth;
         columns.classX = columns.trailingX - style.ItemSpacing.x * 2.f - columns.classWidth;
+        columns.provenanceX = columns.classX - columns.provenanceWidth;
         columns.descriptionWidth
-          = std::max(40.f, columns.classX - style.ItemSpacing.x * 2.f - columns.rowLeft);
+          = std::max(40.f,
+                     columns.provenanceX - style.ItemSpacing.x * 2.f - columns.rowLeft);
         return columns;
     }
 
@@ -191,6 +194,16 @@ namespace gladius::ui
         bool const mandatory = !classToggle(columns, requirement.mandatory)
                              ? requirement.mandatory
                              : !requirement.mandatory;
+
+        if (requirement.derivedByAi)
+        {
+            sameLineAt(columns.provenanceX);
+            ImGui::TextDisabled("AI");
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Derived by the design agent, not stated by the user");
+            }
+        }
 
         sameLineAt(columns.trailingX);
         bool const removed = ImGui::SmallButton(ICON_FA_TIMES);
