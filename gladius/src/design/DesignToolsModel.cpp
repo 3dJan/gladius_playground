@@ -13,11 +13,17 @@
 #include "../nodes/Assembly.h"
 #include "../nodes/FunctionDeduplicator.h"
 #include "../nodes/GraphOptimizer.h"
+#include "../nodes/IssueList.h"
+#include "../nodes/Validator.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <typeindex>
 #include <vector>
@@ -251,6 +257,183 @@ namespace gladius::design::detail
             extras["deduplicatedReferences"] = result.updatedReferences;
             return extras;
         }
+
+        /// @brief Outcome of applying one snippet to the live assembly
+        struct AtomicSnippetApply
+        {
+            bool ok = false;
+            /// @brief Complete tool response when ok is false
+            nlohmann::json failure = nlohmann::json::object();
+            std::size_t appliedCount = 0;
+            std::vector<std::string> appliedNames;
+            nlohmann::json extras = nlohmann::json::object();
+            /// @brief Listing of the candidate program, used for cache fill and failure reports
+            std::string normalizedSnippet;
+        };
+
+        /**
+         * @brief Applies a snippet and validates the candidate before anything is published
+         * @details The assembly is snapshotted first. A parse, scope, sync or validation error
+         *          restores the snapshot, so a failed call is indistinguishable from never having
+         *          run: no duplicate functions, no invalid revision, no stale render state.
+         * @param inScope False when the naming check failed; the snippet is then parsed against a
+         *        throwaway copy so real syntax errors are still reported
+         * @param retryQualifiedCalls Retry once with mechanically qualified cross-function calls
+         * @param trackOwnedFunctionIds Record applied ids in the component scope
+         */
+        AtomicSnippetApply applySnippetAtomically(DesignToolContext & ctx,
+                                                  std::string const & snippet,
+                                                  bool inScope,
+                                                  std::string const & scopeError,
+                                                  bool retryQualifiedCalls,
+                                                  bool trackOwnedFunctionIds)
+        {
+            AtomicSnippetApply result;
+            auto const token = ctx.document->waitForAssemblyToken();
+            auto assembly = ctx.document->getAssembly();
+            nodes::Assembly const snapshot = *assembly;
+
+            ExpressionParser parser;
+            std::optional<nodes::Assembly> scopeTestAssembly;
+            nodes::Assembly & targetAssembly =
+              inScope ? *assembly : scopeTestAssembly.emplace(snapshot);
+
+            auto report = ProgramSnippetApplier::apply(snippet, targetAssembly, parser);
+            if (!report.failed.empty() && retryQualifiedCalls)
+            {
+                std::vector<std::string> messages;
+                messages.reserve(report.failed.size());
+                for (auto const & failure : report.failed)
+                {
+                    messages.push_back(failure.message);
+                }
+                std::string const qualified = autoQualifyCalls(snippet, messages);
+                if (qualified != snippet)
+                {
+                    targetAssembly = snapshot;
+                    report = ProgramSnippetApplier::apply(qualified, targetAssembly, parser);
+                }
+            }
+            if (!report.failed.empty())
+            {
+                *assembly = snapshot;
+                result.failure = buildSnippetFailureResponse(report, scopeError);
+                result.failure["rolledBack"] = true;
+                result.failure["candidateSnippet"] = snippet;
+                return result;
+            }
+            if (!inScope)
+            {
+                *assembly = snapshot;
+                result.failure = {{"success", false},
+                                  {"error", scopeError},
+                                  {"rolledBack", true},
+                                  {"candidateSnippet", snippet}};
+                return result;
+            }
+
+            for (auto & [functionId, functionModel] : targetAssembly.getFunctions())
+            {
+                if (functionModel)
+                {
+                    (void) nodes::GraphOptimizer::optimize(*functionModel);
+                }
+            }
+            result.appliedCount = report.parsed.size();
+            result.extras = applyReportExtras(report);
+            for (auto const & parsed : report.parsed)
+            {
+                result.appliedNames.push_back(parsed.displayName);
+                if (trackOwnedFunctionIds && ctx.componentScope.has_value()
+                    && parsed.resourceId != 0)
+                {
+                    auto & owned = ctx.componentScope->ownedFunctionIds;
+                    if (std::find(owned.begin(), owned.end(), parsed.resourceId) == owned.end())
+                    {
+                        owned.push_back(parsed.resourceId);
+                    }
+                }
+            }
+            auto const dedupExtras = deduplicateScopedFunctions(ctx, targetAssembly);
+            for (auto const & [key, value] : dedupExtras.items())
+            {
+                result.extras[key] = value;
+            }
+            result.normalizedSnippet =
+              ExpressionToGraphConverter::convertProgramToSnippet(targetAssembly);
+
+            std::optional<std::string> syncError;
+            try
+            {
+                targetAssembly.updateInputsAndOutputs();
+            }
+            catch (std::exception const & ex)
+            {
+                syncError = ex.what();
+            }
+
+            ctx.document->markValidationDirty();
+            nlohmann::json validation = nlohmann::json::object();
+            bool const invalid = attachProgramValidationIfInvalid(ctx.document, validation);
+            if (!invalid && !syncError.has_value())
+            {
+                result.ok = true;
+                return result;
+            }
+
+            // The candidate is rejected: restore the last valid state and revalidate it so the
+            // document's issue list describes the restored program, not the rejected one.
+            *assembly = snapshot;
+            ctx.document->markValidationDirty();
+            (void) ctx.document->validateAssemblyIfDirty(nodes::ValidationContext::Interactive);
+
+            if (invalid)
+            {
+                validation["success"] = false;
+                validation["error"] = validation.value("validationSummary",
+                                                       std::string{"Invalid program"});
+                validation["appliedFunctions"] = result.appliedCount;
+                validation["appliedNames"] = result.appliedNames;
+
+                std::string signature;
+                if (validation.contains("validationErrors"))
+                {
+                    for (auto const & issue : validation["validationErrors"])
+                    {
+                        signature += issue.value("type", std::string{}) + '|'
+                                   + issue.value("model", std::string{}) + '|'
+                                   + issue.value("node", std::string{}) + '|'
+                                   + issue.value("parameter", std::string{}) + '\n';
+                    }
+                }
+                if (!signature.empty())
+                {
+                    std::size_t const repeats = ++ctx.validationErrorCounts[signature];
+                    if (repeats >= 2)
+                    {
+                        validation["repeatValidationErrorCount"] = repeats;
+                        validation["repeatHint"] =
+                          "This exact validation error has now been reported "
+                          + std::to_string(repeats)
+                          + " times. Re-applying the same shape cannot fix it: inspect the "
+                            "function, change the construction, or restore a checkpoint.";
+                    }
+                }
+            }
+            else
+            {
+                validation = {{"success", false},
+                              {"error", *syncError},
+                              {"programValid", false}};
+            }
+            validation["rolledBack"] = true;
+            validation["candidateSnippet"] = result.normalizedSnippet;
+            validation["hint"] =
+              "The snippet was rolled back and the program is unchanged. Fix the reported "
+              "issues before re-applying.";
+            result.failure = std::move(validation);
+            return result;
+        }
     } // namespace
 
     void registerDesignModelTools(tools::ToolRegistry & registry, DesignToolContext & ctx)
@@ -366,14 +549,61 @@ namespace gladius::design::detail
                   return {{"success", false}, {"error", "No active document assembly"}};
               }
               std::string const id = args.value("checkpointId", "");
-              auto const assemblyToken = ctx.document->waitForAssemblyToken();
-              bool const ok = ctx.checkpoints.restoreCheckpoint(id, *ctx.document->getAssembly());
-              if (ok)
+              nlohmann::json diff = nlohmann::json::object();
+              bool ok = false;
               {
-                  ctx.cache.invalidate();
+                  auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                  diff = ctx.checkpoints.compareCheckpoint(id, *ctx.document->getAssembly());
+                  ok = ctx.checkpoints.restoreCheckpoint(id, *ctx.document->getAssembly());
               }
-              return ok ? nlohmann::json{{"success", true}, {"checkpointId", id}}
-                        : nlohmann::json{{"success", false}, {"error", "Unknown checkpointId: " + id}};
+              nlohmann::json res = ok
+                                     ? nlohmann::json{{"success", true}, {"checkpointId", id}}
+                                     : nlohmann::json{{"success", false},
+                                                      {"error", "Unknown checkpointId: " + id}};
+              if (!ok)
+              {
+                  return res;
+              }
+              // A restored assembly is only useful once the document renders it again.
+              ctx.cache.invalidate();
+              ctx.document->update3mfModel();
+              ctx.document->rebuildResourceDependencyGraph();
+              ctx.document->refreshModelBlocking();
+              ctx.document->markFileAsChanged();
+              ctx.document->signalStructuralEdit();
+              if (ctx.onDocumentModified)
+              {
+                  ctx.onDocumentModified();
+              }
+              if (diff.value("success", false))
+              {
+                  res["diff"] = std::move(diff);
+              }
+              return res;
+          });
+
+        registry.registerSyncTool(
+          {"list_checkpoints",
+           "List saved assembly checkpoints so the last valid state can be restored by id.",
+           {{"type", "object"}, {"properties", nlohmann::json::object()}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const &) -> nlohmann::json
+          {
+              nlohmann::json items = nlohmann::json::array();
+              for (auto const & checkpoint : ctx.checkpoints.listCheckpoints())
+              {
+                  items.push_back(
+                    {{"checkpointId", checkpoint.id},
+                     {"label", checkpoint.label},
+                     {"level", checkpoint.level},
+                     {"functionCount", checkpoint.functionCount},
+                     {"hasPreview", !checkpoint.previewPng.empty()},
+                     {"userFeedback", checkpoint.userFeedback},
+                     {"createdAt",
+                      static_cast<std::int64_t>(
+                        std::chrono::system_clock::to_time_t(checkpoint.createdAt))}});
+              }
+              return {{"success", true}, {"checkpoints", std::move(items)}};
           });
 
         registry.registerSyncTool(
@@ -757,78 +987,14 @@ namespace gladius::design::detail
               std::string scopeError;
               bool const inScope = checkComponentScope(ctx, snippet, scopeError);
               std::string const scopedSnippet = normalizeScopedSnippet(ctx, snippet);
+              auto const applied =
+                applySnippetAtomically(ctx, scopedSnippet, inScope, scopeError, true, true);
+              if (!applied.ok)
+              {
+                  return applied.failure;
+              }
               try
               {
-                  std::string normalizedSnippet;
-                  std::size_t appliedCount = 0;
-                  std::vector<std::string> appliedNames;
-                  nlohmann::json reportExtras = nlohmann::json::object();
-                  {
-                      auto const token = ctx.document->waitForAssemblyToken();
-                      auto assembly = ctx.document->getAssembly();
-                      ExpressionParser parser;
-                      // If the naming check failed, still parse against a throwaway copy so
-                      // real syntax/type/connection errors are never hidden behind it.
-                      std::optional<nodes::Assembly> scopeTestAssembly;
-                      nodes::Assembly & targetAssembly =
-                        inScope ? *assembly : scopeTestAssembly.emplace(*assembly);
-                      auto report =
-                        ProgramSnippetApplier::apply(scopedSnippet, targetAssembly, parser);
-                      if (!report.failed.empty())
-                      {
-                          // A call written without its id is a mechanical mistake; qualify it and
-                          // retry once instead of spending a model turn on the error.
-                          std::vector<std::string> messages;
-                          messages.reserve(report.failed.size());
-                          for (auto const & f : report.failed)
-                          {
-                              messages.push_back(f.message);
-                          }
-                          std::string const qualified = autoQualifyCalls(scopedSnippet, messages);
-                          if (qualified != scopedSnippet)
-                          {
-                              report =
-                                ProgramSnippetApplier::apply(qualified, targetAssembly, parser);
-                          }
-                      }
-                      if (!report.failed.empty())
-                      {
-                          return buildSnippetFailureResponse(report, scopeError);
-                      }
-                      if (!inScope)
-                      {
-                          return {{"success", false}, {"error", scopeError}};
-                      }
-                      for (auto & [fid, funcModel] : assembly->getFunctions())
-                      {
-                          if (funcModel)
-                          {
-                              (void)nodes::GraphOptimizer::optimize(*funcModel);
-                          }
-                      }
-                      appliedCount = report.parsed.size();
-                      reportExtras = applyReportExtras(report);
-                      for (auto const & parsed : report.parsed)
-                      {
-                          appliedNames.push_back(parsed.displayName);
-                          if (ctx.componentScope.has_value() && parsed.resourceId != 0)
-                          {
-                              auto & owned = ctx.componentScope->ownedFunctionIds;
-                              if (std::find(owned.begin(), owned.end(), parsed.resourceId)
-                                  == owned.end())
-                              {
-                                  owned.push_back(parsed.resourceId);
-                              }
-                          }
-                      }
-                      auto dedupExtras = deduplicateScopedFunctions(ctx, *assembly);
-                      for (auto const & [key, value] : dedupExtras.items())
-                      {
-                          reportExtras[key] = value;
-                      }
-                      normalizedSnippet =
-                        ExpressionToGraphConverter::convertProgramToSnippet(*assembly);
-                  }
                   auto const logger = ctx.document->getSharedLogger();
                   std::size_t const prevLogSize = logger ? logger->size() : 0u;
 
@@ -863,8 +1029,8 @@ namespace gladius::design::detail
                         {"success", false},
                         {"error", errors.front()},
                         {"errors", errors},
-                        {"appliedFunctions", appliedCount},
-                        {"appliedNames", appliedNames}};
+                        {"appliedFunctions", applied.appliedCount},
+                        {"appliedNames", applied.appliedNames}};
                       (void) attachProgramValidationIfInvalid(ctx.document, err);
                       return err;
                   }
@@ -873,8 +1039,8 @@ namespace gladius::design::detail
                   {
                       validationResp["success"] = false;
                       validationResp["error"] = validationResp["validationSummary"];
-                      validationResp["appliedFunctions"] = appliedCount;
-                      validationResp["appliedNames"] = appliedNames;
+                      validationResp["appliedFunctions"] = applied.appliedCount;
+                      validationResp["appliedNames"] = applied.appliedNames;
                       validationResp["hint"] =
                         "The snippet parsed, but the resulting graph has validation errors "
                         "(such as unconnected inputs or type mismatches). Fix the reported "
@@ -885,9 +1051,9 @@ namespace gladius::design::detail
                   // would sit in history and be re-prefilled for every later turn.
                   notifyDesignStateChanged(ctx, DesignPhase::DevelopComponents);
                   nlohmann::json res = {{"success", true},
-                                        {"appliedFunctions", appliedCount},
-                                        {"appliedNames", appliedNames}};
-                  for (auto const & [key, value] : reportExtras.items())
+                                        {"appliedFunctions", applied.appliedCount},
+                                        {"appliedNames", applied.appliedNames}};
+                  for (auto const & [key, value] : applied.extras.items())
                   {
                       res[key] = value;
                   }
@@ -897,6 +1063,97 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", ex.what()}};
               }
+          });
+
+        registry.registerSyncTool(
+          {"validate_program_snippet",
+           "Dry-run a program snippet and report parse, scope and graph validation errors "
+           "without changing the document.",
+           {{"type", "object"},
+            {"required", {"snippet"}},
+            {"properties", {{"snippet", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document || !ctx.document->getAssembly())
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              std::string const snippet = args.value("snippet", "");
+              if (snippet.empty())
+              {
+                  return {{"success", false}, {"error", "snippet is required"}};
+              }
+              std::string scopeError;
+              bool const inScope = checkComponentScope(ctx, snippet, scopeError);
+              std::string const scopedSnippet = normalizeScopedSnippet(ctx, snippet);
+
+              auto const token = ctx.document->waitForAssemblyToken();
+              nodes::Assembly candidate = *ctx.document->getAssembly();
+              ExpressionParser parser;
+              auto report = ProgramSnippetApplier::apply(scopedSnippet, candidate, parser);
+              if (!report.failed.empty())
+              {
+                  std::vector<std::string> messages;
+                  messages.reserve(report.failed.size());
+                  for (auto const & failure : report.failed)
+                  {
+                      messages.push_back(failure.message);
+                  }
+                  std::string const qualified = autoQualifyCalls(scopedSnippet, messages);
+                  if (qualified != scopedSnippet)
+                  {
+                      candidate = *ctx.document->getAssembly();
+                      report = ProgramSnippetApplier::apply(qualified, candidate, parser);
+                  }
+              }
+              if (!report.failed.empty())
+              {
+                  auto res = buildSnippetFailureResponse(report, scopeError);
+                  res["dryRun"] = true;
+                  return res;
+              }
+              if (!inScope)
+              {
+                  return {{"success", false}, {"error", scopeError}, {"dryRun", true}};
+              }
+              for (auto & [functionId, functionModel] : candidate.getFunctions())
+              {
+                  if (functionModel)
+                  {
+                      (void) nodes::GraphOptimizer::optimize(*functionModel);
+                  }
+              }
+
+              nlohmann::json res = {{"dryRun", true},
+                                    {"appliedFunctions", report.parsed.size()}};
+              std::optional<std::string> syncError;
+              try
+              {
+                  candidate.updateInputsAndOutputs();
+              }
+              catch (std::exception const & ex)
+              {
+                  syncError = ex.what();
+              }
+              nodes::Validator validator;
+              nodes::IssueList issues;
+              bool const valid = validator.validate(candidate, issues);
+              bool const invalid = appendProgramValidation(issues, res);
+              if (invalid)
+              {
+                  res["success"] = false;
+                  res["error"] = res["validationSummary"];
+                  res["candidateSnippet"] =
+                    ExpressionToGraphConverter::convertProgramToSnippet(candidate);
+                  return res;
+              }
+              if (syncError.has_value())
+              {
+                  return {{"success", false}, {"error", *syncError}, {"dryRun", true}};
+              }
+              res["success"] = valid;
+              return res;
           });
 
         design::registerCoroutineTool(registry,
@@ -967,51 +1224,14 @@ namespace gladius::design::detail
                   co_return {{"success", false}, {"error", "No non-empty snippets provided"}};
               }
 
+              auto const applied = applySnippetAtomically(
+                ctx, combined, scopeError.empty(), scopeError, false, false);
+              if (!applied.ok)
+              {
+                  co_return applied.failure;
+              }
               try
               {
-                  std::string normalizedSnippet;
-                  std::size_t appliedCount = 0;
-                  std::vector<std::string> appliedNames;
-                  nlohmann::json reportExtras = nlohmann::json::object();
-                  {
-                      auto const token = ctx.document->waitForAssemblyToken();
-                      auto assembly = ctx.document->getAssembly();
-                      ExpressionParser parser;
-                      std::optional<nodes::Assembly> scopeTestAssembly;
-                      nodes::Assembly & targetAssembly =
-                        scopeError.empty() ? *assembly : scopeTestAssembly.emplace(*assembly);
-                      auto const report =
-                        ProgramSnippetApplier::apply(combined, targetAssembly, parser);
-                      if (!report.failed.empty())
-                      {
-                          co_return buildSnippetFailureResponse(report, scopeError);
-                      }
-                      if (!scopeError.empty())
-                      {
-                          co_return {{"success", false}, {"error", scopeError}};
-                      }
-                      for (auto & [fid, funcModel] : assembly->getFunctions())
-                      {
-                          if (funcModel)
-                          {
-                              (void) nodes::GraphOptimizer::optimize(*funcModel);
-                          }
-                      }
-                      appliedCount = report.parsed.size();
-                      reportExtras = applyReportExtras(report);
-                      for (auto const & parsed : report.parsed)
-                      {
-                          appliedNames.push_back(parsed.displayName);
-                      }
-                      auto dedupExtras = deduplicateScopedFunctions(ctx, *assembly);
-                      for (auto const & [key, value] : dedupExtras.items())
-                      {
-                          reportExtras[key] = value;
-                      }
-                      normalizedSnippet =
-                        ExpressionToGraphConverter::convertProgramToSnippet(*assembly);
-                  }
-
                   auto const logger = ctx.document->getSharedLogger();
                   std::size_t const prevLogSize = logger ? logger->size() : 0u;
 
@@ -1105,7 +1325,7 @@ namespace gladius::design::detail
                   ctx.document->signalStructuralEdit();
                   ctx.cache.invalidate();
                   ctx.cache.cachedSnippetRevision = ctx.cache.assemblyRevision;
-                  ctx.cache.cachedProgramSnippet = normalizedSnippet;
+                  ctx.cache.cachedProgramSnippet = applied.normalizedSnippet;
                   if (ctx.onDocumentModified)
                   {
                       ctx.onDocumentModified();
@@ -1131,8 +1351,8 @@ namespace gladius::design::detail
                         {"success", false},
                         {"error", errors.front()},
                         {"errors", errors},
-                        {"appliedFunctions", appliedCount},
-                        {"appliedNames", appliedNames}};
+                        {"appliedFunctions", applied.appliedCount},
+                        {"appliedNames", applied.appliedNames}};
                       (void) attachProgramValidationIfInvalid(ctx.document, err);
                       co_return err;
                   }
@@ -1141,8 +1361,8 @@ namespace gladius::design::detail
                   {
                       validationResp["success"] = false;
                       validationResp["error"] = validationResp["validationSummary"];
-                      validationResp["appliedFunctions"] = appliedCount;
-                      validationResp["appliedNames"] = appliedNames;
+                      validationResp["appliedFunctions"] = applied.appliedCount;
+                      validationResp["appliedNames"] = applied.appliedNames;
                       validationResp["hint"] =
                         "The snippets parsed, but the resulting graph has validation errors "
                         "(such as unconnected inputs or type mismatches). Fix the reported "
@@ -1152,9 +1372,9 @@ namespace gladius::design::detail
 
                   notifyDesignStateChanged(ctx, DesignPhase::DevelopComponents);
                   nlohmann::json res = {{"success", true},
-                                        {"appliedFunctions", appliedCount},
-                                        {"appliedNames", appliedNames}};
-                  for (auto const & [key, value] : reportExtras.items())
+                                        {"appliedFunctions", applied.appliedCount},
+                                        {"appliedNames", applied.appliedNames}};
+                  for (auto const & [key, value] : applied.extras.items())
                   {
                       res[key] = value;
                   }

@@ -1223,7 +1223,11 @@ namespace gladius::design::detail
         {
             return false;
         }
+        return appendProgramValidation(issueList, response);
+    }
 
+    bool appendProgramValidation(nodes::IssueList const & issueList, nlohmann::json & response)
+    {
         auto const issues = issueList.getAll();
         nlohmann::json errorArray = nlohmann::json::array();
         std::ostringstream summary;

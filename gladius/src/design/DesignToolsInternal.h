@@ -19,6 +19,7 @@
 namespace gladius::nodes
 {
     class Assembly;
+    class IssueList;
 }
 
 namespace gladius::design::detail
@@ -230,6 +231,14 @@ namespace gladius::design::detail
      * @return True when the program has validation errors (and `response` was annotated).
      */
     bool attachProgramValidationIfInvalid(Document * document, nlohmann::json & response);
+
+    /**
+     * @brief Appends a structured validation summary for an issue list to a response.
+     * @details Shared by the document-based check above and by dry-run validation, which has a
+     *          candidate issue list but must not touch the live document.
+     * @return True when the issue list has at least one error (and `response` was annotated).
+     */
+    bool appendProgramValidation(nodes::IssueList const & issueList, nlohmann::json & response);
 
     /**
      * @brief True when a plane (origin + normal) does not intersect an axis-aligned box.

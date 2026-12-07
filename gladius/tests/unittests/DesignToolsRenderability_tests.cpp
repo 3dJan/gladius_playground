@@ -592,6 +592,159 @@ namespace gladius::design::tests
         }
     }
 
+    TEST(SetProgramSnippet_InvalidProgram, ToolCall_RollsBackAndReportsCandidate)
+    {
+        // Arrange: a pre-existing unconnected node keeps the whole program invalid
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        auto const brokenId = harness.addShapeFunction("broken_fn", 60);
+        auto brokenModel = harness.document->getAssembly()->findModel(brokenId);
+        ASSERT_NE(brokenModel, nullptr);
+        auto * brokenNode = brokenModel->create<nodes::Addition>();
+        ASSERT_NE(brokenNode, nullptr);
+        auto * endNode = brokenModel->getEndNode();
+        ASSERT_NE(endNode, nullptr);
+        // Keep the half-connected node on the output path: the snippet tool optimizes every
+        // function, and a dead node would simply be pruned instead of failing validation.
+        ASSERT_TRUE(brokenModel->addLink(
+          brokenNode->getResultOutputPort().getId(),
+          endNode->parameter().at(nodes::FieldNames::Shape).getId()));
+        brokenModel->updateGraphAndOrderIfNeeded();
+        harness.document->markValidationDirty();
+        ASSERT_EQ(harness.document->getAssembly()->findModel(61), nullptr);
+
+        // Act: an otherwise valid new function is applied to an invalid program
+        auto const result = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: fresh_fn (ID: 61)\n"
+            "float fresh_fn_61(vec3 pos) {\n"
+            "  return length(pos) - 1.0;\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: rejected before publishing, so nothing from the snippet survives
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_TRUE(result.value("rolledBack", false)) << result.dump();
+        EXPECT_NE(result.value("error", "").find("MissingConnection"), std::string::npos)
+          << result.dump();
+        EXPECT_TRUE(result.contains("candidateSnippet")) << result.dump();
+        auto const assembly = harness.document->getAssembly();
+        EXPECT_EQ(assembly->findModel(61), nullptr);
+        EXPECT_NE(assembly->findModel(brokenId), nullptr);
+
+        // Act: the same rejected candidate again
+        auto const again = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: fresh_fn (ID: 61)\n"
+            "float fresh_fn_61(vec3 pos) {\n"
+            "  return length(pos) - 1.0;\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: the repeated error is called out instead of being silently retried
+        EXPECT_FALSE(again.value("success", true)) << again.dump();
+        EXPECT_GE(again.value("repeatValidationErrorCount", 0u), 2u) << again.dump();
+        EXPECT_TRUE(again.contains("repeatHint")) << again.dump();
+    }
+
+    TEST(SetProgramSnippet_ParseError, ToolCall_RollsBackAndKeepsGraph)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+        ASSERT_EQ(harness.document->getAssembly()->findModel(61), nullptr);
+        auto const functionCount = harness.document->getAssembly()->getFunctions().size();
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: fresh_fn (ID: 61)\n"
+            "float fresh_fn_61(vec3 pos) {\n"
+            "  return unknown_helper(pos);\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: the partial application is discarded
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_TRUE(result.value("rolledBack", false)) << result.dump();
+        EXPECT_EQ(harness.document->getAssembly()->findModel(61), nullptr);
+        EXPECT_EQ(harness.document->getAssembly()->getFunctions().size(), functionCount);
+    }
+
+    TEST(ValidateProgramSnippet_ValidSnippet, ToolCall_ReportsWithoutMutation)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+        auto const functionCount = harness.document->getAssembly()->getFunctions().size();
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "validate_program_snippet",
+          {{"snippet",
+            "// Function: dry_fn (ID: 62)\n"
+            "float dry_fn_62(vec3 pos) {\n"
+            "  return length(pos) - 1.0;\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: the dry run answers without adding anything
+        EXPECT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_TRUE(result.value("dryRun", false)) << result.dump();
+        EXPECT_EQ(harness.document->getAssembly()->findModel(62), nullptr);
+        EXPECT_EQ(harness.document->getAssembly()->getFunctions().size(), functionCount);
+    }
+
+    TEST(CheckpointTools_Restore, ToolCall_PublishesRestoredAssemblyAndReturnsDiff)
+    {
+        // Arrange: a known good state, then a mutation on top of it
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+        auto const keptId = harness.addShapeFunction("kept_fn", 70);
+        ASSERT_NE(harness.document->getAssembly()->findModel(keptId), nullptr);
+        std::string const checkpointId = harness.checkpoints.createCheckpoint(
+          "valid state", 0, *harness.document->getAssembly());
+        auto const applied = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: temp_fn (ID: 71)\n"
+            "float temp_fn_71(vec3 pos) {\n"
+            "  return length(pos) - 2.0;\n"
+            "}"}},
+          harness.cancellation);
+        ASSERT_TRUE(applied.value("success", false)) << applied.dump();
+        ASSERT_NE(harness.document->getAssembly()->findModel(71), nullptr);
+
+        // Act
+        auto const restored = harness.executor.executeSync(
+          "restore_checkpoint", {{"checkpointId", checkpointId}}, harness.cancellation);
+
+        // Assert: the restored assembly is live and the diff names what changed
+        EXPECT_TRUE(restored.value("success", false)) << restored.dump();
+        EXPECT_TRUE(restored.contains("diff")) << restored.dump();
+        EXPECT_EQ(harness.document->getAssembly()->findModel(71), nullptr);
+        EXPECT_NE(harness.document->getAssembly()->findModel(keptId), nullptr);
+    }
+
+    TEST(CheckpointTools_List, ToolCall_ReturnsCreatedCheckpoints)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+        (void) harness.checkpoints.createCheckpoint("first", 0, *harness.document->getAssembly());
+
+        // Act
+        auto const result =
+          harness.executor.executeSync("list_checkpoints", {}, harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        ASSERT_EQ(result["checkpoints"].size(), 1u) << result.dump();
+        EXPECT_EQ(result["checkpoints"][0]["label"], "first");
+    }
+
     TEST(PlaneMissesBox, PlaneThroughBox_ReturnsFalse)
     {
         EXPECT_FALSE(design::detail::planeMissesBox({0.0f, 0.0f, 0.0f},

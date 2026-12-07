@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
@@ -243,6 +244,8 @@ namespace gladius::design
         PreviewGuard previewGuard;
         /// @brief Decision written by `report_iteration_decision` during a product-owner review
         IterationDecision * iterationDecision = nullptr;
+        /// @brief Identical validation-error signatures seen this run, for repeated-retry hints
+        std::map<std::string, std::size_t> validationErrorCounts;
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools
