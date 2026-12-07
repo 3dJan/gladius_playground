@@ -513,7 +513,14 @@ namespace gladius::agent
         req.tools = registry.definitions();
         // The system prompt and the tool schemas occupy a large fixed part of every request that
         // pruning can never reclaim, so the history is measured against what is left of the budget.
-        std::size_t const fixedBytes = req.systemPrompt.size() + toolSchemaBytes(req.tools);
+        std::size_t liveBytes = 0;
+        if (appendLiveContext)
+        {
+            // Measured up front: the live block is the one message no prune may drop, so leaving it
+            // out of the budget would promise a size the request cannot actually keep.
+            liveBytes = buildLiveContext(snapshot, privacy).size();
+        }
+        std::size_t const fixedBytes = req.systemPrompt.size() + toolSchemaBytes(req.tools) + liveBytes;
         req.messages = filterHistory(conversation, privacy, stats, fixedBytes);
         // Providers need to know where the conversation ends: any trailing ephemeral block is
         // regenerated every turn, so a cache breakpoint must never be placed on it.
@@ -524,16 +531,12 @@ namespace gladius::agent
             stats->payloadBytes = fixedBytes + requestBytes(req.messages);
         }
 
-        if (appendLiveContext)
+        if (appendLiveContext && liveBytes > 0)
         {
-            std::string live = buildLiveContext(snapshot, privacy);
-            if (!live.empty())
-            {
-                Message liveMessage;
-                liveMessage.role = MessageRole::User;
-                liveMessage.parts.push_back(TextContent{std::move(live)});
-                req.messages.push_back(std::move(liveMessage));
-            }
+            Message liveMessage;
+            liveMessage.role = MessageRole::User;
+            liveMessage.parts.push_back(TextContent{buildLiveContext(snapshot, privacy)});
+            req.messages.push_back(std::move(liveMessage));
         }
 
         return req;
