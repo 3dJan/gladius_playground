@@ -486,6 +486,61 @@ namespace gladius::agent::tests
         EXPECT_NE(foreign.find("node_1_leaf_studs (ID: "), std::string::npos);
     }
 
+    TEST(NormalizeScopedSnippet, DuplicateHeadersAndStaleCalls_AllPointAtSurvivingId)
+    {
+        // Arrange: one existing namespaced function
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        ExpressionParser parser;
+        auto const applied = ProgramSnippetApplier::apply(
+          "// Function: node_1_leaf_body (ID: 220)\n"
+          "float node_1_leaf_body_220(vec3 pos) {\n  return length(pos) - 3.0;\n}\n",
+          *targetDoc.getAssembly(),
+          parser);
+        ASSERT_TRUE(applied.failed.empty()) << applied.failed.front().message;
+
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        design::TodoStore todos;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      tx,
+                                      checkpoints,
+                                      &targetDoc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      nullptr,
+                                      false,
+                                      0};
+        design::ComponentScope scope;
+        scope.nodeId = "node_1";
+        scope.namespacePrefix = "node_1_leaf";
+        ctx.componentScope = scope;
+
+        // Act: the snippet defines the same name twice under guessed ids and calls a stale one
+        std::string const normalized = design::detail::normalizeScopedSnippet(
+          ctx,
+          "// Function: node_1_leaf_body (ID: 300)\n"
+          "float node_1_leaf_body_300(vec3 pos) {\n  return node_1_leaf_body_999(pos);\n}\n"
+          "// Function: node_1_leaf_body (ID: 301)\n"
+          "float node_1_leaf_body_301(vec3 pos) {\n  return length(pos) - 2.0;\n}\n");
+
+        // Assert: every header and call now names the one surviving function
+        EXPECT_EQ(normalized.find("_300"), std::string::npos) << normalized;
+        EXPECT_EQ(normalized.find("_301"), std::string::npos) << normalized;
+        EXPECT_EQ(normalized.find("_999"), std::string::npos) << normalized;
+        EXPECT_NE(normalized.find("node_1_leaf_body_220(vec3 pos)"), std::string::npos);
+        EXPECT_NE(normalized.find("node_1_leaf_body_220(pos)"), std::string::npos);
+    }
+
     TEST(PreviewRestore, RootFunctionRoundTrips)
     {
         // Arrange

@@ -623,21 +623,23 @@ namespace gladius::design::detail
                     agent_tool_output::filterProgramListing(snippet, wanted);
                   if (filtered.empty())
                   {
-                      std::vector<std::string> const available =
-                        agent_tool_output::programFunctionNames(snippet);
+                      std::vector<std::string> const entries =
+                        agent_tool_output::programFunctionEntries(snippet);
                       std::string names;
-                      for (auto const & name : available)
+                      for (auto const & entry : entries)
                       {
                           if (!names.empty())
                           {
                               names += ", ";
                           }
-                          names += name;
+                          names += entry;
                       }
                       return {{"success", false},
-                              {"error", "No function matched the requested names. Available: "
-                                        + (names.empty() ? std::string("<none>") : names)},
-                              {"availableFunctions", available}};
+                              {"error",
+                               "No function matched the requested names. Available (pass the "
+                               "name, or name_ID for one duplicate): "
+                                 + (names.empty() ? std::string("<none>") : names)},
+                              {"availableFunctions", entries}};
                   }
                   nlohmann::json res = {{"success", true}, {"snippet", filtered}};
                   (void) attachProgramValidationIfInvalid(ctx.document, res);

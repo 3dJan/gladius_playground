@@ -1899,6 +1899,35 @@ namespace gladius::tests
         EXPECT_GT(decomposeCount, 0);
     }
 
+    TEST_F(SnippetToGraphTest, ConvertLocalVec3Alias_ComponentAccess_CreatesDecomposeNode)
+    {
+        // Arrange: a local alias of a vector argument, as the brick snippets wrote it
+        std::vector<FunctionArgument> args = {{"pos", ArgumentType::Vector}};
+        std::string snippet = "vec3 p = pos;\nfloat x = p.x + 12.0;\nreturn x;";
+
+        // Act
+        auto result = ExpressionToGraphConverter::convertSnippetToGraph(
+          snippet, *m_model, *m_parser, args, FunctionOutput::defaultOutput());
+
+        // Assert: the alias resolves to the argument's port instead of failing the parse
+        EXPECT_NE(result, 0);
+        auto decomposeCount =
+          gladius_tests::helper::countNumberOfNodesOfType<nodes::DecomposeVector>(*m_model);
+        EXPECT_GT(decomposeCount, 0);
+    }
+
+    TEST_F(SnippetToGraphTest, ConvertLocalScalarAlias_ComponentAccess_Throws)
+    {
+        // Arrange: component access is meaningless on a scalar alias
+        std::vector<FunctionArgument> args = {{"size", ArgumentType::Scalar}};
+        std::string snippet = "float s = size;\nreturn s.x;";
+
+        // Act & Assert
+        EXPECT_THROW(ExpressionToGraphConverter::convertSnippetToGraph(
+                       snippet, *m_model, *m_parser, args, FunctionOutput::defaultOutput()),
+                     std::runtime_error);
+    }
+
     TEST_F(SnippetToGraphTest, ConvertIfStatement_SimpleCondition_CreatesSelectNode)
     {
         std::vector<FunctionArgument> args = {{"x", ArgumentType::Scalar}};

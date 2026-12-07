@@ -2169,13 +2169,17 @@ namespace gladius
         // For Begin nodes, we need to verify the argument is actually a vector type
         if (isBeginNode)
         {
-            // Check if this argument was registered as a vector argument
-            auto argIt = s_beginNodeArguments.find(argName);
-            if (argIt == s_beginNodeArguments.end())
+            // An alias assigned from an argument (`vec3 p = pos;`) is registered in the
+            // snippet-to-port map, so resolve the real Begin port before typing the access.
+            std::string portName = argName;
+            if (auto const portIt = s_argSnippetToPortName.find(argName);
+                portIt != s_argSnippetToPortName.end())
             {
-                return 0; // Argument not found in Begin node arguments
+                portName = portIt->second;
             }
-            if (argIt->second != ArgumentType::Vector)
+            auto const * port = argNode->findOutputPort(portName);
+            if (port == nullptr ||
+                port->getTypeIndex() != std::type_index(typeid(nodes::float3)))
             {
                 return 0; // Argument is not a vector type, component access not allowed
             }

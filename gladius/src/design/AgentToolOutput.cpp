@@ -118,6 +118,29 @@ namespace gladius::design::agent_tool_output
             name.erase(name.find_last_not_of(" \t") + 1);
             return name;
         }
+
+        /// @brief Resource id taken from a block's header line, 0 when it has none
+        [[nodiscard]] unsigned headerId(std::string const & block)
+        {
+            auto const start = block.find("(ID:");
+            if (start == std::string::npos)
+            {
+                return 0;
+            }
+            auto const close = block.find(')', start);
+            std::string const digits =
+              block.substr(start + 4,
+                           close == std::string::npos ? std::string::npos
+                                                     : close - (start + 4));
+            try
+            {
+                return static_cast<unsigned>(std::stoul(digits));
+            }
+            catch (std::exception const &)
+            {
+                return 0;
+            }
+        }
     } // namespace
 
     nlohmann::json compactDesignGraph(nlohmann::json graph)
@@ -202,7 +225,14 @@ namespace gladius::design::agent_tool_output
         for (auto const & block : splitFunctions(snippet))
         {
             std::string const name = headerName(block);
-            if (std::find(wanted.begin(), wanted.end(), name) != wanted.end())
+            unsigned const id = headerId(block);
+            bool const matchesName =
+              std::find(wanted.begin(), wanted.end(), name) != wanted.end();
+            bool const matchesQualified =
+              id != 0
+              && std::find(wanted.begin(), wanted.end(), name + "_" + std::to_string(id))
+                   != wanted.end();
+            if (matchesName || matchesQualified)
             {
                 out += block;
             }
@@ -222,5 +252,26 @@ namespace gladius::design::agent_tool_output
             }
         }
         return names;
+    }
+
+    std::vector<std::string> programFunctionEntries(std::string const & snippet)
+    {
+        std::vector<std::string> entries;
+        for (auto const & block : splitFunctions(snippet))
+        {
+            std::string const name = headerName(block);
+            if (name.empty())
+            {
+                continue;
+            }
+            unsigned const id = headerId(block);
+            std::string entry =
+              id != 0 ? name + " (ID " + std::to_string(id) + ")" : name;
+            if (std::find(entries.begin(), entries.end(), entry) == entries.end())
+            {
+                entries.push_back(std::move(entry));
+            }
+        }
+        return entries;
     }
 } // namespace gladius::design::agent_tool_output

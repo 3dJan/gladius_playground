@@ -8,6 +8,7 @@
 #include <coro/coro.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -171,6 +172,10 @@ namespace gladius::agent::detail
         ObservationStallDetector m_stallDetector;
         bool m_stallEscalationRequested = false;
         bool m_stallBlockEndsRun = false; ///< Set when a blocked todo should end the run
+
+        // Repeated failures of one identical tool call: the model must change the call, not
+        // re-issue it. Keyed by tool name plus serialized arguments.
+        std::map<std::string, std::size_t> m_identicalFailureCounts;
 
         // Prompt-cache latch: `isIncremental` and `autonomy` are the only snapshot fields that
         // reach the system prompt, so the first turn's values hold for the rest of the run.

@@ -232,6 +232,30 @@ namespace gladius::design::detail
     bool attachProgramValidationIfInvalid(Document * document, nlohmann::json & response);
 
     /**
+     * @brief True when a plane (origin + normal) does not intersect an axis-aligned box.
+     * @details A preset plus an explicit offset can resolve to a plane outside the model, and the
+     *          resulting empty image otherwise reads as broken geometry.
+     */
+    [[nodiscard]] bool planeMissesBox(std::array<float, 3> const & origin,
+                                      std::array<float, 3> const & normal,
+                                      std::array<float, 3> const & boxMin,
+                                      std::array<float, 3> const & boxMax,
+                                      double toleranceMm = 1e-3);
+
+    /// @brief Where an axis-aligned box sits relative to the symmetric evaluation domain
+    enum class DomainRelation
+    {
+        Inside,   ///< Every coordinate is within +/- halfExtent
+        Crossing, ///< The box overlaps the domain but is clipped at a face
+        Outside   ///< The box lies entirely outside the domain on at least one axis
+    };
+
+    /// @brief Classifies a box against the symmetric evaluation domain [-h, h]^3
+    [[nodiscard]] DomainRelation classifyAgainstDomain(std::array<double, 3> const & boxMin,
+                                                       std::array<double, 3> const & boxMax,
+                                                       double halfExtent);
+
+    /**
      * @brief RAII wrapper that restores the document root whenever it leaves scope.
      * @details applyPreview/restorePreview is a two-step protocol; an exception or early return
      *          between the two steps would leave the design document rendering the preview as if

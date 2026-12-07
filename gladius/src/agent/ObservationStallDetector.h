@@ -76,6 +76,8 @@ namespace gladius::agent
         std::size_t const m_repeatThreshold;
         std::map<std::size_t, std::size_t> m_toolRepeatCounts;
         std::map<std::size_t, std::size_t> m_textRepeatCounts;
+        /// @brief Most repeated identical long line inside one text block
+        std::size_t m_worstIntraTextRepeat = 0;
         bool m_everEscalated = false;
     };
 } // namespace gladius::agent

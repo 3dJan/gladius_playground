@@ -2398,6 +2398,99 @@ namespace gladius::agent::tests
         EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
     }
 
+    TEST(ObservationStallDetector, RepeatedParagraphInsideOneBlock_Escalates)
+    {
+        // Arrange: one text block that re-derives the same long paragraph verbatim, which is
+        // what a looping model does even though every whole-block observation is unique
+        ObservationStallDetector detector{5};
+        std::string const paragraph =
+          "The plane intersection is showing the root model, but the preview is active, so the "
+          "numbers cannot be compared directly and the bounds must be re-derived first.";
+        std::string text;
+        for (int i = 0; i < 6; ++i)
+        {
+            text += paragraph + "\n";
+        }
+
+        // Act
+        detector.observeText(text);
+
+        // Assert
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::Escalate);
+    }
+
+    TEST(ObservationStallDetector, DistinctParagraphs_NoEscalation)
+    {
+        // Arrange: normal reasoning restates nothing verbatim
+        ObservationStallDetector detector{5};
+        detector.observeText(
+          "First I check the signature of the helper.\n"
+          "Then I verify that the argument order matches the call site.\n"
+          "Finally I connect every parameter before returning the shape.\n");
+
+        // Assert
+        EXPECT_EQ(detector.check(), ObservationStallDetector::Verdict::None);
+    }
+
+    TEST(AgentLoop, Run_RepeatedFailingToolCall_AnnotatesTheResult)
+    {
+        // Arrange: a model that re-issues the exact same failing call three times
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"inspect", "Inspect", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &)
+          { return nlohmann::json{{"success", false}, {"error", "boom"}}; });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        for (int i = 0; i < 3; ++i)
+        {
+            provider.responses.push(
+              CompletionResponse{"Checking",
+                                 {ToolCall{"c" + std::to_string(i), "inspect", {{"offsetMm", 2}}}},
+                                 "tool_calls",
+                                 true,
+                                 ""});
+        }
+
+        Conversation conv;
+        conv.appendUserText("Check it");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.stallRepeatThreshold = 0; // isolate the failure-repeat annotation
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: the third identical failure carries an explicit warning
+        EXPECT_GE(res.toolCalls, 3u);
+        ASSERT_GE(provider.capturedRequests.size(), 3u);
+        bool annotated = false;
+        for (auto const & message : provider.capturedRequests[2].messages)
+        {
+            for (auto const & part : message.parts)
+            {
+                auto const * toolResult = std::get_if<ToolResult>(&part);
+                if (toolResult == nullptr)
+                {
+                    continue;
+                }
+                auto const text = toolResult->value.dump();
+                if (text.find("repeatFailureCount") != std::string::npos
+                    && text.find("cannot succeed") != std::string::npos)
+                {
+                    annotated = true;
+                }
+            }
+        }
+        EXPECT_TRUE(annotated);
+    }
+
     TEST(AgentLoop, Run_VaryingToolCalls_NoStallEscalation)
     {
         // Arrange: a model that keeps changing what it inspects

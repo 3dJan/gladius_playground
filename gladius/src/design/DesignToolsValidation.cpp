@@ -645,6 +645,28 @@ namespace gladius::design::detail
                   {
                       res["boundsWarning"] = failure->toText();
                   }
+                  {
+                      // A preset with an explicit offset can resolve to a plane that misses the
+                      // model entirely; the empty slice then reads as "the model is broken".
+                      auto const & rb = framing.bounds;
+                      std::array<float, 3> const origin{resolved.originMm[0],
+                                                       resolved.originMm[1],
+                                                       resolved.originMm[2]};
+                      std::array<float, 3> const normal{resolved.normal[0],
+                                                       resolved.normal[1],
+                                                       resolved.normal[2]};
+                      if (planeMissesBox(origin, normal, rb.min, rb.max))
+                      {
+                          res["planeMissesModel"] = true;
+                          res["modelCenterMm"] = {(rb.min[0] + rb.max[0]) * 0.5f,
+                                                  (rb.min[1] + rb.max[1]) * 0.5f,
+                                                  (rb.min[2] + rb.max[2]) * 0.5f};
+                          res["planeHint"] =
+                            "The requested plane does not intersect the model bounds, so the "
+                            "image is empty. Omit offsetMm (a preset is centred on the model) or "
+                            "pass originMm at the model centre.";
+                      }
+                  }
                   (void) attachProgramValidationIfInvalid(ctx.document, res);
                   co_return res;
               }
@@ -1120,26 +1142,34 @@ namespace gladius::design::detail
               // Without this context the agent sees two tools disagree and re-derives the same
               // contradiction forever.
               double const halfExtent = kDomainHalfExtentMm;
-              auto const absMin = std::array{std::abs(bbox.min.x), std::abs(bbox.min.y),
-                                             std::abs(bbox.min.z)};
-              auto const absMax = std::array{std::abs(bbox.max.x), std::abs(bbox.max.y),
-                                             std::abs(bbox.max.z)};
-              bool reachesDomain = false;
-              for (std::size_t axis = 0; axis < 3; ++axis)
-              {
-                  reachesDomain = reachesDomain || absMin[axis] >= halfExtent
-                                  || absMax[axis] >= halfExtent;
-              }
+              std::array<double, 3> const boxMin{bbox.min.x, bbox.min.y, bbox.min.z};
+              std::array<double, 3> const boxMax{bbox.max.x, bbox.max.y, bbox.max.z};
+              auto const relation = classifyAgainstDomain(boxMin, boxMax, halfExtent);
+              bool const entirelyOutside = relation == DomainRelation::Outside;
+              bool const crossesDomain = relation == DomainRelation::Crossing;
               res["evaluationDomainHalfExtentMm"] = halfExtent;
-              res["reachesDomain"] = reachesDomain;
+              res["reachesDomain"] = entirelyOutside || crossesDomain;
+              res["outsideEvaluationDomain"] = entirelyOutside;
               std::string domainInterpretation;
-              if (reachesDomain)
+              if (entirelyOutside)
+              {
+                  // The old |coordinate| >= halfExtent test called this "clipped", which sent the
+                  // agent looking for a geometry bug when the model is simply placed elsewhere.
+                  domainInterpretation =
+                    "The model lies entirely outside the evaluation domain of +/-"
+                    + std::to_string(halfExtent)
+                    + " mm on at least one axis, so it is not evaluated or rendered at all. "
+                      "Move the geometry toward the origin (or wire the output chain's "
+                      "minPoint/maxPoint to cover it); bounds are world coordinates measured "
+                      "against the origin.";
+              }
+              else if (crossesDomain)
               {
                   domainInterpretation =
-                    "The box reaches or exceeds the nominal evaluation domain of +/-"
-                    + std::to_string(halfExtent)
-                    + " mm, so it is clipped to flat faces there. Bounds are world coordinates "
-                      "measured against the origin, not against the box's own center.";
+                    "The box crosses the evaluation domain of +/-" + std::to_string(halfExtent)
+                    + " mm, so the part is clipped to flat faces at the boundary. Bounds are "
+                      "world coordinates measured against the origin, not against the box's own "
+                      "center.";
               }
               else if (std::abs(bbox.min.x) > halfExtent * 0.5 || std::abs(bbox.max.x) > halfExtent * 0.5
                        || std::abs(bbox.min.y) > halfExtent * 0.5

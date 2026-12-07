@@ -145,4 +145,30 @@ namespace gladius::design::tests
     {
         EXPECT_TRUE(gladius::design::agent_tool_output::programFunctionNames("").empty());
     }
+
+    TEST(filterProgramListing, QualifiedName_OnlyThatBlockReturned)
+    {
+        // Act: the agent addresses one of several same-named functions by name_ID
+        auto const filtered =
+          gladius::design::agent_tool_output::filterProgramListing(kProgram, {"helper_sphere_9"});
+
+        // Assert
+        EXPECT_NE(filtered.find("helper_sphere_9"), std::string::npos);
+        EXPECT_EQ(filtered.find("main_3"), std::string::npos);
+    }
+
+    TEST(programFunctionEntries, DuplicateNames_ListedOncePerId)
+    {
+        // Arrange: two functions share a display name
+        std::string const listing =
+          "// Function: body (ID: 7)\nfloat body_7(vec3 pos) { return 1; }\n"
+          "// Function: body (ID: 8)\nfloat body_8(vec3 pos) { return 1; }\n"
+          "// Function: body (ID: 7)\nfloat body_7(vec3 pos) { return 1; }\n";
+
+        // Act
+        auto const entries = gladius::design::agent_tool_output::programFunctionEntries(listing);
+
+        // Assert: ids disambiguate the duplicates and exact repeats collapse
+        EXPECT_EQ(entries, (std::vector<std::string>{"body (ID 7)", "body (ID 8)"}));
+    }
 } // namespace gladius::design::tests

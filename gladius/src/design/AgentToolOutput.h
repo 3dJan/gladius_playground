@@ -36,7 +36,8 @@ namespace gladius::design
         /**
          * @brief Keeps only the functions whose display name is in `wanted`.
          * @param snippet the full listing
-         * @param wanted function display names, matched case-sensitively against the header line
+         * @param wanted function display names, matched case-sensitively against the header line;
+         *        `name_ID` (the qualified call form) is accepted too
          * @return the filtered listing; empty when nothing matched
          */
         [[nodiscard]] std::string filterProgramListing(std::string const & snippet,
@@ -49,5 +50,12 @@ namespace gladius::design
          *         second tool call
          */
         [[nodiscard]] std::vector<std::string> programFunctionNames(std::string const & snippet);
+
+        /**
+         * @brief Lists `name (ID n)` entries of every function, deduplicated.
+         * @details Several functions can share a display name; without the id the listing is
+         *          ambiguous and the model cannot address the one it means.
+         */
+        [[nodiscard]] std::vector<std::string> programFunctionEntries(std::string const & snippet);
     } // namespace agent_tool_output
 } // namespace gladius::design

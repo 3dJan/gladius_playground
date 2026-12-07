@@ -561,8 +561,7 @@ namespace gladius::design::tests
           << result.dump();
     }
 
-    TEST(QueryTools_InvalidProgramState, ToolCalls_ReturnValidationSummaryAndErrors)
-    {
+    TEST(QueryTools_InvalidProgramState, ToolCalls_ReturnValidationSummaryAndErrors)    {
         // Arrange: create a function with an unconnected Addition node (MissingConnection)
         DocumentHarness harness{true, DesignToolSurface::Full};
         auto const fnId = harness.addShapeFunction("broken_fn", 60);
@@ -591,5 +590,44 @@ namespace gladius::design::tests
             ASSERT_TRUE(res.contains("validationErrors")) << res.dump();
             ASSERT_FALSE(res["validationErrors"].empty()) << res.dump();
         }
+    }
+
+    TEST(PlaneMissesBox, PlaneThroughBox_ReturnsFalse)
+    {
+        EXPECT_FALSE(design::detail::planeMissesBox({0.0f, 0.0f, 0.0f},
+                                                    {0.0f, 0.0f, 1.0f},
+                                                    {-10.0f, -10.0f, -10.0f},
+                                                    {10.0f, 10.0f, 10.0f}));
+    }
+
+    TEST(PlaneMissesBox, OffsetPlaneOutsideBox_ReturnsTrue)
+    {
+        // Arrange: the preset offset resolved the plane to y = 0 while the model sits at y ~ 200
+        EXPECT_TRUE(design::detail::planeMissesBox({0.0f, 0.0f, 0.0f},
+                                                   {0.0f, 1.0f, 0.0f},
+                                                   {185.0f, 194.0f, 104.0f},
+                                                   {214.0f, 205.0f, 107.0f}));
+    }
+
+    TEST(ClassifyAgainstDomain, BoxInsideDomain_ReturnsInside)
+    {
+        EXPECT_EQ(design::detail::classifyAgainstDomain(
+                    {-10.0, -10.0, -10.0}, {10.0, 10.0, 10.0}, 50.0),
+                  design::detail::DomainRelation::Inside);
+    }
+
+    TEST(ClassifyAgainstDomain, BoxCrossingOneFace_ReturnsCrossing)
+    {
+        EXPECT_EQ(design::detail::classifyAgainstDomain(
+                    {-10.0, -10.0, -10.0}, {10.0, 10.0, 60.0}, 50.0),
+                  design::detail::DomainRelation::Crossing);
+    }
+
+    TEST(ClassifyAgainstDomain, BoxFarFromDomain_ReturnsOutsideNotClipped)
+    {
+        // Arrange: the model sits at ~ (200, 200, 105), entirely outside the +/-50 domain
+        EXPECT_EQ(design::detail::classifyAgainstDomain(
+                    {185.0, 194.0, 104.0}, {214.0, 205.0, 107.0}, 50.0),
+                  design::detail::DomainRelation::Outside);
     }
 }

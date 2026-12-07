@@ -316,14 +316,33 @@ namespace gladius::agent
                 std::int64_t const toolStartMs = m_trace ? m_trace->mark() : 0;
                 ToolCallOutcome const callOutcome = co_await executeSingleToolCall(call);
                 traceToolCall(call, turn, callOutcome, toolStartMs);
+                nlohmann::json result = callOutcome.result;
                 if (!callOutcome.success)
                 {
                     turnHadFailure = true;
+                    // An identical failing call re-issued unchanged is the clearest stall
+                    // signal: the model must change the call or the approach, so say so in
+                    // the result instead of waiting for it to notice on its own.
+                    std::string const signature = call.name + '\0' + call.arguments.dump();
+                    std::size_t const repeats = ++m_identicalFailureCounts[signature];
+                    if (repeats >= 2 && result.is_object())
+                    {
+                        result["repeatFailureCount"] = repeats;
+                        result["repeatFailureNote"] =
+                          "This exact call (same tool, same arguments) has now failed "
+                          + std::to_string(repeats)
+                          + " times. Re-issuing it unchanged cannot succeed: fix the cause of "
+                            "the error above, or change the arguments or approach.";
+                    }
+                }
+                else
+                {
+                    m_identicalFailureCounts.erase(call.name + '\0' + call.arguments.dump());
                 }
                 m_eventQueue.push(ToolCallCompletedEvent{
-                  call.id, call.name, callOutcome.result, callOutcome.success});
+                  call.id, call.name, result, callOutcome.success});
 
-                m_conversation.appendToolResult(call.id, callOutcome.result);
+                m_conversation.appendToolResult(call.id, result);
                 if (callOutcome.image.has_value())
                 {
                     pendingImages.push_back(

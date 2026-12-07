@@ -771,6 +771,49 @@ namespace gladius::design::detail
                 }
             }
         }
+
+        /// @brief Replace every call `name(` or `name_<id>(` with `to(`
+        /// @details A snippet may call a function by its bare name or by a stale qualified id
+        ///          (the agent guesses ids); rewriting both to the one surviving id keeps the
+        ///          call graph pointing at a single function instead of an old duplicate.
+        void replaceCallsOfAnyId(std::string & text,
+                                 std::string const & name,
+                                 std::string const & to)
+        {
+            std::size_t cursor = 0;
+            while ((cursor = text.find(name, cursor)) != std::string::npos)
+            {
+                if (cursor > 0 && isIdentifierChar(text[cursor - 1]))
+                {
+                    cursor += name.size();
+                    continue;
+                }
+                std::size_t calleeEnd = cursor + name.size();
+                if (calleeEnd < text.size() && text[calleeEnd] == '_')
+                {
+                    std::size_t digitsEnd = calleeEnd + 1;
+                    while (digitsEnd < text.size()
+                           && std::isdigit(static_cast<unsigned char>(text[digitsEnd])) != 0)
+                    {
+                        ++digitsEnd;
+                    }
+                    if (digitsEnd > calleeEnd + 1 && digitsEnd < text.size()
+                        && text[digitsEnd] == '(')
+                    {
+                        calleeEnd = digitsEnd;
+                    }
+                }
+                if (calleeEnd < text.size() && text[calleeEnd] == '(')
+                {
+                    text.replace(cursor, calleeEnd - cursor, to);
+                    cursor += to.size();
+                }
+                else
+                {
+                    cursor += name.size();
+                }
+            }
+        }
     } // namespace
 
     std::string normalizeScopedSnippet(DesignToolContext & ctx, std::string const & snippet)
@@ -814,13 +857,6 @@ namespace gladius::design::detail
 
         std::string out = snippet;
         std::map<std::string, unsigned> remapByName;
-        struct Remap
-        {
-            std::string name;
-            unsigned from = 0;
-            unsigned to = 0;
-        };
-        std::vector<Remap> remaps;
         for (auto const & header : headers)
         {
             if (header.name.empty() || header.name == "main")
@@ -840,31 +876,29 @@ namespace gladius::design::detail
             {
                 target = ++maxId;
             }
+            // Remember the resolved id so a second header with the same name in the same
+            // snippet maps to the same function instead of minting another duplicate.
+            idByName[header.name] = target;
             remapByName[header.name] = target;
             if (target != header.id)
             {
-                remaps.push_back({header.name, header.id, target});
                 std::string const oldHeader =
                   "// Function: " + header.name + " (ID: " + std::to_string(header.id) + ")";
                 std::string const newHeader =
                   "// Function: " + header.name + " (ID: " + std::to_string(target) + ")";
-                auto const pos = out.find(oldHeader);
-                if (pos != std::string::npos)
+                auto pos = out.find(oldHeader);
+                while (pos != std::string::npos)
                 {
                     out.replace(pos, oldHeader.size(), newHeader);
+                    pos = out.find(oldHeader, pos + newHeader.size());
                 }
-            }
-        }
-        for (auto const & remap : remaps)
-        {
-            if (remap.from != 0)
-            {
-                replaceCalls(out, remap.name + "_" + std::to_string(remap.from), remap.name);
             }
         }
         for (auto const & [name, target] : remapByName)
         {
-            replaceCalls(out, name, name + "_" + std::to_string(target));
+            // One pass per name rewrites both the bare and every stale qualified call form to
+            // the surviving id, so a later header can never redirect an earlier call.
+            replaceCallsOfAnyId(out, name, name + "_" + std::to_string(target));
         }
         return out;
     }
@@ -1250,5 +1284,52 @@ namespace gladius::design::detail
         response["validationSummary"] = header + summary.str();
         response["validationErrors"] = std::move(errorArray);
         return true;
+    }
+
+    bool planeMissesBox(std::array<float, 3> const & origin,
+                        std::array<float, 3> const & normal,
+                        std::array<float, 3> const & boxMin,
+                        std::array<float, 3> const & boxMax,
+                        double toleranceMm)
+    {
+        double const planeOffset = static_cast<double>(normal[0]) * origin[0]
+                                   + static_cast<double>(normal[1]) * origin[1]
+                                   + static_cast<double>(normal[2]) * origin[2];
+        double boxMinProjection = 0.0;
+        double boxMaxProjection = 0.0;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            double const n = normal[axis];
+            double const lo = boxMin[axis];
+            double const hi = boxMax[axis];
+            boxMinProjection += n >= 0.0 ? n * lo : n * hi;
+            boxMaxProjection += n >= 0.0 ? n * hi : n * lo;
+        }
+        return planeOffset < boxMinProjection - toleranceMm
+               || planeOffset > boxMaxProjection + toleranceMm;
+    }
+
+    DomainRelation classifyAgainstDomain(std::array<double, 3> const & boxMin,
+                                         std::array<double, 3> const & boxMax,
+                                         double halfExtent)
+    {
+        bool outside = false;
+        bool crossing = false;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            if (boxMax[axis] < -halfExtent || boxMin[axis] > halfExtent)
+            {
+                outside = true;
+            }
+            else if (boxMin[axis] < -halfExtent || boxMax[axis] > halfExtent)
+            {
+                crossing = true;
+            }
+        }
+        if (outside)
+        {
+            return DomainRelation::Outside;
+        }
+        return crossing ? DomainRelation::Crossing : DomainRelation::Inside;
     }
 } // namespace gladius::design::detail
