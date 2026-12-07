@@ -13,6 +13,9 @@
 #ifndef _MSVC_LANG
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -119,6 +122,15 @@ namespace gladius
 #elif defined(WIN32)
         char * executablePath;
         if (_get_pgmptr(&executablePath) != 0)
+        {
+            return {};
+        }
+        return std::filesystem::path{executablePath}.parent_path();
+#elif defined(__APPLE__)
+        // macOS has no /proc/self/exe; _NSGetExecutablePath resolves the running binary.
+        char executablePath[PATH_MAX];
+        uint32_t bufferSize = static_cast<uint32_t>(sizeof(executablePath));
+        if (_NSGetExecutablePath(executablePath, &bufferSize) != 0)
         {
             return {};
         }

@@ -420,8 +420,124 @@ namespace gladius::agent
         return design::detail::gapsAsText(failingGaps);
     }
 
+    IterationVisualReview DesignOrchestrator::runIterationVisualReview(
+      std::size_t iteration,
+      io::CancellationToken const & cancellation,
+      trace::AgentTraceRecorder * trace) const
+    {
+        IterationVisualReview review;
+        if (!m_supportsVision || !m_captureViewport || !m_visualJudge || m_targetDocument == nullptr)
+        {
+            review.error =
+              m_supportsVision ? "Viewport capture or vision judge is unavailable"
+                               : "The active model has no vision";
+            return review;
+        }
+        if (cancellation.isCancelled())
+        {
+            review.error = "Orchestrator cancelled";
+            return review;
+        }
+
+        // The visual rubric is the unchecked visual checklist entries; requirements and the goal
+        // give the judge the design intent. The views are the same four orthographic captures
+        // finish_design uses, so the owner sees what the final gate would have seen.
+        std::vector<std::string> visualLabels;
+        for (auto const & item : m_todos.items())
+        {
+            for (auto const & entry : item.checklist)
+            {
+                if (entry.kind == design::ChecklistKind::Visual && !entry.checked)
+                {
+                    visualLabels.push_back(entry.label);
+                }
+            }
+        }
+        std::vector<std::string> requirements;
+        requirements.reserve(m_graph.requirements().size());
+        for (auto const & requirement : m_graph.requirements())
+        {
+            requirements.push_back(requirement.description);
+        }
+
+        trace::ScopedTracePhase judgePhase(trace, "judge");
+        judgePhase.addFields({{"iteration", iteration}, {"stage", "iterationReview"}});
+
+        std::vector<std::pair<std::string, std::vector<std::byte>>> views;
+        std::vector<std::pair<std::string, nlohmann::json>> viewFraming;
+        bool captureFailed = false;
+        try
+        {
+            coro::sync_wait([&]() -> coro::task<void>
+            {
+                for (char const * preset : {"isometric", "front", "top", "side"})
+                {
+                    auto capture = co_await m_captureViewport(512,
+                                                              512,
+                                                              preset,
+                                                              compute::ProjectionMode::Orthographic);
+                    if (capture.png.empty())
+                    {
+                        captureFailed = true;
+                        continue;
+                    }
+                    views.emplace_back(preset, std::move(capture.png));
+                    viewFraming.emplace_back(preset, std::move(capture.framing));
+                }
+            }());
+        }
+        catch (std::exception const & exception)
+        {
+            review.error = std::string("Iteration visual review failed: ") + exception.what();
+            return review;
+        }
+        if (captureFailed || views.empty())
+        {
+            review.error = "Viewport capture produced no images";
+            return review;
+        }
+
+        std::optional<design::VisualJudgeResult> verdict;
+        try
+        {
+            coro::sync_wait([&]() -> coro::task<void>
+            {
+                verdict = co_await m_visualJudge(m_graph.goal(),
+                                                 requirements,
+                                                 visualLabels,
+                                                 views,
+                                                 viewFraming,
+                                                 m_graph.referenceImages());
+            }());
+        }
+        catch (std::exception const & exception)
+        {
+            review.error = std::string("Iteration visual review failed: ") + exception.what();
+            return review;
+        }
+
+        if (!verdict.has_value() || !verdict->available)
+        {
+            review.error = verdict.has_value() && !verdict->error.empty()
+                             ? verdict->error
+                             : "Vision judge unavailable";
+            return review;
+        }
+        review.available = true;
+        review.passes = verdict->passes;
+        review.observed = verdict->observed;
+        review.issues = verdict->issues;
+        judgePhase.addFields({{"available", true},
+                              {"passes", verdict->passes},
+                              {"confidence", verdict->confidence},
+                              {"views", views.size()}});
+        return review;
+    }
+
     std::string DesignOrchestrator::writeIterationSnapshot(
-      std::size_t iteration, design::IterationDecision const & decision)
+      std::size_t iteration,
+      design::IterationDecision const & decision,
+      IterationVisualReview const & visualReview)
     {
         if (m_targetDocument == nullptr)
         {
@@ -464,6 +580,12 @@ namespace gladius::agent
                                 {"instructionsByNode", decision.instructionsByNode},
                                 {"addedRequirements", decision.addedRequirements},
                                 {"addedNodes", decision.addedNodes}};
+        manifest["visualReview"] = {
+          {"available", visualReview.available},
+          {"passes", visualReview.passes},
+          {"observed", visualReview.observed},
+          {"issues", visualReview.issues},
+          {"error", visualReview.error}};
         manifest["mainSource"] = mainSource;
         manifest["model"] = modelPath.filename().string();
         std::ofstream out(manifestPath);
@@ -480,7 +602,8 @@ namespace gladius::agent
       std::map<std::string, std::string> const & verdictReasons,
       OrchestratorConfig const & config,
       io::CancellationToken const & cancellation,
-      trace::AgentTraceRecorder * trace)
+      trace::AgentTraceRecorder * trace,
+      IterationVisualReview const * visualReview)
     {
         design::IterationDecision decision;
         std::size_t open = 0;
@@ -562,6 +685,21 @@ namespace gladius::agent
                 prompt << " :: " << it->second;
             }
             prompt << "\n";
+        }
+        if (visualReview != nullptr && visualReview->available)
+        {
+            prompt << "\nVisual review (iteration " << iteration << "): "
+                   << (visualReview->passes ? "PASS" : "FAIL") << "\n";
+            if (!visualReview->observed.empty())
+            {
+                prompt << "Observed: " << visualReview->observed << "\n";
+            }
+            for (auto const & issue : visualReview->issues)
+            {
+                prompt << "- Issue: " << issue << "\n";
+            }
+            prompt << "Weigh this visual verdict when deciding; a failed review is a reason to "
+                      "refine the affected components, not a reason to stop.\n";
         }
         prompt << "\nDecide with report_iteration_decision.";
         conversation.appendUserText(prompt.str());
@@ -1536,6 +1674,9 @@ namespace gladius::agent
         }
 
         bool const budgetLeft = iteration < std::max<std::size_t>(1, config.hardMaxIterations);
+        IterationVisualReview const visualReview = runIterationVisualReview(iteration,
+                                                                             cancellation,
+                                                                             trace);
         if (acceptedNodes < totalNodes && budgetLeft && !stalemate
             && (config.maxTotalModelTurns == 0
                 || result.totalModelTurns < config.maxTotalModelTurns))
@@ -1543,7 +1684,7 @@ namespace gladius::agent
             if (config.runProductOwnerReview && budgetLeft)
             {
                 decision = runProductOwnerReview(
-                  iteration, tasks, verdictReasons, config, cancellation, trace);
+                  iteration, tasks, verdictReasons, config, cancellation, trace, &visualReview);
             }
             else
             {
@@ -1558,7 +1699,11 @@ namespace gladius::agent
         record.rationale = decision.rationale;
         record.acceptedNodes = acceptedNodes;
         record.totalNodes = totalNodes;
-        record.snapshotPath = writeIterationSnapshot(iteration, decision);
+        record.visualAvailable = visualReview.available;
+        record.visualPasses = visualReview.passes;
+        record.visualObserved = visualReview.observed;
+        record.visualIssues = visualReview.issues;
+        record.snapshotPath = writeIterationSnapshot(iteration, decision, visualReview);
         if (!record.snapshotPath.empty())
         {
             result.snapshotPaths.push_back(record.snapshotPath);

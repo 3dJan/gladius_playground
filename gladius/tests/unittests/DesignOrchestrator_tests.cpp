@@ -741,6 +741,175 @@ namespace gladius::agent::tests
         EXPECT_EQ(graph.iteration(), 1u);
     }
 
+    TEST(DesignOrchestrator_Iterations, VisualReviewRunsEachIterationAndRecordsVerdict)
+    {
+        // Arrange: one component; capture and judge callbacks report a passing verdict
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Only");
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(
+          [](ComponentTask const & task,
+             std::size_t,
+             std::string const &,
+             design::DesignGraph &,
+             design::TodoStore &,
+             io::CancellationToken const &)
+          { return makePassingOutcome(task.nodeId, "leaf_only"); });
+
+        unsigned captureCalls = 0;
+        unsigned judgeCalls = 0;
+        orchestrator.setVisualCallbacks(
+          [&captureCalls](int,
+                          int,
+                          std::string const &,
+                          compute::ProjectionMode) -> coro::task<design::ViewportCaptureResult>
+          {
+              ++captureCalls;
+              co_return design::ViewportCaptureResult{
+                {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
+                nlohmann::json::object(),
+                {}};
+          },
+          [&judgeCalls](std::string const &,
+                        std::vector<std::string> const &,
+                        std::vector<std::string> const &,
+                        std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+                        std::vector<std::pair<std::string, nlohmann::json>> const &,
+                        std::vector<design::ReferenceImage> const &) -> coro::task<design::VisualJudgeResult>
+          {
+              ++judgeCalls;
+              EXPECT_EQ(views.size(), 4u);
+              co_return design::VisualJudgeResult{
+                true, true, 0.95, "Surface reads as a clean ramp", {}, ""};
+          },
+          /*supportsVision=*/true);
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        cfg.hardMaxIterations = 2;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, cfg, cancellation);
+
+        // Assert: the review ran for the single iteration and the verdict was recorded
+        ASSERT_TRUE(result.completed) << result.error;
+        ASSERT_EQ(result.iterations.size(), 1u);
+        EXPECT_EQ(captureCalls, 4u);
+        EXPECT_EQ(judgeCalls, 1u);
+        EXPECT_TRUE(result.iterations.front().visualAvailable);
+        EXPECT_TRUE(result.iterations.front().visualPasses);
+        EXPECT_TRUE(result.iterations.front().visualIssues.empty());
+    }
+
+    TEST(DesignOrchestrator_Iterations, VisualReviewEmitsJudgeTracePhase)
+    {
+        // Arrange: a trace recorder plus working capture/judge callbacks
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Only");
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(
+          [](ComponentTask const & task,
+             std::size_t,
+             std::string const &,
+             design::DesignGraph &,
+             design::TodoStore &,
+             io::CancellationToken const &)
+          { return makePassingOutcome(task.nodeId, "leaf_only"); });
+
+        orchestrator.setVisualCallbacks(
+          [](int, int, std::string const &, compute::ProjectionMode)
+            -> coro::task<design::ViewportCaptureResult>
+          {
+              co_return design::ViewportCaptureResult{
+                {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
+                nlohmann::json::object(),
+                {}};
+          },
+          [](std::string const &,
+             std::vector<std::string> const &,
+             std::vector<std::string> const &,
+             std::vector<std::pair<std::string, std::vector<std::byte>>> const &,
+             std::vector<std::pair<std::string, nlohmann::json>> const &,
+             std::vector<design::ReferenceImage> const &) -> coro::task<design::VisualJudgeResult>
+          {
+              co_return design::VisualJudgeResult{true, false, 0.8, "Plain ramp", {"No texture"}, ""};
+          },
+          /*supportsVision=*/true);
+
+        trace::AgentTraceRecorder recorder;
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        cfg.hardMaxIterations = 2;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run(
+          {ComponentTask{.nodeId = nodeId}}, cfg, cancellation, &recorder);
+
+        // Assert: a `judge` phase record was emitted and the failed verdict recorded
+        ASSERT_TRUE(result.completed) << result.error;
+        bool judgePhaseSeen = false;
+        for (auto const & record : recorder.recordsSnapshot())
+        {
+            if (record.value("type", std::string{}) == "phase" &&
+                record.value("name", std::string{}) == "judge")
+            {
+                judgePhaseSeen = true;
+            }
+        }
+        EXPECT_TRUE(judgePhaseSeen);
+        ASSERT_EQ(result.iterations.size(), 1u);
+        EXPECT_TRUE(result.iterations.front().visualAvailable);
+        EXPECT_FALSE(result.iterations.front().visualPasses);
+    }
+
+    TEST(DesignOrchestrator_Iterations, VisualReviewSkippedWithoutCallbacks)
+    {
+        // Arrange: no capture/judge callbacks and vision disabled
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Only");
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(
+          [](ComponentTask const & task,
+             std::size_t,
+             std::string const &,
+             design::DesignGraph &,
+             design::TodoStore &,
+             io::CancellationToken const &)
+          { return makePassingOutcome(task.nodeId, "leaf_only"); });
+        orchestrator.setVisualCallbacks(nullptr, nullptr, /*supportsVision=*/false);
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        cfg.hardMaxIterations = 2;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, cfg, cancellation);
+
+        // Assert: the run still completes with no visual verdict recorded
+        ASSERT_TRUE(result.completed) << result.error;
+        ASSERT_EQ(result.iterations.size(), 1u);
+        EXPECT_FALSE(result.iterations.front().visualAvailable);
+        EXPECT_FALSE(result.iterations.front().visualPasses);
+    }
+
     TEST(DesignOrchestrator_IncrementalComposition, MainReferencesFrozenComponentBeforeNextLeafRuns)
     {
         // Arrange: two independent components authored directly in the design document

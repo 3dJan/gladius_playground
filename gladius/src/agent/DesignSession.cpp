@@ -475,6 +475,10 @@ namespace gladius::agent
             }
             orchestrator.setEventQueue(m_eventQueue);
             orchestrator.setRunControl(m_runControl);
+            // The host's viewport capture and vision judge drive the per-iteration visual review;
+            // without them the owner closes iterations without ever seeing the geometry.
+            orchestrator.setVisualCallbacks(
+              m_ctx.captureViewport, m_ctx.visualJudge, m_ctx.supportsVision);
             OrchestratorConfig orchestratorConfig = config.orchestrator;
             // Scrum: the first pass accepts MVPs on the coarse gates, later iterations prove the
             // full acceptance checklist.
