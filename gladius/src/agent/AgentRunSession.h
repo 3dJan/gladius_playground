@@ -2,6 +2,7 @@
 
 #include "AgentLoop.h"
 
+#include "HistoryCompactor.h"
 #include "ObservationStallDetector.h"
 
 #include <chrono>
@@ -103,6 +104,15 @@ namespace gladius::agent::detail
         // --- turn phases -----------------------------------------------------
         [[nodiscard]] coro::task<TurnOutcome>
         handleProviderFailure(CompletionResponse const & response, ContextBuildStats const & stats);
+        /**
+         * @brief Folds a freshly pruned history window into the rolling summary
+         * @details Triggered when at least one summarizeChunkMessages-sized window of silent drops
+         *          has piled up since the last compaction; a failed summary is retried only after
+         *          another full window piles up, never every turn. A failure must not fail the run:
+         *          the request keeps being pruned silently exactly as before.
+         */
+        [[nodiscard]] coro::task<void> maybeCompactHistory(ContextBuildStats const & stats,
+                                                           DesignContextSnapshot const & snapshot);
         [[nodiscard]] coro::task<TurnOutcome> handleEmptyCompletion(CompletionResponse const & response,
                                                                   std::string const & providerName);
         /// @brief `truncated` reports a provider stop reason at the output limit; `cutOffMidSentence`
@@ -157,6 +167,15 @@ namespace gladius::agent::detail
         std::chrono::steady_clock::time_point m_segmentStart;
         std::chrono::milliseconds m_wallCap{0};
         std::chrono::milliseconds m_pausedInSegment{0};
+
+        // Rolling history compaction: the provider conversation mirror is append-only, so the
+        // summary covers a prefix window [1, m_summarizedThrough) of it; index 0 (the design
+        // request itself) is never summarized away.
+        HistoryCompactor m_compactor;
+        std::string m_historySummary;
+        std::size_t m_summarizedThrough = 1;
+        /// @brief Prune point a failed summary will not be retried before
+        std::size_t m_compactionNotBefore = 0;
 
         // Retry and escalation bookkeeping
         std::size_t m_autonomousNudges = 0;

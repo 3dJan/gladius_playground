@@ -203,6 +203,7 @@ namespace gladius::agent
           , m_stallDetector(limits.stallRepeatThreshold)
           , m_segmentStart(std::chrono::steady_clock::now())
           , m_wallCap(limits.maxWallTime)
+          , m_compactor(provider)
           , m_initiallyComplete(m_options.isDesignComplete ? m_options.isDesignComplete() : false)
         {
         }
@@ -403,6 +404,10 @@ namespace gladius::agent
                 m_providerConversation.clear();
                 m_syncedConversationSize = 0;
                 m_lastCommittedLiveContext.clear();
+                m_historySummary.clear();
+                m_summarizedThrough = 1;
+                m_compactionNotBefore = 0;
+                m_contextBuilder.setSummary("");
             }
             for (; m_syncedConversationSize < msgs.size(); ++m_syncedConversationSize)
             {
@@ -414,6 +419,56 @@ namespace gladius::agent
                 m_lastCommittedLiveContext = live;
                 m_providerConversation.appendUserText(std::move(live));
                 m_lastCommittedLiveIndex = m_providerConversation.size() - 1;
+            }
+        }
+
+        coro::task<void> RunSession::maybeCompactHistory(ContextBuildStats const & stats,
+                                                         DesignContextSnapshot const & snapshot)
+        {
+            ContextPolicy const & policy = m_contextBuilder.contextPolicy();
+            if (!policy.llmCompaction)
+            {
+                co_return;
+            }
+            std::size_t const chunk = policy.summarizeChunkMessages > 0
+                                        ? policy.summarizeChunkMessages
+                                        : policy.pruneChunkMessages;
+            // The opening message is the design request itself and is never summarized away.
+            std::size_t const from = std::max<std::size_t>(1, m_summarizedThrough);
+            std::size_t const firstSent = stats.firstSent;
+            if (firstSent <= from || firstSent - from < chunk || firstSent < m_compactionNotBefore)
+            {
+                co_return;
+            }
+            auto const & all = m_providerConversation.messages();
+            std::vector<Message> window(all.begin() + static_cast<std::ptrdiff_t>(from),
+                                        all.begin() + static_cast<std::ptrdiff_t>(firstSent));
+            std::size_t const maxChars = policy.summaryMaxChars > 0 ? policy.summaryMaxChars : 8000;
+            CompactionResult const result = co_await m_compactor.compact(
+              m_historySummary, window, maxChars, snapshot.supportsVision, m_cancellation);
+            if (result.ok)
+            {
+                m_historySummary = result.summary;
+                m_summarizedThrough = firstSent;
+                m_contextBuilder.setSummary(m_historySummary);
+                m_result.usage.accumulate(result.usage);
+                recordNote("history_compaction",
+                           {{"prunePoint", firstSent},
+                            {"messages", result.summarizedMessages},
+                            {"summaryChars", result.summary.size()},
+                            {"inputTokens", result.usage.inputTokens},
+                            {"outputTokens", result.usage.outputTokens}});
+            }
+            else
+            {
+                // A failing endpoint must not be re-asked every turn: require another full window
+                // of silent drops before the next attempt. The request is pruned silently either
+                // way, so the failed summary costs nothing beyond the window it failed to fold.
+                m_compactionNotBefore = firstSent + chunk;
+                recordNote("history_compaction_failed",
+                           {{"prunePoint", firstSent},
+                            {"messages", result.summarizedMessages},
+                            {"error", result.error}});
             }
         }
 
@@ -583,6 +638,13 @@ namespace gladius::agent
                     tightened.maxPayloadBytes =
                       std::max<std::size_t>(4096, tightened.maxPayloadBytes / 2);
                 }
+                // The rolling summary already absorbed the older history, but an overflow means it
+                // grew too large to fit alongside the tail, so demand a smaller one next time.
+                if (tightened.summaryMaxChars > 0)
+                {
+                    tightened.summaryMaxChars =
+                      std::max<std::size_t>(2048, tightened.summaryMaxChars / 2);
+                }
                 tightened.maxImagesInHistory = m_contextOverflowRetries >= 2 ? 0 : 1;
                 m_contextBuilder.setContextPolicy(tightened);
                 recordNote("context_overflow_retry",
@@ -705,15 +767,12 @@ namespace gladius::agent
                   /*appendLiveContext=*/false);
                 if (contextStats.messagesPruned > 0 && !m_lastCommittedLiveContext.empty())
                 {
-                    std::size_t const firstSent =
-                      m_providerConversation.size() >= contextStats.messagesSent
-                        ? m_providerConversation.size() - contextStats.messagesSent
-                        : 0;
-                    if (m_lastCommittedLiveIndex < firstSent)
+                    if (m_lastCommittedLiveIndex < contextStats.firstSent)
                     {
                         m_lastCommittedLiveContext.clear();
                     }
                 }
+                co_await maybeCompactHistory(contextStats, snapshot);
                 std::int64_t const buildMs =
                   m_trace ? m_trace->mark() - buildStartMs : 0;
 

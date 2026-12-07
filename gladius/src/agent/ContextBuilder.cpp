@@ -522,6 +522,16 @@ namespace gladius::agent
         }
         std::size_t const fixedBytes = req.systemPrompt.size() + toolSchemaBytes(req.tools) + liveBytes;
         req.messages = filterHistory(conversation, privacy, stats, fixedBytes);
+        if (!m_summary.empty() && privacy.allowConversationText && !req.messages.empty())
+        {
+            // The summary replaces the pruned prefix in place: opening request first, then the
+            // folded memory, then the kept tail. Its bytes only change when a new prune chunk is
+            // compacted, so the cached prefix survives between compaction events.
+            req.messages.insert(req.messages.begin() + 1,
+                                Message{MessageRole::User,
+                                        {TextContent{std::string{"## Summary of earlier conversation\n"}
+                                                      + m_summary}}});
+        }
         // Providers need to know where the conversation ends: any trailing ephemeral block is
         // regenerated every turn, so a cache breakpoint must never be placed on it.
         req.conversationMessages = req.messages.size();
@@ -1100,6 +1110,7 @@ namespace gladius::agent
         {
             stats->messagesSent = filtered.size();
             stats->messagesPruned = firstSent;
+            stats->firstSent = firstSent;
         }
         return filtered;
     }

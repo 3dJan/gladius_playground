@@ -164,6 +164,14 @@ namespace gladius::agent::trace
         std::size_t prunedMessages = 0;
         /// @brief Turns that dropped messages, i.e. turns that invalidated the cached prefix
         std::size_t historyPrunes = 0;
+        /// @brief Times a pruned history window was folded into the rolling LLM summary
+        std::size_t compactions = 0;
+        /// @brief Messages the compactions folded into summaries
+        std::size_t compactionMessages = 0;
+        /// @brief Token usage (prompt + output, as reported) spent on compactor calls
+        std::int64_t compactionTokens = 0;
+        /// @brief Compactions that failed and fell back to silent pruning
+        std::size_t compactionFailures = 0;
         nlohmann::json promptBytesByComponent = nlohmann::json::object();
         std::int64_t largestToolResultBytes = 0;
         std::size_t largestToolResultTurn = 0;

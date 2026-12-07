@@ -1126,4 +1126,151 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(live.find("MODEL WARNING"), std::string::npos);
         EXPECT_NE(live.find("USER REQUIREMENT CHANGES"), std::string::npos);
     }
+
+    // ---------- rolling compaction summary ----------
+
+    TEST(ContextBuilder, SetSummary_InjectsItAfterTheKeptOpeningMessage)
+    {
+        // Arrange: 6 plain-text messages, budget prunes the first 4 away
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 2;
+        policy.pruneChunkMessages = 2;
+        builder.setContextPolicy(policy);
+        builder.setSummary("The user wants a bracket. A cube was rejected.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+
+        Conversation conversation;
+        for (int i = 0; i < 6; ++i)
+        {
+            conversation.appendUserText("msg " + std::to_string(i));
+        }
+
+        // Act
+        gladius::agent::ContextBuildStats stats;
+        auto const request =
+          builder.build(conversation, registry, privacy, {}, &stats, /*appendLiveContext=*/false);
+
+        // Assert: summary sits right after the oldest kept message, before the retained tail
+        ASSERT_EQ(request.messages.size(), 3u);
+        EXPECT_NE(partsSignature(request.messages[0]).find("msg 4"), std::string::npos);
+        auto const summaryText = liveContextText(request, 1);
+        EXPECT_NE(summaryText.find("Summary of earlier conversation"), std::string::npos);
+        EXPECT_NE(summaryText.find("The user wants a bracket."), std::string::npos);
+        EXPECT_NE(partsSignature(request.messages[2]).find("msg 5"), std::string::npos);
+
+        EXPECT_EQ(stats.firstSent, 4u);
+        EXPECT_EQ(stats.messagesSent, 2u);
+    }
+
+    TEST(ContextBuilder, NoSummary_DropsPrunedMessagesWithoutReplacement)
+    {
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 2;
+        policy.pruneChunkMessages = 2;
+        builder.setContextPolicy(policy);
+        ToolRegistry registry;
+        PrivacySettings privacy;
+
+        Conversation conversation;
+        for (int i = 0; i < 6; ++i)
+        {
+            conversation.appendUserText("msg " + std::to_string(i));
+        }
+
+        // Act
+        auto const request =
+          builder.build(conversation, registry, privacy, {}, nullptr, /*appendLiveContext=*/false);
+
+        // Assert: today's drop-only behaviour, nothing summary-shaped
+        ASSERT_EQ(request.messages.size(), 2u);
+        EXPECT_EQ(liveContextText(request, 0).find("msg 4"), std::string::npos);
+        EXPECT_EQ(liveContextText(request, 1).find("Summary of earlier"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, SummaryKeptPrefix_IsByteStableBetweenPruneEvents)
+    {
+        // Arrange: budget keeps firstSent at 4 until the third chunk of drops piles up
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 4;
+        policy.pruneChunkMessages = 2;
+        builder.setContextPolicy(policy);
+        builder.setSummary("Goal: lamp shade, 60 mm tall.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+
+        Conversation conversation;
+        for (int i = 0; i < 7; ++i)
+        {
+            conversation.appendUserText("msg " + std::to_string(i));
+        }
+        auto const first =
+          builder.build(conversation, registry, privacy, {}, nullptr, /*appendLiveContext=*/false);
+
+        conversation.appendUserText("msg 7");
+        auto const second =
+          builder.build(conversation, registry, privacy, {}, nullptr, /*appendLiveContext=*/false);
+
+        // Assert: same prune window with one more tail message appended; the leading bytes
+        // (kept messages, then the summary message) are unchanged, so the prompt cache survives
+        ASSERT_EQ(first.messages.size(), 4u);
+        ASSERT_EQ(second.messages.size(), 5u);
+        EXPECT_EQ(partsSignature(second.messages[0]), partsSignature(first.messages[0]));
+        EXPECT_EQ(partsSignature(second.messages[1]), partsSignature(first.messages[1]));
+        EXPECT_EQ(partsSignature(second.messages[2]), partsSignature(first.messages[2]));
+        EXPECT_EQ(partsSignature(second.messages[3]), partsSignature(first.messages[3]));
+        EXPECT_NE(liveContextText(second, 4).find("msg 7"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, FirstSent_ReflectsPruning_SoCompactorCanSkipAlreadySummarizedMessages)
+    {
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 4;
+        policy.pruneChunkMessages = 2;
+        builder.setContextPolicy(policy);
+        ToolRegistry registry;
+        PrivacySettings privacy;
+
+        Conversation conversation;
+        for (int i = 0; i < 10; ++i)
+        {
+            conversation.appendUserText("msg " + std::to_string(i));
+        }
+
+        // Act
+        gladius::agent::ContextBuildStats stats;
+        auto const request =
+          builder.build(conversation, registry, privacy, {}, &stats, /*appendLiveContext=*/false);
+
+        // Assert
+        EXPECT_EQ(stats.firstSent, 6u);
+        EXPECT_EQ(stats.messagesPruned, 6u);
+        EXPECT_EQ(stats.messagesSent, request.messages.size());
+    }
+
+    TEST(ContextBuilder, ConversationTextHidden_SummaryIsNotInjected)
+    {
+        ContextBuilder builder;
+        builder.setSummary("Secret plan details.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        privacy.allowConversationText = false;
+
+        Conversation conversation;
+        conversation.appendUserText("Model the rim.");
+
+        // Act
+        auto const request =
+          builder.build(conversation, registry, privacy, {}, nullptr, /*appendLiveContext=*/false);
+
+        // Assert
+        for (std::size_t i = 0; i < request.messages.size(); ++i)
+        {
+            EXPECT_EQ(liveContextText(request, i).find("Secret plan details."), std::string::npos);
+        }
+    }
 } // namespace agent::tests

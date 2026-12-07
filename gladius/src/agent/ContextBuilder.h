@@ -117,6 +117,17 @@ namespace gladius::agent
          *          user's attachments live and which no token budget ever reaches.
          */
         std::size_t maxPayloadBytes = 0;
+        /// @brief False to keep dropping pruned messages silently as before
+        bool llmCompaction = true;
+        /// @brief Target character cap one rolling summary should stay under; 0 falls back to 8000
+        std::size_t summaryMaxChars = 8000;
+        /**
+         * @brief Newly dropped messages that trigger one re-summarization; 0 falls back to pruneChunkMessages
+         * @details Summarizing costs a model call per event, so a whole prune chunk of silent drops
+         *          has to accumulate first. The failure backoff is the same: a failed summary is
+         *          retried once the next batch of that size piles up.
+         */
+        std::size_t summarizeChunkMessages = 32;
     };
 
     /// @brief What a build() kept or dropped, so the caller can put it in the trace
@@ -129,6 +140,12 @@ namespace gladius::agent
         std::size_t messagesSent = 0;
         /// @brief Oldest messages dropped because the history budget was exceeded
         std::size_t messagesPruned = 0;
+        /**
+         * @brief Index in the sent conversation where the kept suffix starts (0 keeps everything)
+         * @details Lets the caller tell exactly which leading window was pruned and fold it into a
+         *          rolling summary, without recomputing the boundary rules.
+         */
+        std::size_t firstSent = 0;
         /// @brief Bytes of image payload actually sent
         std::size_t imageBytesSent = 0;
         /// @brief Total bytes of the request as measured: system prompt, tool schemas and history
@@ -178,6 +195,18 @@ namespace gladius::agent
         }
 
         /**
+         * @brief Sets the rolling summary of pruned history, injected after the opening request
+         * @details The window [system, opening, summary, kept tail] is byte-stable between
+         *          compaction events: the summary only changes when a new prune chunk is folded into
+         *          it, which is the same cadence at which chunk pruning already breaks the prompt
+         *          cache. An empty summary restores today's drop-only behaviour.
+         */
+        void setSummary(std::string summary) noexcept
+        {
+            m_summary = std::move(summary);
+        }
+
+        /**
          * @brief Tell the builder that only the geometry tool surface is registered.
          * @details Prompt text that describes unregistered tools is pure cost: it is re-prefilled on
          *          every turn and invites the model to plan steps it cannot perform.
@@ -221,5 +250,6 @@ namespace gladius::agent
         ContextPolicy m_policy;
         bool m_geometryToolSurface = false;
         AgentRole m_role = AgentRole::Default;
+        std::string m_summary;
     };
 } // namespace gladius::agent

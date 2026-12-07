@@ -294,6 +294,10 @@ namespace gladius::agent::trace
                   {"imagesKept", imagesKept},
                   {"prunedMessages", prunedMessages},
                   {"historyPrunes", historyPrunes},
+                  {"compactions", compactions},
+                  {"compactionMessages", compactionMessages},
+                  {"compactionTokens", compactionTokens},
+                  {"compactionFailures", compactionFailures},
                   {"promptBytesByComponent", promptBytesByComponent},
                   {"largestToolResultBytes", largestToolResultBytes},
                   {"largestToolResultTurn", largestToolResultTurn}}},
@@ -343,6 +347,17 @@ namespace gladius::agent::trace
             else if (kind == "truncation_nudge")
             {
                 ++profile.truncationNudges;
+            }
+            else if (kind == "history_compaction")
+            {
+                ++profile.compactions;
+                profile.compactionMessages += static_cast<std::size_t>(readInt(record, "messages"));
+                profile.compactionTokens
+                  += readInt(record, "inputTokens") + readInt(record, "outputTokens");
+            }
+            else if (kind == "history_compaction_failed")
+            {
+                ++profile.compactionFailures;
             }
         }
 
@@ -814,7 +829,10 @@ namespace gladius::agent::trace
             << " | images kept=" << profile.imagesKept
             << " inLastTurn=" << profile.imagesInHistoryLastTurn
             << " | historyPrunes=" << profile.historyPrunes
-            << " prunedMessages=" << profile.prunedMessages << "\n";
+            << " prunedMessages=" << profile.prunedMessages << " compactions="
+            << profile.compactions << " (" << profile.compactionMessages
+            << " messages, " << profile.compactionTokens << " tokens) compactionFailures="
+            << profile.compactionFailures << "\n";
         out << "  waste: failedToolCalls=" << profile.failedToolCalls << " denied="
             << profile.deniedToolCalls << " turnsAfterFailure=" << profile.turnsAfterFailure
             << " (" << profile.turnsAfterFailureMs << "ms, "
@@ -898,6 +916,10 @@ namespace gladius::agent::trace
             p.imagesKept = ctx.value("imagesKept", std::size_t{0});
             p.prunedMessages = ctx.value("prunedMessages", std::size_t{0});
             p.historyPrunes = ctx.value("historyPrunes", std::size_t{0});
+            p.compactions = ctx.value("compactions", std::size_t{0});
+            p.compactionMessages = ctx.value("compactionMessages", std::size_t{0});
+            p.compactionTokens = ctx.value("compactionTokens", std::int64_t{0});
+            p.compactionFailures = ctx.value("compactionFailures", std::size_t{0});
             if (ctx.contains("promptBytesByComponent") && ctx["promptBytesByComponent"].is_object())
             {
                 p.promptBytesByComponent = ctx["promptBytesByComponent"];
@@ -1029,6 +1051,10 @@ namespace gladius::agent::trace
             agg.imagesKept += p.imagesKept;
             agg.prunedMessages += p.prunedMessages;
             agg.historyPrunes += p.historyPrunes;
+            agg.compactions += p.compactions;
+            agg.compactionMessages += p.compactionMessages;
+            agg.compactionTokens += p.compactionTokens;
+            agg.compactionFailures += p.compactionFailures;
             agg.truncatedTurns += p.truncatedTurns;
             agg.failedToolCalls += p.failedToolCalls;
             agg.deniedToolCalls += p.deniedToolCalls;
