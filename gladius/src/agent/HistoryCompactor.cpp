@@ -180,10 +180,10 @@ namespace gladius::agent
         }
 
         std::string summary = response.text;
-        auto const isSpaceLike = [](unsigned char c) {
+        auto const isSpaceLike = [](unsigned char c) noexcept {
             return c == ' ' || c == '\t' || c == '\n' || c == '\r';
         };
-        auto const isText = [](unsigned char c) { return !isSpaceLike(c); };
+        auto const isText = [isSpaceLike](unsigned char c) noexcept { return !isSpaceLike(c); };
         summary.erase(
           std::find_if_not(summary.begin(), summary.end(), isSpaceLike), summary.end());
         summary.erase(summary.begin(), std::find_if(summary.begin(), summary.end(), isText));

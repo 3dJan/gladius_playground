@@ -191,7 +191,7 @@ namespace gladius::agent::tests
         HistoryCompactor compactor{provider};
         Message imageMessage;
         imageMessage.role = MessageRole::Tool;
-        imageMessage.parts.push_back(ImageContent{std::vector<std::byte>{1, 2, 3}, "image/png"});
+        imageMessage.parts.push_back(ImageContent{std::vector<std::byte>(3, std::byte{}), "image/png"});
 
         // Act
         auto const result = coro::sync_wait(

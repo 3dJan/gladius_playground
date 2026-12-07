@@ -1,7 +1,7 @@
 #pragma once
 
-#include "../Conversation.h"
 #include "../io/CancellationToken.h"
+#include "Conversation.h"
 #include "providers/IAiProvider.h"
 
 #include <coro/coro.hpp>
