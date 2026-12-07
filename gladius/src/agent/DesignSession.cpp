@@ -53,6 +53,30 @@ namespace gladius::agent
                        || node.type == design::DesignNodeType::Feature);
         }
 
+        /// @brief Collect solid leaves below a node, skipping features that may depend on each other
+        void collectSolidLeaves(design::DesignGraph const & graph,
+                                std::string const & nodeId,
+                                std::vector<std::string> & out)
+        {
+            auto const * node = graph.findNode(nodeId);
+            if (node == nullptr)
+            {
+                return;
+            }
+            if (node->children.empty())
+            {
+                if (node->type != design::DesignNodeType::Feature)
+                {
+                    out.push_back(nodeId);
+                }
+                return;
+            }
+            for (auto const & child : node->children)
+            {
+                collectSolidLeaves(graph, child, out);
+            }
+        }
+
         /// @brief Clips free text to a prompt-friendly length
         std::string clipText(std::string const & text, std::size_t maxChars)
         {
@@ -267,11 +291,33 @@ namespace gladius::agent
             {
                 for (auto const & targetId : node.targets)
                 {
-                    if (graph.findNode(targetId) != nullptr)
+                    auto const * target = graph.findNode(targetId);
+                    if (target == nullptr)
+                    {
+                        continue;
+                    }
+                    if (target->children.empty())
                     {
                         task.dependsOn.push_back(targetId);
+                        continue;
+                    }
+                    // A feature may target an ancestor (typically the assembly system). That
+                    // ancestor is not a task, so depending on it would deadlock the run: wait
+                    // for the solid leaves under it instead.
+                    std::vector<std::string> solidLeaves;
+                    collectSolidLeaves(graph, targetId, solidLeaves);
+                    for (auto const & leafId : solidLeaves)
+                    {
+                        if (leafId != nodeId)
+                        {
+                            task.dependsOn.push_back(leafId);
+                        }
                     }
                 }
+                std::sort(task.dependsOn.begin(), task.dependsOn.end());
+                task.dependsOn.erase(
+                  std::unique(task.dependsOn.begin(), task.dependsOn.end()),
+                  task.dependsOn.end());
             }
             tasks.push_back(std::move(task));
         }

@@ -513,6 +513,37 @@ namespace gladius::agent::tests
         EXPECT_EQ(featIt->dependsOn[1], compB);
     }
 
+    TEST(DesignSession_DeriveTasks, FeatureTargetingAncestor_DependsOnSolidLeavesOnly)
+    {
+        // Arrange: features that modify the whole assembly target the system node, which is
+        // not a task and therefore never freezes
+        SessionHarness harness;
+        auto const system = harness.graph.addNode(design::DesignNodeType::System, "Assembly");
+        auto const body = harness.graph.addNode(design::DesignNodeType::Component, "Body", system);
+        auto const studs = harness.graph.addNode(design::DesignNodeType::Feature, "Studs", system);
+        auto const cavity =
+          harness.graph.addNode(design::DesignNodeType::Feature, "Cavity", system);
+        harness.graph.setNodeComposition(studs, design::CompositionMode::Union, 0.0, {system});
+        harness.graph.setNodeComposition(
+          cavity, design::CompositionMode::Difference, 0.0, {system});
+
+        // Act
+        auto const tasks = DesignSession::deriveComponentTasks(harness.graph);
+
+        // Assert: features wait for the solid leaf, never for the non-task system or each other
+        ASSERT_EQ(tasks.size(), 3u);
+        for (auto const & task : tasks)
+        {
+            if (task.nodeId == body)
+            {
+                EXPECT_TRUE(task.dependsOn.empty());
+                continue;
+            }
+            ASSERT_EQ(task.dependsOn.size(), 1u) << task.nodeId;
+            EXPECT_EQ(task.dependsOn[0], body);
+        }
+    }
+
     TEST(DesignSession_Run, ProviderThrowsDuringRolePhase_SubtaskGateIsCleared)
     {
         // Arrange: a provider that blows up mid-run while the requirements phase gate is armed

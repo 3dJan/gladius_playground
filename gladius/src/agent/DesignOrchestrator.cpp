@@ -112,6 +112,34 @@ namespace gladius::agent
                         "the interface contract instead of writing new math.\n");
             return out.str();
         }
+
+        /**
+         * @brief True when a checklist entry proves a measurable contract property.
+         * @details The MVP relaxation may defer judgement checks (visual, manufacturing, manual,
+         *          user) but never the deterministic gates that prove the component's envelope,
+         *          section metrics or domain: a leaf that oversteps its contract looks complete
+         *          and is expensive to unwind later.
+         */
+        bool isContractGate(design::ChecklistKind kind) noexcept
+        {
+            switch (kind)
+            {
+            case design::ChecklistKind::Dimensions:
+            case design::ChecklistKind::Geometry:
+            case design::ChecklistKind::PlaneIntersection:
+            case design::ChecklistKind::DomainBounds:
+            case design::ChecklistKind::Interface:
+            case design::ChecklistKind::Renderability:
+            case design::ChecklistKind::FlatNodeBudget:
+                return true;
+            case design::ChecklistKind::Manufacturing:
+            case design::ChecklistKind::Visual:
+            case design::ChecklistKind::Manual:
+            case design::ChecklistKind::User:
+                return false;
+            }
+            return true;
+        }
     } // namespace
 
     std::vector<std::string> orderNodesForIntegration(design::DesignGraph const & graph,
@@ -328,36 +356,38 @@ namespace gladius::agent
         }
 
         // 4. Scoped checklist entries (if any exist for this node); MVP iterations accept on the
-        //    coarse gates above and prove the checklist during refinement.
+        //    coarse gates above and prove the judgement entries during refinement, but keep the
+        //    measurable contract gates mandatory from the first iteration.
         for (auto const & item : m_todos.items())
         {
-            if (relaxedGates)
-            {
-                break;
-            }
             for (auto const & entry : item.checklist)
             {
-                if (entry.scopeNodeId == task.nodeId && !entry.checked)
+                if (entry.scopeNodeId != task.nodeId || entry.checked)
                 {
-                    ++verdict.gatesFailed;
-                    verdict.action = OrchestratorAction::Redesign;
-                    verdict.reason = "Unchecked checklist entry for node '" + task.nodeId
-                                     + "': " + entry.label;
-                    if (auto const it = entry.evidence.find("lastGateError");
-                        it != entry.evidence.end() && it->is_string())
-                    {
-                        verdict.reason += " (" + it->get<std::string>() + ")";
-                    }
-                    else if (entry.kind == design::ChecklistKind::Manual)
-                    {
-                        verdict.reason += " (check it with update_todo_item if it holds)";
-                    }
-                    else if (entry.kind == design::ChecklistKind::User)
-                    {
-                        verdict.reason += " (ask the user and record the decision)";
-                    }
-                    return verdict;
+                    continue;
                 }
+                if (relaxedGates && !isContractGate(entry.kind))
+                {
+                    continue;
+                }
+                ++verdict.gatesFailed;
+                verdict.action = OrchestratorAction::Redesign;
+                verdict.reason = "Unchecked checklist entry for node '" + task.nodeId
+                                 + "': " + entry.label;
+                if (auto const it = entry.evidence.find("lastGateError");
+                    it != entry.evidence.end() && it->is_string())
+                {
+                    verdict.reason += " (" + it->get<std::string>() + ")";
+                }
+                else if (entry.kind == design::ChecklistKind::Manual)
+                {
+                    verdict.reason += " (check it with update_todo_item if it holds)";
+                }
+                else if (entry.kind == design::ChecklistKind::User)
+                {
+                    verdict.reason += " (ask the user and record the decision)";
+                }
+                return verdict;
             }
         }
         ++verdict.gatesPassed;

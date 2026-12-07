@@ -1219,4 +1219,51 @@ namespace gladius::agent::tests
         }
         EXPECT_FALSE(anyChecked);
     }
+
+    TEST(EvaluateComponent_MvpRelaxation, ContractGateStaysMandatoryButJudgementMayWait)
+    {
+        // Arrange: one leaf with a measurable envelope entry and one judgement entry
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        DesignOrchestrator orchestrator(graph, todos, nullptr);
+        ComponentTask task;
+        task.nodeId = "body_block";
+
+        LeafExecutionOutcome outcome;
+        outcome.hasReport = true;
+        outcome.loopCompleted = true;
+        outcome.componentValidation.passed = true;
+
+        design::ChecklistEntry envelope;
+        envelope.label = "Body block extent is 64.0 x 32.0 x 9.6 mm";
+        envelope.kind = design::ChecklistKind::Dimensions;
+        envelope.scopeNodeId = task.nodeId;
+        design::ChecklistEntry appearance;
+        appearance.label = "External edges sharp";
+        appearance.kind = design::ChecklistKind::Visual;
+        appearance.scopeNodeId = task.nodeId;
+        (void) todos.addItem("Leaf gate", "checklist", {envelope, appearance});
+
+        // Act: first iteration, MVP relaxation on
+        auto const verdict = orchestrator.evaluateComponent(task, outcome, /*relaxedGates=*/true);
+
+        // Assert: the measurable contract still blocks, so the leaf cannot overstep its envelope
+        EXPECT_FALSE(verdict.passed);
+        EXPECT_NE(verdict.reason.find("Body block extent"), std::string::npos)
+          << verdict.reason;
+
+        // Act: the envelope is proved, only the judgement entry is open
+        std::vector<design::ChecklistEntry> proved{envelope, appearance};
+        proved[0].checked = true;
+        (void) todos.updateItem(
+          todos.items().front().id, design::TodoStatus::Pending, {}, &proved);
+        auto const relaxed =
+          orchestrator.evaluateComponent(task, outcome, /*relaxedGates=*/true);
+        auto const strict =
+          orchestrator.evaluateComponent(task, outcome, /*relaxedGates=*/false);
+
+        // Assert: MVP accepts with the judgement entry open, refinement does not
+        EXPECT_TRUE(relaxed.passed) << relaxed.reason;
+        EXPECT_FALSE(strict.passed);
+    }
 } // namespace gladius::agent::tests
