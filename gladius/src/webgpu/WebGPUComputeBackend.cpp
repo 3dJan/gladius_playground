@@ -533,8 +533,13 @@ fn sample_precomputed_sdf(position: vec3<f32>) -> f32 {
             }
 
             auto const owner = shared_from_this();
+            // Take the aliasing pointer before the deleter captures the slot:
+            // function argument evaluation order is indeterminate, and if the
+            // move-capture runs first the slot is null and the pointer below
+            // would alias null, yielding a shared_ptr with a null get().
+            WebGPUFrameBufferSet * const buffers = &slot->buffers;
             return std::shared_ptr<WebGPUFrameBufferSet>(
-              &slot->buffers,
+              buffers,
               [owner, slot = std::move(slot)](WebGPUFrameBufferSet *)
               { owner->release(slot); });
         }

@@ -421,6 +421,45 @@ if(NOT EMSCRIPTEN)
     install(PROGRAMS "$<TARGET_FILE:gladiusmcp>" DESTINATION ${INSTALL_PREFIX}/ OPTIONAL)
 endif()
 
+if(GLADIUS_ENABLE_WEBGPU AND WIN32 AND NOT EMSCRIPTEN)
+    # Dawn's D3D12 backend (built with DAWN_USE_BUILT_DXC) dlopen's the DirectX
+    # Shader Compiler DLLs at runtime. They are not link-time dependencies, so
+    # vcpkg's app-local deployment never copies them next to the executables and
+    # the WebGPU backend silently falls back to OpenCL without them.
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(GLADIUS_DXC_BIN_DIR "debug/bin")
+    else()
+        set(GLADIUS_DXC_BIN_DIR "bin")
+    endif()
+    set(GLADIUS_DXC_SEARCH_DIRS
+        "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/${GLADIUS_DXC_BIN_DIR}"
+        "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin"
+    )
+    foreach(dxc_name IN ITEMS dxil.dll dxcompiler.dll)
+        set(GLADIUS_DXC_DLL "")
+        foreach(dxc_dir IN LISTS GLADIUS_DXC_SEARCH_DIRS)
+            if(EXISTS "${dxc_dir}/${dxc_name}")
+                set(GLADIUS_DXC_DLL "${dxc_dir}/${dxc_name}")
+                break()
+            endif()
+        endforeach()
+        if(GLADIUS_DXC_DLL)
+            foreach(dxc_target ${BINARY} gladiusmcp)
+                add_custom_command(TARGET ${dxc_target} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${GLADIUS_DXC_DLL}" "$<TARGET_FILE_DIR:${dxc_target}>/${dxc_name}"
+                    COMMENT "Bundling ${dxc_name} next to ${dxc_target} (required by Dawn's D3D12 backend)"
+                    VERBATIM)
+            endforeach()
+        else()
+            message(WARNING
+                "Dawn's D3D12 backend requires ${dxc_name} but it was not found under "
+                "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}. The WebGPU backend will "
+                "fail to initialize on Windows and fall back to OpenCL.")
+        endif()
+    endforeach()
+endif()
+
 if (ENABLE_UI_TESTING)
     target_compile_definitions(${BINARY}_lib PUBLIC ENABLE_UI_TESTING=1 IMGUI_ENABLE_TEST_ENGINE)
     target_compile_definitions(${BINARY}_lib_mcp PUBLIC ENABLE_UI_TESTING=1 IMGUI_ENABLE_TEST_ENGINE)
