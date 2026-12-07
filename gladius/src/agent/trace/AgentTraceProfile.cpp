@@ -447,7 +447,7 @@ namespace gladius::agent::trace
 
                 double const prefill = tokensPerSecond(promptTokens, prefillMs);
                 // Output tokens include reasoning, so decode rate is measured over all of generation.
-                double const generationMs = completionMs > prefillMs ? completionMs - prefillMs : 0;
+                std::int64_t const generationMs = completionMs > prefillMs ? completionMs - prefillMs : 0;
                 double const decode = tokensPerSecond(outputTokens, static_cast<std::int64_t>(generationMs));
                 if (prefill > 0.0)
                 {

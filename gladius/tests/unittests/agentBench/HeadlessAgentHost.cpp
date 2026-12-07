@@ -1,6 +1,7 @@
 #include "HeadlessAgentHost.h"
 
 #include "EnvConfig.h"
+#include "../EnvironmentVariableOverrides.h"
 #include "Document.h"
 #include "EventLogger.h"
 #include "FileSystemUtils.h"
@@ -165,18 +166,18 @@ namespace gladius::agent::bench
         {
             m_previous = previous;
         }
-        setenv("GLADIUS_USER_LIBRARY_DIR", m_directory.string().c_str(), 1);
+        gladius::tests::setEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR", m_directory.string());
     }
 
     UserLibrarySandbox::~UserLibrarySandbox()
     {
         if (m_hadPrevious)
         {
-            setenv("GLADIUS_USER_LIBRARY_DIR", m_previous.c_str(), 1);
+            gladius::tests::setEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR", m_previous);
         }
         else
         {
-            unsetenv("GLADIUS_USER_LIBRARY_DIR");
+            gladius::tests::unsetEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR");
         }
     }
 

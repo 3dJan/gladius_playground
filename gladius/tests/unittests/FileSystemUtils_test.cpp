@@ -1,3 +1,4 @@
+#include "EnvironmentVariableOverrides.h"
 #include "FileSystemUtils.h"
 
 #include <filesystem>
@@ -260,15 +261,15 @@ namespace gladius::tests
         auto const sandbox = std::filesystem::temp_directory_path() / "gladius_user_lib_override";
         char const * const previous = std::getenv("GLADIUS_USER_LIBRARY_DIR");
         std::string const previousValue = previous != nullptr ? previous : "";
-        setenv("GLADIUS_USER_LIBRARY_DIR", sandbox.string().c_str(), 1);
+        gladius::tests::setEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR", sandbox.string());
 
         auto const dir = getUserLibraryDir();
         auto const binDir = getBinDir();
 
-        unsetenv("GLADIUS_USER_LIBRARY_DIR");
+        gladius::tests::unsetEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR");
         if (!previousValue.empty())
         {
-            setenv("GLADIUS_USER_LIBRARY_DIR", previousValue.c_str(), 1);
+            gladius::tests::setEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR", previousValue);
         }
         std::error_code ec;
         std::filesystem::remove_all(sandbox, ec);

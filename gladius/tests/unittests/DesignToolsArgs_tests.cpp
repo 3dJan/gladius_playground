@@ -1,3 +1,4 @@
+#include "EnvironmentVariableOverrides.h"
 #include "agent/KnowledgeStore.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
@@ -944,7 +945,7 @@ namespace gladius::design::tests
         std::filesystem::copy_file(std::filesystem::path("testdata") / "SimpleGyroid.3mf",
                                    root / "widgets" / "gyroid_widget.3mf",
                                    std::filesystem::copy_options::overwrite_existing);
-        ::setenv("GLADIUS_USER_LIBRARY_DIR", root.string().c_str(), 1);
+        gladius::tests::setEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR", root.string());
 
         ToolHarness harness;
 
@@ -955,7 +956,7 @@ namespace gladius::design::tests
           "search_library_items", {{"query", "zzz-no-such-part"}}, harness.cancellation);
         auto const orientation = harness.executor.executeSync(
           "search_library_items", nlohmann::json::object(), harness.cancellation);
-        ::unsetenv("GLADIUS_USER_LIBRARY_DIR");
+        gladius::tests::unsetEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR");
         std::filesystem::remove_all(root);
 
         // Assert: ranked hits stay compact, an empty result says how to recover, and a query-less
