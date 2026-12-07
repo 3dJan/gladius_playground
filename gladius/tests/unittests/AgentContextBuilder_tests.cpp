@@ -517,6 +517,7 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         scoped.goalSummary = "Design a 4x8 LEGO brick";
         scoped.componentRequirementsSummary =
           "- req_2 [functional, mandatory, AI-derived]: body envelope 64 x 32 x 9.6 mm\n";
+        scoped.functionInventorySummary = "- 4: box(b: vec3, pos: vec3) -> float\n";
 
         // Act
         auto const request = builder.build(conversation, registry, privacy, scoped);
@@ -528,6 +529,9 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(live.find("req_2"), std::string::npos);
         EXPECT_NE(live.find("AI-derived"), std::string::npos);
         EXPECT_NE(live.find("body envelope 64 x 32 x 9.6 mm"), std::string::npos);
+        // The compact inventory names what already exists without the full program listing
+        EXPECT_NE(live.find("Functions already in the document"), std::string::npos);
+        EXPECT_NE(live.find("box(b: vec3, pos: vec3) -> float"), std::string::npos);
     }
 
     TEST(ContextBuilder, ScopedSnapshot_ShowOnlyAssignedChecklist)

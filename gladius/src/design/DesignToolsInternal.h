@@ -14,16 +14,24 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gladius::nodes
 {
     class Assembly;
     class IssueList;
+    class Model;
 }
 
 namespace gladius::design::detail
 {
+    /// @brief Callable signature of a function, e.g. box(dim: vec3, pos: vec3) -> float
+    [[nodiscard]] std::string functionSignature(nodes::Model & model);
+
+    /// @brief Output names and type names of a function, in declaration order
+    [[nodiscard]] std::vector<std::pair<std::string, std::string>>
+    functionOutputs(nodes::Model & model);
     /// @brief Bytes a program listing may occupy; a tool result is re-prefilled every later turn
     inline constexpr std::size_t kMaxSnippetChars = 12000;
     /// @brief Default cap of a read-only listing; named functions are returned in full

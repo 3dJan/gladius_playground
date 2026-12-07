@@ -568,6 +568,14 @@ namespace gladius::agent
                                    2000,
                                    "get_design_summary");
             }
+            if (!snapshot.functionInventorySummary.empty())
+            {
+                live << "- Functions already in the document (reuse them by id, do not redefine "
+                        "or duplicate them):\n"
+                     << capSection(snapshot.functionInventorySummary,
+                                   1500,
+                                   "get_model_summary");
+            }
             if (!snapshot.inheritedContract.empty())
             {
                 live << "- Inherited interface contract (hard constraints):\n"

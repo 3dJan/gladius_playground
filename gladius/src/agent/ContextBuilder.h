@@ -45,6 +45,8 @@ namespace gladius::agent
         std::string goalSummary;
         /// @brief Requirements the scoped node must satisfy, with provenance markers
         std::string componentRequirementsSummary;
+        /// @brief Compact id/name/signature inventory of the functions already in the document
+        std::string functionInventorySummary;
         /// @brief Pre-formatted interface contract the scoped node must obey
         std::string inheritedContract;
         /// @brief Active variant of the scoped node, so the designer models one thing only

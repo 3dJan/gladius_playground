@@ -53,65 +53,68 @@ namespace gladius::design::detail
             }
             return "float";
         }
+    } // namespace
 
-        /// @brief Callable signature, e.g. box(dim: vec3, pos: vec3) -> float
-        /// @details A listing that only shows names forces the model to re-read the program to
-        ///          learn what a function takes, so it re-implements primitives it already has.
-        std::string functionSignature(nodes::Model & model)
+    /// @brief Callable signature, e.g. box(dim: vec3, pos: vec3) -> float
+    /// @details A listing that only shows names forces the model to re-read the program to
+    ///          learn what a function takes, so it re-implements primitives it already has.
+    std::string functionSignature(nodes::Model & model)
+    {
+        std::string signature = model.getDisplayName().value_or("function") + "(";
+        bool first = true;
+        if (auto * beginNode = model.getBeginNode(); beginNode != nullptr)
         {
-            std::string signature = model.getDisplayName().value_or("function") + "(";
-            bool first = true;
-            if (auto * beginNode = model.getBeginNode(); beginNode != nullptr)
+            for (auto const & [paramName, param] : beginNode->constParameter())
             {
-                for (auto const & [paramName, param] : beginNode->constParameter())
+                if (!first)
                 {
-                    if (!first)
-                    {
-                        signature += ", ";
-                    }
-                    first = false;
-                    signature += paramName + ": " + parameterTypeName(param.getTypeIndex());
+                    signature += ", ";
                 }
+                first = false;
+                signature += paramName + ": " + parameterTypeName(param.getTypeIndex());
             }
-            signature += ") -> ";
-            bool firstOutput = true;
-            if (auto * endNode = model.getEndNode(); endNode != nullptr)
-            {
-                auto const & endParams = endNode->constParameter();
-                for (auto const & [paramName, param] : endParams)
-                {
-                    if (!firstOutput)
-                    {
-                        signature += ", ";
-                    }
-                    firstOutput = false;
-                    if (endParams.size() > 1)
-                    {
-                        signature += paramName + ": ";
-                    }
-                    signature += parameterTypeName(param.getTypeIndex());
-                }
-            }
-            if (firstOutput)
-            {
-                signature += "void";
-            }
-            return signature;
         }
-
-        std::vector<std::pair<std::string, std::string>> functionOutputs(nodes::Model & model)
+        signature += ") -> ";
+        bool firstOutput = true;
+        if (auto * endNode = model.getEndNode(); endNode != nullptr)
         {
-            std::vector<std::pair<std::string, std::string>> outputs;
-            if (auto * endNode = model.getEndNode(); endNode != nullptr)
+            auto const & endParams = endNode->constParameter();
+            for (auto const & [paramName, param] : endParams)
             {
-                for (auto const & [paramName, param] : endNode->constParameter())
+                if (!firstOutput)
                 {
-                    outputs.emplace_back(paramName, parameterTypeName(param.getTypeIndex()));
+                    signature += ", ";
                 }
+                firstOutput = false;
+                if (endParams.size() > 1)
+                {
+                    signature += paramName + ": ";
+                }
+                signature += parameterTypeName(param.getTypeIndex());
             }
-            return outputs;
         }
+        if (firstOutput)
+        {
+            signature += "void";
+        }
+        return signature;
+    }
 
+    std::vector<std::pair<std::string, std::string>> functionOutputs(nodes::Model & model)
+    {
+        std::vector<std::pair<std::string, std::string>> outputs;
+        if (auto * endNode = model.getEndNode(); endNode != nullptr)
+        {
+            for (auto const & [paramName, param] : endNode->constParameter())
+            {
+                outputs.emplace_back(paramName, parameterTypeName(param.getTypeIndex()));
+            }
+        }
+        return outputs;
+    }
+
+    namespace
+    {
         /// @brief Idempotency outcome of a snippet application, ready to merge into a tool result
         nlohmann::json applyReportExtras(ProgramSnippetApplyReport const & report)
         {

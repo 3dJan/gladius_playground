@@ -938,6 +938,34 @@ namespace gladius::agent
                       }
                       snap.componentRequirementsSummary = requirementContext.str();
                   }
+                  if (m_targetDocument != nullptr
+                      && m_targetDocument->getAssembly() != nullptr)
+                  {
+                      // A short inventory beats the full listing for awareness: the leaf knows
+                      // which functions already exist without paying for every body.
+                      constexpr std::size_t MAX_INVENTORY_FUNCTIONS = 24;
+                      std::ostringstream inventory;
+                      std::size_t listed = 0;
+                      auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+                      auto const assembly = m_targetDocument->getAssembly();
+                      for (auto const & [functionId, model] : assembly->getFunctions())
+                      {
+                          if (!model || functionId == 0)
+                          {
+                              continue;
+                          }
+                          if (listed >= MAX_INVENTORY_FUNCTIONS)
+                          {
+                              inventory << "- ... more functions omitted; get_model_summary "
+                                           "lists the rest ...\n";
+                              break;
+                          }
+                          inventory << "- " << functionId << ": "
+                                    << design::detail::functionSignature(*model) << "\n";
+                          ++listed;
+                      }
+                      snap.functionInventorySummary = inventory.str();
+                  }
                   std::string selectedVariant;
                   if (auto const active = m_graph.activeConfiguration())
                   {
