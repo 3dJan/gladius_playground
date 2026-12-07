@@ -531,8 +531,10 @@ namespace gladius::agent::tests
         // Act
         auto const tasks = DesignSession::deriveComponentTasks(harness.graph);
 
-        // Assert: features wait for the solid leaf, never for the non-task system or each other
+        // Assert: features wait for the solid leaf, never for the non-task system or each other,
+        // and the returned list is already in execution order
         ASSERT_EQ(tasks.size(), 3u);
+        EXPECT_EQ(tasks.front().nodeId, body);
         for (auto const & task : tasks)
         {
             if (task.nodeId == body)
@@ -543,6 +545,24 @@ namespace gladius::agent::tests
             ASSERT_EQ(task.dependsOn.size(), 1u) << task.nodeId;
             EXPECT_EQ(task.dependsOn[0], body);
         }
+    }
+
+    TEST(DesignSession_DeriveTasks, MutualFeatureTargets_KeepBothInsteadOfDroppingThem)
+    {
+        // Arrange: two features that target each other, which is a dependency cycle
+        SessionHarness harness;
+        auto const first = harness.graph.addNode(design::DesignNodeType::Feature, "First");
+        auto const second = harness.graph.addNode(design::DesignNodeType::Feature, "Second");
+        harness.graph.setNodeComposition(first, design::CompositionMode::Union, 0.0, {second});
+        harness.graph.setNodeComposition(second, design::CompositionMode::Union, 0.0, {first});
+
+        // Act
+        auto const tasks = DesignSession::deriveComponentTasks(harness.graph);
+
+        // Assert: a cycle must not hang or drop tasks; the orchestrator's fallback runs them
+        ASSERT_EQ(tasks.size(), 2u);
+        EXPECT_EQ(tasks[0].nodeId, first);
+        EXPECT_EQ(tasks[1].nodeId, second);
     }
 
     TEST(DesignSession_Run, ProviderThrowsDuringRolePhase_SubtaskGateIsCleared)

@@ -185,6 +185,8 @@ namespace gladius::agent
         std::vector<std::string> executionOrder;
         std::vector<std::string> frozenNodes;
         std::vector<std::string> importedFunctions;
+        /// @brief Non-fatal workarounds the orchestrator had to take to keep the run going
+        std::vector<std::string> notes;
         /// @brief Library entries written while freezing reusable components
         std::vector<std::string> exportedLibraryEntries;
         std::map<std::string, ComponentReviewVerdict> verdicts;

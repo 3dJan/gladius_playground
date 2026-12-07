@@ -321,7 +321,53 @@ namespace gladius::agent
             }
             tasks.push_back(std::move(task));
         }
-        return tasks;
+
+        // Stable topological order: dependencies first, input order as tie-break. The scheduler
+        // only ever dispatches ready tasks, but the list itself is also shown and prompted in
+        // order, so it should already read in execution order. A cycle keeps its members in
+        // input order instead of dropping them.
+        std::vector<ComponentTask> ordered;
+        ordered.reserve(tasks.size());
+        std::map<std::string, bool> placed;
+        std::map<std::string, bool> isTask;
+        for (auto const & task : tasks)
+        {
+            isTask[task.nodeId] = true;
+        }
+        bool progress = true;
+        while (ordered.size() < tasks.size() && progress)
+        {
+            progress = false;
+            for (auto const & task : tasks)
+            {
+                if (placed[task.nodeId])
+                {
+                    continue;
+                }
+                bool const ready
+                  = std::all_of(task.dependsOn.begin(),
+                                task.dependsOn.end(),
+                                [&](std::string const & dependency)
+                                {
+                                    return isTask.find(dependency) == isTask.end()
+                                           || placed[dependency];
+                                });
+                if (ready)
+                {
+                    ordered.push_back(task);
+                    placed[task.nodeId] = true;
+                    progress = true;
+                }
+            }
+        }
+        for (auto const & task : tasks)
+        {
+            if (!placed[task.nodeId])
+            {
+                ordered.push_back(task);
+            }
+        }
+        return ordered;
     }
 
     bool isSimpleDesignRequest(std::string const & request)

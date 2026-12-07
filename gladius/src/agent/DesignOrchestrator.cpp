@@ -1404,7 +1404,9 @@ namespace gladius::agent
                 return result;
             }
 
-            // Pick the first pending task whose dependencies are all frozen.
+            // Pick the first pending task whose dependencies are all frozen. A dependency that
+            // is not a task (e.g. a feature targeting the assembly system) can never freeze, so
+            // it counts as satisfied instead of deadlocking the run.
             auto readyIt = std::find_if(pending.begin(),
                                         pending.end(),
                                         [&](std::string const & id)
@@ -1413,17 +1415,28 @@ namespace gladius::agent
                                             return std::all_of(deps.begin(),
                                                                deps.end(),
                                                                [&](std::string const & dep)
-                                                               { return frozen[dep]; });
+                                                               {
+                                                                   auto const depTask =
+                                                                     taskById.find(dep);
+                                                                   return depTask == taskById.end()
+                                                                          || frozen[depTask->first];
+                                                               });
                                         });
 
+            std::string nodeId;
             if (readyIt == pending.end())
             {
-                result.error = "Dependency deadlock: no pending component has all dependencies frozen";
-                return result;
+                // Even a target cycle must not end the run: execute the first pending component
+                // and let its own validation and retry budget decide what happens next.
+                nodeId = pending.front();
+                pending.erase(pending.begin());
+                result.notes.push_back("Ignored unsatisfiable dependencies for '" + nodeId + "'");
             }
-
-            std::string const nodeId = *readyIt;
-            pending.erase(readyIt);
+            else
+            {
+                nodeId = *readyIt;
+                pending.erase(readyIt);
+            }
 
             if (frozen[nodeId])
             {
@@ -1801,6 +1814,17 @@ namespace gladius::agent
         }
         result.iterations.push_back(record);
 
+        if (decision.decision == "complete" && acceptedNodes < totalNodes && budgetLeft
+            && !stalemate)
+        {
+            // Complete with open components is contradictory. Keep iterating instead of
+            // ending the run half-wired; the owner's focus and instructions are kept.
+            decision.decision = "continue";
+            decision.rationale = decision.rationale.empty()
+                                   ? "Open components remain"
+                                   : decision.rationale
+                                       + " (overridden: open components remain)";
+        }
         if (decision.decision == "continue" && budgetLeft)
         {
             for (auto const & nodeId : decision.focusNodes)

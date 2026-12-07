@@ -554,6 +554,16 @@ namespace gladius::ui
                       runResult.perRoleTurns[role] += turns;
                   }
                   runResult.effectiveTopology = "hierarchical";
+                  if (!sessionResult.completed && !m_cancellation.isCancelled())
+                  {
+                      // The orchestrator can end a run without its own AgentLoop failing
+                      // (global budget, dependency deadlock, product owner stop). Nothing else
+                      // reports that to the panel, so the run would silently fall back to Ready.
+                      m_eventQueue.push(agent::AgentFailedEvent{
+                        sessionResult.error.empty() ? "Design session did not complete"
+                                                    : sessionResult.error,
+                        agent::classifyErrorText(sessionResult.error, false)});
+                  }
               }
               else
 #endif
