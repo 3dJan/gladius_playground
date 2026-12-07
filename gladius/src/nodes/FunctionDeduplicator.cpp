@@ -7,7 +7,9 @@
 namespace gladius::nodes
 {
     std::vector<DuplicateGroup> FunctionDeduplicator::findDuplicateGroups(
-        Assembly const & assembly)
+        Assembly const & assembly,
+        std::string const & displayNamePrefix,
+        std::set<ResourceId> const & protectedIds)
     {
         auto const & functions = assembly.getFunctions();
         auto const assemblyModelId = assembly.getAssemblyModelId();
@@ -23,11 +25,18 @@ namespace gladius::nodes
                 continue;
             }
 
-            if (model)
+            if (!model || protectedIds.find(id) != protectedIds.end())
             {
-                auto const hash = FunctionalEquality::computeHash(*model);
-                hashGroups[hash].push_back(id);
+                continue;
             }
+            auto const name = model->getDisplayName().value_or("");
+            if (name == "main"
+                || (!displayNamePrefix.empty() && name.rfind(displayNamePrefix, 0) != 0))
+            {
+                continue;
+            }
+            auto const hash = FunctionalEquality::computeHash(*model);
+            hashGroups[hash].push_back(id);
         }
 
         // Now verify actual equality for groups with same hash (handle collisions)
@@ -65,7 +74,7 @@ namespace gladius::nodes
 
                     auto const modelJ = assembly.getFunctions().at(ids[j]);
 
-                    if (FunctionalEquality::areEqual(*modelI, *modelJ))
+                    if (sameFunctionGraph(*modelI, *modelJ))
                     {
                         group.members.push_back(ids[j]);
                         processed[j] = true;
@@ -85,10 +94,18 @@ namespace gladius::nodes
 
     DeduplicationResult FunctionDeduplicator::deduplicate(Assembly & assembly)
     {
+        return deduplicate(assembly, {}, {});
+    }
+
+    DeduplicationResult FunctionDeduplicator::deduplicate(
+        Assembly & assembly,
+        std::string const & displayNamePrefix,
+        std::set<ResourceId> const & protectedIds)
+    {
         DeduplicationResult result;
 
         // Find all duplicate groups
-        result.groups = findDuplicateGroups(assembly);
+        result.groups = findDuplicateGroups(assembly, displayNamePrefix, protectedIds);
 
         // Process each group
         for (auto & group : result.groups)
@@ -215,6 +232,26 @@ namespace gladius::nodes
                     if (callNode->getFunctionId() == oldId)
                     {
                         callNode->setFunctionId(newId);
+                        // The id may come from a connected Resource node; the parameter value
+                        // alone is ignored while that source exists, so rewire it too.
+                        if (auto * param = callNode->getParameter(FieldNames::FunctionId))
+                        {
+                            if (auto const source = param->getConstSource();
+                                source.has_value())
+                            {
+                                if (auto const * port = model->getPort(source->portId))
+                                {
+                                    if (auto * parent = port->getParent())
+                                    {
+                                        if (auto * resourceParam =
+                                              parent->getParameter(FieldNames::ResourceId))
+                                        {
+                                            resourceParam->setValue(newId);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         ++updatedCount;
                     }
                 }

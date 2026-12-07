@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Assembly.h"
+#include <set>
+#include <string>
 #include <vector>
 
 namespace gladius::nodes
@@ -26,14 +28,28 @@ namespace gladius::nodes
       public:
         /// @brief Finds all groups of functionally identical functions
         /// @param assembly The assembly to analyze
+        /// @param displayNamePrefix Only consider functions whose display name starts with this
+        ///                          prefix (empty = every function)
+        /// @param protectedIds Functions that must never be removed (e.g. the rendered root)
         /// @return Vector of duplicate groups (each with 2+ members)
         [[nodiscard]] static std::vector<DuplicateGroup> findDuplicateGroups(
-            Assembly const & assembly);
+            Assembly const & assembly,
+            std::string const & displayNamePrefix = {},
+            std::set<ResourceId> const & protectedIds = {});
 
         /// @brief Removes duplicate functions and updates all references
         /// @param assembly The assembly to deduplicate (modified in place)
         /// @return Result containing counts and groups
         static DeduplicationResult deduplicate(Assembly & assembly);
+
+        /// @brief Removes duplicate functions inside one namespace only
+        /// @param assembly The assembly to deduplicate (modified in place)
+        /// @param displayNamePrefix Only functions whose display name starts with this prefix
+        /// @param protectedIds Functions that must never be removed (e.g. the rendered root)
+        /// @return Result containing counts and groups
+        static DeduplicationResult deduplicate(Assembly & assembly,
+                                               std::string const & displayNamePrefix,
+                                               std::set<ResourceId> const & protectedIds = {});
 
         /// @brief Selects which function to retain from a duplicate group
         /// @param group The group of duplicates

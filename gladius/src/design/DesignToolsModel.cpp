@@ -11,6 +11,7 @@
 #include "../agent/Conversation.h"
 #include "../io/3mf/VolumetricScaffold.h"
 #include "../nodes/Assembly.h"
+#include "../nodes/FunctionDeduplicator.h"
 #include "../nodes/GraphOptimizer.h"
 
 #include <array>
@@ -192,6 +193,63 @@ namespace gladius::design::detail
                 res["scopeError"] = scopeError;
             }
             return res;
+        }
+        /// @brief Resource id the level set currently renders, 0 when unknown.
+        ResourceId currentRootFunctionId(DesignToolContext const & ctx)
+        {
+            if (ctx.document == nullptr)
+            {
+                return 0;
+            }
+            auto const model = ctx.document->get3mfModel();
+            if (!model)
+            {
+                return 0;
+            }
+            return findRootFunctionId(model);
+        }
+
+        /// @brief Merges duplicate functions owned by the component scope.
+        /// @details Keeps the newest id of each structurally identical group, rewires all callers
+        ///          and drops the removed ids from the scope's ownership list. Empty when the run
+        ///          is not scoped or nothing was merged.
+        nlohmann::json deduplicateScopedFunctions(DesignToolContext & ctx, nodes::Assembly & assembly)
+        {
+            nlohmann::json extras = nlohmann::json::object();
+            if (!ctx.componentScope.has_value())
+            {
+                return extras;
+            }
+            auto const result = nodes::FunctionDeduplicator::deduplicate(
+              assembly, ctx.componentScope->namespacePrefix, {currentRootFunctionId(ctx)});
+            if (result.groups.empty())
+            {
+                return extras;
+            }
+            auto & owned = ctx.componentScope->ownedFunctionIds;
+            nlohmann::json merged = nlohmann::json::array();
+            for (auto const & group : result.groups)
+            {
+                nlohmann::json removedIds = nlohmann::json::array();
+                for (auto const member : group.members)
+                {
+                    if (member == group.canonical)
+                    {
+                        continue;
+                    }
+                    removedIds.push_back(member);
+                    owned.erase(std::remove(owned.begin(), owned.end(), member), owned.end());
+                }
+                if (std::find(owned.begin(), owned.end(), group.canonical) == owned.end())
+                {
+                    owned.push_back(group.canonical);
+                }
+                merged.push_back({{"keptId", group.canonical},
+                                  {"removedIds", std::move(removedIds)}});
+            }
+            extras["deduplicatedFunctions"] = std::move(merged);
+            extras["deduplicatedReferences"] = result.updatedReferences;
+            return extras;
         }
     } // namespace
 
@@ -586,10 +644,15 @@ namespace gladius::design::detail
         registry.registerSyncTool(
           {"get_program_snippet",
            "Read the current open document's implicit function program listing. Pass functions to "
-           "read only the named ones; otherwise the listing is trimmed to keep the prompt small.",
+           "read only the named ones; otherwise the whole program is returned once per revision "
+           "(an unchanged repeat returns a marker instead of a second copy).",
            {{"type", "object"},
             {"properties",
-             {{"functions", {{"type", "array"}, {"items", {{"type", "string"}}}}}}}},
+             {{"functions", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+              {"force",
+               {{"type", "boolean"},
+                {"description",
+                 "Re-send the full listing even when it is unchanged since the last send"}}}}}},
            tools::ToolPolicy::ReadOnly},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
           {
@@ -641,27 +704,30 @@ namespace gladius::design::detail
                                  + (names.empty() ? std::string("<none>") : names)},
                               {"availableFunctions", entries}};
                   }
-                  nlohmann::json res = {{"success", true}, {"snippet", filtered}};
+                  nlohmann::json res = {{"success", true},
+                                        {"snippet", filtered},
+                                        {"programRevision", ctx.cache.assemblyRevision}};
                   (void) attachProgramValidationIfInvalid(ctx.document, res);
                   return res;
               }
-              std::string capped =
-                agent_tool_output::capProgramListing(snippet, kMaxReadSnippetChars);
-              if (capped.size() < snippet.size())
+              // The whole program is the authoritative document the agent must not reinvent.
+              // It is large, but history is append-only, so sending it once keeps it cached; an
+              // unchanged repeat only adds tokens, so answer with a marker instead.
+              if (!args.value("force", false)
+                  && ctx.cache.lastSentSnippetRevision == ctx.cache.assemblyRevision)
               {
-                  auto const available = agent_tool_output::programFunctionNames(snippet);
-                  std::string names;
-                  for (auto const & name : available)
-                  {
-                      if (!names.empty())
-                      {
-                          names += ", ";
-                      }
-                      names += name;
-                  }
-                  capped += "\nAvailable functions: " + names;
+                  return {{"success", true},
+                          {"unchanged", true},
+                          {"snippet", ""},
+                          {"programRevision", ctx.cache.assemblyRevision},
+                          {"note",
+                           "The program is unchanged since it was last sent. Pass functions to "
+                           "read specific functions, or force=true to resend the whole listing."}};
               }
-              nlohmann::json res = {{"success", true}, {"snippet", std::move(capped)}};
+              ctx.cache.lastSentSnippetRevision = ctx.cache.assemblyRevision;
+              nlohmann::json res = {{"success", true},
+                                    {"snippet", snippet},
+                                    {"programRevision", ctx.cache.assemblyRevision}};
               (void) attachProgramValidationIfInvalid(ctx.document, res);
               return res;
           });
@@ -755,6 +821,11 @@ namespace gladius::design::detail
                               }
                           }
                       }
+                      auto dedupExtras = deduplicateScopedFunctions(ctx, *assembly);
+                      for (auto const & [key, value] : dedupExtras.items())
+                      {
+                          reportExtras[key] = value;
+                      }
                       normalizedSnippet =
                         ExpressionToGraphConverter::convertProgramToSnippet(*assembly);
                   }
@@ -793,8 +864,7 @@ namespace gladius::design::detail
                         {"error", errors.front()},
                         {"errors", errors},
                         {"appliedFunctions", appliedCount},
-                        {"snippet",
-                         agent_tool_output::capProgramListing(normalizedSnippet, kMaxSnippetChars)}};
+                        {"appliedNames", appliedNames}};
                       (void) attachProgramValidationIfInvalid(ctx.document, err);
                       return err;
                   }
@@ -933,6 +1003,11 @@ namespace gladius::design::detail
                       {
                           appliedNames.push_back(parsed.displayName);
                       }
+                      auto dedupExtras = deduplicateScopedFunctions(ctx, *assembly);
+                      for (auto const & [key, value] : dedupExtras.items())
+                      {
+                          reportExtras[key] = value;
+                      }
                       normalizedSnippet =
                         ExpressionToGraphConverter::convertProgramToSnippet(*assembly);
                   }
@@ -1057,8 +1132,7 @@ namespace gladius::design::detail
                         {"error", errors.front()},
                         {"errors", errors},
                         {"appliedFunctions", appliedCount},
-                        {"snippet",
-                         agent_tool_output::capProgramListing(normalizedSnippet, kMaxSnippetChars)}};
+                        {"appliedNames", appliedNames}};
                       (void) attachProgramValidationIfInvalid(ctx.document, err);
                       co_return err;
                   }

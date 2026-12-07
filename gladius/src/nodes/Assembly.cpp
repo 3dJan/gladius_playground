@@ -1,4 +1,5 @@
 #include "Assembly.h"
+#include "DerivedNodes.h"
 #include "Model.h"
 #include "Visitor.h"
 #include <cstdio>
@@ -8,6 +9,113 @@
 
 namespace gladius::nodes
 {
+    namespace
+    {
+        /// @brief Strict value equality of two parameters' constants
+        bool sameValue(VariantParameter const & lhs, VariantParameter const & rhs)
+        {
+            auto const lhsValue = lhs.getValue();
+            auto const rhsValue = rhs.getValue();
+            if (lhsValue.index() != rhsValue.index())
+            {
+                return false;
+            }
+            if (auto const * value = std::get_if<float>(&lhsValue))
+            {
+                return *value == std::get<float>(rhsValue);
+            }
+            if (auto const * value = std::get_if<float3>(&lhsValue))
+            {
+                auto const & other = std::get<float3>(rhsValue);
+                return value->x == other.x && value->y == other.y && value->z == other.z;
+            }
+            if (auto const * value = std::get_if<Matrix4x4>(&lhsValue))
+            {
+                return *value == std::get<Matrix4x4>(rhsValue);
+            }
+            if (auto const * value = std::get_if<int>(&lhsValue))
+            {
+                return *value == std::get<int>(rhsValue);
+            }
+            if (auto const * value = std::get_if<std::string>(&lhsValue))
+            {
+                return *value == std::get<std::string>(rhsValue);
+            }
+            if (auto const * value = std::get_if<ResourceId>(&lhsValue))
+            {
+                return *value == std::get<ResourceId>(rhsValue);
+            }
+            if (auto const * value = std::get_if<ResourceKey>(&lhsValue))
+            {
+                return *value == std::get<ResourceKey>(rhsValue);
+            }
+            return true;
+        }
+
+        bool sameParameter(IParameter const & lhs, IParameter const & rhs)
+        {
+            auto const & lhsSource = lhs.getConstSource();
+            auto const & rhsSource = rhs.getConstSource();
+            if (lhsSource.has_value() != rhsSource.has_value())
+            {
+                return false;
+            }
+            if (lhsSource.has_value())
+            {
+                return lhsSource->nodeId == rhsSource->nodeId
+                       && lhsSource->portId == rhsSource->portId;
+            }
+            return sameValue(static_cast<VariantParameter const &>(lhs),
+                             static_cast<VariantParameter const &>(rhs));
+        }
+    } // namespace
+
+    bool sameFunctionGraph(Model const & lhs, Model const & rhs)
+    {
+        if (lhs.getSize() != rhs.getSize())
+        {
+            return false;
+        }
+        auto const & lhsOrder = lhs.getOutputOrder();
+        auto const & rhsOrder = rhs.getOutputOrder();
+        if (lhsOrder.size() != rhsOrder.size())
+        {
+            return false;
+        }
+        for (std::size_t index = 0; index < lhsOrder.size(); ++index)
+        {
+            auto const lhsNode = lhs.getNode(lhsOrder[index]);
+            auto const rhsNode = rhs.getNode(rhsOrder[index]);
+            if (!lhsNode.has_value() || !rhsNode.has_value())
+            {
+                if (lhsNode.has_value() != rhsNode.has_value())
+                {
+                    return false;
+                }
+                continue;
+            }
+            if ((*lhsNode)->name() != (*rhsNode)->name())
+            {
+                return false;
+            }
+            auto const & lhsParams = (*lhsNode)->constParameter();
+            auto const & rhsParams = (*rhsNode)->constParameter();
+            if (lhsParams.size() != rhsParams.size())
+            {
+                return false;
+            }
+            for (auto const & [name, lhsParam] : lhsParams)
+            {
+                auto const rhsIt = rhsParams.find(name);
+                if (rhsIt == rhsParams.end() || !sameParameter(lhsParam, rhsIt->second))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     Assembly::Assembly()
     {
         m_subModels[m_assemblyModelId] = std::make_shared<Model>();

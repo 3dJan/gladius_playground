@@ -15,8 +15,10 @@
 #include <array>
 #include <coro/coro.hpp>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
@@ -120,6 +122,10 @@ namespace gladius::design
         std::uint64_t assemblyRevision = 0;
         std::uint64_t cachedSnippetRevision = 0;
         std::string cachedProgramSnippet;
+        /// @brief Revision of the last full program listing sent to the model
+        /// @details The listing is large and append-only history keeps it cached; re-sending an
+        ///          unchanged copy only costs tokens, so a repeat request answers "unchanged".
+        std::uint64_t lastSentSnippetRevision = std::numeric_limits<std::uint64_t>::max();
         std::uint64_t cachedSummaryRevision = 0;
         nlohmann::json cachedModelSummary;
 

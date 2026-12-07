@@ -43,6 +43,14 @@ namespace gladius::nodes
         SharedModel model;
     };
 
+    /**
+     * @brief Structural equality of two function graphs, including input wiring.
+     * @details nodes::FunctionalEquality compares node types and constant values but treats any
+     *          two connected inputs as equal, so it cannot tell pos.x from pos.y. Deciding
+     *          whether two functions are duplicates must not have that blind spot.
+     */
+    [[nodiscard]] bool sameFunctionGraph(Model const & lhs, Model const & rhs);
+
     class Assembly
     {
       public:
@@ -101,7 +109,6 @@ namespace gladius::nodes
             std::string const & targetName,
             std::set<ResourceId> const & existingIds,
             SharedModel const & excludeModel) const;
-
         void updateInputsAndOutputs();
 
         void setFallbackValueLevelSet(OptionalFAllbackvalue value)

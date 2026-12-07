@@ -47,115 +47,7 @@ namespace gladius
             return ArgumentType::Scalar;
         }
 
-        /// @brief Strict value equality of two parameters' constants
-        bool sameValue(nodes::VariantParameter const & lhs, nodes::VariantParameter const & rhs)
-        {
-            auto const lhsValue = lhs.getValue();
-            auto const rhsValue = rhs.getValue();
-            if (lhsValue.index() != rhsValue.index())
-            {
-                return false;
-            }
-            if (auto const * value = std::get_if<float>(&lhsValue))
-            {
-                return *value == std::get<float>(rhsValue);
-            }
-            if (auto const * value = std::get_if<nodes::float3>(&lhsValue))
-            {
-                auto const & other = std::get<nodes::float3>(rhsValue);
-                return value->x == other.x && value->y == other.y && value->z == other.z;
-            }
-            if (auto const * value = std::get_if<nodes::Matrix4x4>(&lhsValue))
-            {
-                return *value == std::get<nodes::Matrix4x4>(rhsValue);
-            }
-            if (auto const * value = std::get_if<int>(&lhsValue))
-            {
-                return *value == std::get<int>(rhsValue);
-            }
-            if (auto const * value = std::get_if<std::string>(&lhsValue))
-            {
-                return *value == std::get<std::string>(rhsValue);
-            }
-            if (auto const * value = std::get_if<ResourceId>(&lhsValue))
-            {
-                return *value == std::get<ResourceId>(rhsValue);
-            }
-            if (auto const * value = std::get_if<ResourceKey>(&lhsValue))
-            {
-                return *value == std::get<ResourceKey>(rhsValue);
-            }
-            return true;
-        }
 
-        bool sameParameter(nodes::IParameter const & lhs, nodes::IParameter const & rhs)
-        {
-            auto const & lhsSource = lhs.getConstSource();
-            auto const & rhsSource = rhs.getConstSource();
-            if (lhsSource.has_value() != rhsSource.has_value())
-            {
-                return false;
-            }
-            if (lhsSource.has_value())
-            {
-                return lhsSource->nodeId == rhsSource->nodeId
-                       && lhsSource->portId == rhsSource->portId;
-            }
-            return sameValue(static_cast<nodes::VariantParameter const &>(lhs),
-                             static_cast<nodes::VariantParameter const &>(rhs));
-        }
-
-        /**
-         * @brief Structural equality of two function graphs, including input wiring.
-         * @details nodes::FunctionalEquality compares node types and constant values but treats
-         *          any two connected inputs as equal, so it cannot tell pos.x from pos.y. Deciding
-         *          whether a snippet is a re-application must not have that blind spot.
-         */
-        bool sameFunction(nodes::Model const & lhs, nodes::Model const & rhs)
-        {
-            if (lhs.getSize() != rhs.getSize())
-            {
-                return false;
-            }
-            auto const & lhsOrder = lhs.getOutputOrder();
-            auto const & rhsOrder = rhs.getOutputOrder();
-            if (lhsOrder.size() != rhsOrder.size())
-            {
-                return false;
-            }
-            for (std::size_t index = 0; index < lhsOrder.size(); ++index)
-            {
-                auto const lhsNode = lhs.getNode(lhsOrder[index]);
-                auto const rhsNode = rhs.getNode(rhsOrder[index]);
-                if (!lhsNode.has_value() || !rhsNode.has_value())
-                {
-                    if (lhsNode.has_value() != rhsNode.has_value())
-                    {
-                        return false;
-                    }
-                    continue;
-                }
-                if ((*lhsNode)->name() != (*rhsNode)->name())
-                {
-                    return false;
-                }
-                auto const & lhsParams = (*lhsNode)->constParameter();
-                auto const & rhsParams = (*rhsNode)->constParameter();
-                if (lhsParams.size() != rhsParams.size())
-                {
-                    return false;
-                }
-                for (auto const & [name, lhsParam] : lhsParams)
-                {
-                    auto const rhsIt = rhsParams.find(name);
-                    if (rhsIt == rhsParams.end() || !sameParameter(lhsParam, rhsIt->second))
-                    {
-                        return false;
-                    }
-                }
-            }
-            return true;
-        }
 
         std::string trimmed(std::string const & text)
         {
@@ -588,7 +480,7 @@ namespace gladius
                     {
                         continue;
                     }
-                    if (sameFunction(*existingModel, candidate))
+                    if (nodes::sameFunctionGraph(*existingModel, candidate))
                     {
                         // Re-applying the same snippet is a no-op, not a second function.
                         report.unchanged.push_back(
@@ -632,7 +524,7 @@ namespace gladius
                     {
                         continue;
                     }
-                    if (sameFunction(*existingModel, candidate))
+                    if (nodes::sameFunctionGraph(*existingModel, candidate))
                     {
                         report.hints.push_back(
                           "'" + block.displayName + "' (ID "

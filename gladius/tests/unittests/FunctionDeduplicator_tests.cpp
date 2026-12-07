@@ -403,4 +403,38 @@ namespace gladius::tests
         EXPECT_NE(m_assembly->findModel(duplicate), nullptr);
     }
 
+
+    TEST_F(FunctionDeduplicator_Test, Deduplicate_WithNamePrefix_LeavesOtherNamespacesAlone)
+    {
+        // Arrange: two identical functions in the scope and one identical outside it
+        auto const scopedA = addFunctionWithConstant(2.0f);
+        auto const scopedB = addFunctionWithConstant(2.0f);
+        auto const foreign = addFunctionWithConstant(2.0f);
+        m_assembly->findModel(scopedA)->setDisplayName("outer_block_body");
+        m_assembly->findModel(scopedB)->setDisplayName("outer_block_body");
+        m_assembly->findModel(foreign)->setDisplayName("other_body");
+
+        // Act
+        auto const result = FunctionDeduplicator::deduplicate(*m_assembly, "outer_block");
+
+        // Assert: only the scoped duplicate was merged
+        EXPECT_EQ(result.removedCount, 1u);
+        EXPECT_NE(m_assembly->findModel(foreign), nullptr);
+    }
+
+    TEST_F(FunctionDeduplicator_Test, Deduplicate_ProtectedId_IsNeverRemoved)
+    {
+        // Arrange: two identical functions, one of them is the rendered root
+        auto const root = addFunctionWithConstant(3.0f);
+        auto const duplicate = addFunctionWithConstant(3.0f);
+        m_assembly->findModel(root)->setDisplayName("preview_body");
+        m_assembly->findModel(duplicate)->setDisplayName("preview_body");
+
+        // Act
+        auto const result = FunctionDeduplicator::deduplicate(*m_assembly, "preview", {root});
+
+        // Assert: nothing was merged because the only partner is protected
+        EXPECT_EQ(result.removedCount, 0u);
+        EXPECT_NE(m_assembly->findModel(root), nullptr);
+    }
 } // namespace gladius::tests

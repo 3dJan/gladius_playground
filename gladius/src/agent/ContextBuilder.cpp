@@ -228,6 +228,11 @@ namespace gladius::agent
               "- Do not invent numeric tolerances the user did not state; when one is needed, "
               "state it once as an\n"
               "  assumption and derive the acceptance band from it once.\n"
+              "- Keep the user's own counts and units verbatim: if the request says 4x8 studs, a "
+              "requirement must not\n"
+              "  silently become 2x4. Cross-check counts against pitch-derived dimensions (N "
+              "studs x 8 mm) and state\n"
+              "  any reinterpretation as an explicit assumption.\n"
               "- Do not design geometry, do not write snippets, do not decompose. Report and "
               "stop.\n";
             break;
@@ -305,7 +310,10 @@ namespace gladius::agent
                    "only write math\n"
                    "  for what the library cannot give you, and when an entry matches, import it "
                    "and stop\n"
-                   "  re-deriving its math.\n"
+                   "  re-deriving its math. Read an imported or existing function's exact "
+                   "signature with\n"
+                   "  get_program_snippet before calling it: the parameter order and types are "
+                   "authoritative there.\n"
                    "- Apply it in one begin_edit / set_program_snippet / commit_edit cycle, then "
                    "capture_viewport once\n"
                    "  (when the tool is available) to check the outside. Verify internals with "
