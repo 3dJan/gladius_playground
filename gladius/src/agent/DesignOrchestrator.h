@@ -143,6 +143,29 @@ namespace gladius::agent
         std::size_t refinedNodes = 0;
         std::size_t totalNodes = 0;
         std::string snapshotPath;
+        /// @brief False when no visual review ran (no capture/judge or no vision)
+        bool visualAvailable = false;
+        /// @brief The judge's verdict when the review ran
+        bool visualPasses = false;
+        /// @brief What the judge observed in the rendered views
+        std::string visualObserved;
+        /// @brief Issues the judge listed when the verdict failed
+        std::vector<std::string> visualIssues;
+    };
+
+    /// @brief Outcome of the advisory visual review at the close of one iteration
+    struct IterationVisualReview
+    {
+        /// @brief False when no review ran (no capture/judge callbacks or no vision support)
+        bool available = false;
+        /// @brief The judge's verdict when the review ran
+        bool passes = false;
+        /// @brief What the judge observed in the rendered views
+        std::string observed;
+        /// @brief Issues the judge listed when the verdict failed
+        std::vector<std::string> issues;
+        /// @brief Why the review could not run or the judge failed
+        std::string error;
     };
 
     /// @brief Aggregate metrics emitted by `DesignOrchestrator::run`
@@ -218,6 +241,19 @@ namespace gladius::agent
             m_runControl = runControl;
         }
 
+        /// @brief Provide the host's viewport capture and vision judge for iteration reviews
+        /// @details The orchestrator renders four orthographic views at the close of every
+        ///          iteration and hands them to the judge; the verdict informs the product owner
+        ///          and is recorded on the iteration. Without the callbacks the review is skipped.
+        void setVisualCallbacks(design::ViewportCaptureCallback captureViewport,
+                                design::VisualJudgeCallback visualJudge,
+                                bool supportsVision) noexcept
+        {
+            m_captureViewport = std::move(captureViewport);
+            m_visualJudge = std::move(visualJudge);
+            m_supportsVision = supportsVision;
+        }
+
         /// @brief Re-queue `nodeId` and any downstream dependents after a requirement revision
         void reviseRequirementAndRequeue(std::string const & requirementId,
                                          std::string const & newDescription,
@@ -261,6 +297,7 @@ namespace gladius::agent
          * @details Runs the LLM owner when a provider is configured and falls back to a
          *          deterministic decision (continue while work remains, otherwise complete).
          *          The owner can add requirements, add components, focus or accept nodes.
+         *          `visualReview` carries the advisory iteration verdict shown to the owner.
          */
         [[nodiscard]] design::IterationDecision runProductOwnerReview(
           std::size_t iteration,
@@ -268,11 +305,23 @@ namespace gladius::agent
           std::map<std::string, std::string> const & verdictReasons,
           OrchestratorConfig const & config,
           io::CancellationToken const & cancellation,
-          trace::AgentTraceRecorder * trace);
+          trace::AgentTraceRecorder * trace,
+          IterationVisualReview const * visualReview = nullptr);
+
+        /// @brief Advisory visual review at the close of one iteration
+        /// @details Renders four orthographic views and asks the host's vision judge whether the
+        ///          current geometry satisfies the goal, the requirements and the unchecked visual
+        ///          checklist entries. Never blocks the iteration: a missing callback, a failed
+        ///          capture or an unavailable judge simply records `available = false`.
+        [[nodiscard]] IterationVisualReview runIterationVisualReview(
+          std::size_t iteration,
+          io::CancellationToken const & cancellation,
+          trace::AgentTraceRecorder * trace) const;
 
         /// @brief Write the iteration snapshot next to the design document
         std::string writeIterationSnapshot(std::size_t iteration,
-                                           design::IterationDecision const & decision);
+                                           design::IterationDecision const & decision,
+                                           IterationVisualReview const & visualReview);
 
         [[nodiscard]] LeafExecutionOutcome runLeafWithAgentLoop(
           ComponentTask const & task,
@@ -294,5 +343,11 @@ namespace gladius::agent
         AgentEventQueue * m_eventQueue = nullptr;
         /// @brief Host pause/resume control forwarded to leaf runs; null fails on a limit
         AgentRunControl * m_runControl = nullptr;
+        /// @brief Host viewport capture used by the per-iteration visual review
+        design::ViewportCaptureCallback m_captureViewport;
+        /// @brief Host vision judge used by the per-iteration visual review
+        design::VisualJudgeCallback m_visualJudge;
+        /// @brief False when the active model cannot see images; skips the visual review
+        bool m_supportsVision = true;
     };
 } // namespace gladius::agent

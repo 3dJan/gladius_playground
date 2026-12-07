@@ -3,7 +3,6 @@
 #include "Conversation.h"
 #include "../io/CancellationToken.h"
 
-#include <coro/sync_wait.hpp>
 #include <exception>
 #include <string>
 #include <utility>
@@ -257,29 +256,5 @@ namespace gladius::agent
             }
         }
         co_return verdict;
-    }
-
-    VisionVerdict VisionJudge::judgeBlocking(
-      std::string const & goal,
-      std::vector<std::string> const & requirements,
-      std::vector<std::string> const & visualRubric,
-      std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
-      std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
-      std::vector<VisionReferenceImage> const & referenceImages)
-    {
-#ifdef __EMSCRIPTEN__
-        (void) goal;
-        (void) requirements;
-        (void) visualRubric;
-        (void) views;
-        (void) viewFraming;
-        (void) referenceImages;
-        VisionVerdict verdict;
-        verdict.error = "Blocking vision judge is unavailable in web builds";
-        return verdict;
-#else
-        return coro::sync_wait(
-          judge(goal, requirements, visualRubric, views, viewFraming, referenceImages));
-#endif
     }
 } // namespace gladius::agent
