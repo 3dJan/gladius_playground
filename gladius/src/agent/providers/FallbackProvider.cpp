@@ -59,11 +59,9 @@ namespace gladius::agent
                     co_return CompletionResponse{{}, {}, "", false, "Cancelled"};
                 }
 
-                std::string bufferedDelta;
                 bool emittedDelta = false;
                 TextDeltaCallback guardedDelta = [&](std::string const & delta) {
                     emittedDelta = true;
-                    bufferedDelta += delta;
                     if (onDelta)
                     {
                         onDelta(delta);

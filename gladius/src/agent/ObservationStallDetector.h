@@ -116,6 +116,10 @@ namespace gladius::agent
         std::size_t const m_repeatThreshold;
         std::map<std::size_t, std::size_t> m_toolRepeatCounts;
         std::map<std::size_t, std::size_t> m_textRepeatCounts;
+        /// @brief Running maximum of m_toolRepeatCounts, so evaluate() does not scan the map
+        std::size_t m_worstToolRepeatCount = 0;
+        /// @brief Running maximum of m_textRepeatCounts, so evaluate() does not scan the map
+        std::size_t m_worstTextRepeatCount = 0;
         /// @brief Most repeated identical long line inside one text block
         std::size_t m_worstIntraTextRepeat = 0;
         bool m_everEscalated = false;

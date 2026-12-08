@@ -53,6 +53,8 @@ namespace gladius::agent
     {
         MessageRole role = MessageRole::User;
         std::vector<Content> parts;
+        /// @brief Cached token estimate; messages are immutable once appended, so it is measured once
+        mutable std::size_t cachedTokenEstimate = 0;
     };
 
     /// @brief Provider-neutral conversation history

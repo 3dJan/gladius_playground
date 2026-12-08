@@ -4,7 +4,7 @@
 #include <cctype>
 #include <cstdint>
 #include <functional>
-#include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace gladius::agent
@@ -45,17 +45,6 @@ namespace gladius::agent
         constexpr std::size_t kNoProgressMaxDistinctCalls = 4;
         /// @brief Distinct results that still count as no new information
         constexpr std::size_t kNoProgressMaxDistinctResults = 2;
-
-        /// @brief Most frequent count in a repeat map
-        std::size_t worstCount(std::map<std::size_t, std::size_t> const & counts) noexcept
-        {
-            std::size_t worst = 0;
-            for (auto const & entry : counts)
-            {
-                worst = std::max(worst, entry.second);
-            }
-            return worst;
-        }
 
         /// @brief Number of distinct values inside a bounded window
         std::size_t distinctCount(std::deque<std::size_t> const & window)
@@ -105,7 +94,8 @@ namespace gladius::agent
         signature.push_back('\0');
         signature += arguments.dump();
         std::size_t const fingerprint = hashObservation(signature);
-        ++m_toolRepeatCounts[fingerprint];
+        std::size_t const repeats = ++m_toolRepeatCounts[fingerprint];
+        m_worstToolRepeatCount = std::max(m_worstToolRepeatCount, repeats);
 
         ++m_toolCallsSinceMutation;
         m_toolWindow.push_back(fingerprint);
@@ -140,26 +130,33 @@ namespace gladius::agent
         {
             return;
         }
-        ++m_textRepeatCounts[hashObservation(text)];
+        std::size_t const textRepeats = ++m_textRepeatCounts[hashObservation(text)];
+        m_worstTextRepeatCount = std::max(m_worstTextRepeatCount, textRepeats);
 
         // A model that re-derives the same paragraph verbatim inside one block is looping even
         // when every whole-block observation is unique, so count long repeated lines too.
-        std::map<std::string, std::size_t> paragraphCounts;
-        std::istringstream lines{text};
-        std::string line;
-        while (std::getline(lines, line))
+        // Keys are views into `text`, which outlives the map: no line is copied.
+        std::map<std::string_view, std::size_t> paragraphCounts;
+        std::size_t lineStart = 0;
+        while (lineStart <= text.size())
         {
+            std::size_t const lineEnd = std::min(text.find('\n', lineStart), text.size());
+            std::string_view const line(text.data() + lineStart, lineEnd - lineStart);
             auto const first = line.find_first_not_of(" \t\r");
-            if (first == std::string::npos)
+            if (first != std::string_view::npos)
             {
-                continue;
+                auto const last = line.find_last_not_of(" \t\r");
+                std::string_view const trimmed = line.substr(first, last - first + 1);
+                if (trimmed.size() >= kMinRepeatedParagraphChars)
+                {
+                    ++paragraphCounts[trimmed];
+                }
             }
-            auto const last = line.find_last_not_of(" \t\r");
-            std::string const trimmed = line.substr(first, last - first + 1);
-            if (trimmed.size() >= kMinRepeatedParagraphChars)
+            if (lineEnd >= text.size())
             {
-                ++paragraphCounts[trimmed];
+                break;
             }
+            lineStart = lineEnd + 1;
         }
         for (auto const & [paragraph, count] : paragraphCounts)
         {
@@ -229,11 +226,11 @@ namespace gladius::agent
         {
             return Reason::None;
         }
-        if (worstCount(m_toolRepeatCounts) >= m_repeatThreshold)
+        if (m_worstToolRepeatCount >= m_repeatThreshold)
         {
             return Reason::RepeatedCall;
         }
-        if (worstCount(m_textRepeatCounts) >= m_repeatThreshold)
+        if (m_worstTextRepeatCount >= m_repeatThreshold)
         {
             return Reason::RepeatedText;
         }
@@ -286,8 +283,8 @@ namespace gladius::agent
 
     std::size_t ObservationStallDetector::worstRepeatCount() const noexcept
     {
-        return std::max({worstCount(m_toolRepeatCounts),
-                         worstCount(m_textRepeatCounts),
+        return std::max({m_worstToolRepeatCount,
+                         m_worstTextRepeatCount,
                          m_worstIntraTextRepeat});
     }
 
@@ -301,6 +298,8 @@ namespace gladius::agent
     {
         m_toolRepeatCounts.clear();
         m_textRepeatCounts.clear();
+        m_worstToolRepeatCount = 0;
+        m_worstTextRepeatCount = 0;
         m_worstIntraTextRepeat = 0;
         m_textHistory.clear();
         m_nearDuplicateStreak = 0;
@@ -332,14 +331,27 @@ namespace gladius::agent
             }
         }
 
-        std::vector<std::string> words;
-        std::istringstream stream{normalized};
-        for (std::string word; stream >> word;)
+        // Views into `normalized`: tokenizing without allocating one string per word.
+        std::vector<std::string_view> words;
+        words.reserve(normalized.size() / 4 + 1);
+        std::size_t wordStart = 0;
+        while (wordStart < normalized.size())
         {
-            words.push_back(std::move(word));
+            wordStart = normalized.find_first_not_of(' ', wordStart);
+            if (wordStart == std::string::npos)
+            {
+                break;
+            }
+            std::size_t const wordEnd = std::min(normalized.find(' ', wordStart), normalized.size());
+            words.emplace_back(normalized.data() + wordStart, wordEnd - wordStart);
+            wordStart = wordEnd;
         }
 
         Fingerprint shingles;
+        if (words.size() >= kShingleWords)
+        {
+            shingles.reserve(words.size() - kShingleWords + 1);
+        }
         for (std::size_t i = 0; i + kShingleWords <= words.size(); ++i)
         {
             std::uint64_t hash = 1469598103934665603ULL;

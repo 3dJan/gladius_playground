@@ -179,7 +179,7 @@ namespace gladius::agent::tests
           compactor.compact("", {imageMessage}, 4000, /*supportsVision=*/true, io::CancellationToken{}));
 
         // Assert
-        EXPECT_TRUE(result.ok);
+        EXPECT_TRUE(result.ok) << result.error;
         ASSERT_EQ(provider.capturedRequests.size(), 1u);
         EXPECT_EQ(countImages(provider.capturedRequests[0]), 1u);
     }
@@ -250,6 +250,45 @@ namespace gladius::agent::tests
         EXPECT_FALSE(result.ok);
         EXPECT_NE(result.error.find("cancelled"), std::string::npos);
         EXPECT_TRUE(provider.capturedRequests.empty());
+    }
+
+    TEST(HistoryCompactor, Compact_OversizeSummary_IsTruncatedToCap)
+    {
+        // Arrange
+        ScriptCompactorProvider provider;
+        provider.responses.push(
+          CompletionResponse{std::string(200, 'x'), {}, "stop", true, ""});
+        HistoryCompactor compactor{provider};
+
+        // Act
+        auto const result = coro::sync_wait(
+          compactor.compact("", {makeTextMessage(MessageRole::User, "hello")},
+                            50, false, io::CancellationToken{}));
+
+        // Assert
+        EXPECT_TRUE(result.ok);
+        EXPECT_EQ(result.summary.size(), 50u);
+    }
+
+    TEST(HistoryCompactor, Compact_NoVisionImageThenText_KeepsPlaceholderAndFollowingText)
+    {
+        // Arrange
+        ScriptCompactorProvider provider;
+        HistoryCompactor compactor{provider};
+        Message mixed;
+        mixed.role = MessageRole::Tool;
+        mixed.parts.push_back(ImageContent{std::vector<std::byte>(3, std::byte{}), "image/png"});
+        mixed.parts.push_back(TextContent{"measured after the capture"});
+
+        // Act
+        auto const result = coro::sync_wait(
+          compactor.compact("", {mixed}, 4000, /*supportsVision=*/false, io::CancellationToken{}));
+
+        // Assert
+        EXPECT_TRUE(result.ok);
+        auto const prompt = joinUserText(provider.capturedRequests[0]);
+        EXPECT_NE(prompt.find("image omitted"), std::string::npos);
+        EXPECT_NE(prompt.find("measured after the capture"), std::string::npos);
     }
 
     TEST(HistoryCompactor, Compact_HugeToolResult_IsClipped)

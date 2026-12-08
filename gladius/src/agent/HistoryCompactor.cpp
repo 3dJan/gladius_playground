@@ -111,6 +111,7 @@ namespace gladius::agent
                     }
                     else
                     {
+                        lineStarted = true;
                         line += "<image omitted: " + std::to_string(image->data.size())
                                 + " bytes>\n";
                     }
@@ -161,12 +162,9 @@ namespace gladius::agent
         parts.emplace_back(TextContent{"Rewrite the above into one summary of at most "
                                         + std::to_string(maxSummaryChars) + " characters."});
 
-        Conversation conversation;
-        conversation.append(Message{MessageRole::User, std::move(parts)});
-
         CompletionRequest request;
         request.systemPrompt = kHistoryCompactionSystemPrompt;
-        request.messages = conversation.messages();
+        request.messages.push_back(Message{MessageRole::User, std::move(parts)});
         request.conversationMessages = 0;
 
         CompletionResponse response = co_await m_provider.complete(request, nullptr, cancellation);
@@ -180,16 +178,30 @@ namespace gladius::agent
         }
 
         std::string summary = response.text;
-        auto const isSpaceLike = [](unsigned char c) noexcept {
-            return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-        };
-        auto const isText = [isSpaceLike](unsigned char c) noexcept { return !isSpaceLike(c); };
-        summary.erase(
-          std::find_if_not(summary.begin(), summary.end(), isSpaceLike), summary.end());
-        summary.erase(summary.begin(), std::find_if(summary.begin(), summary.end(), isText));
+        auto const first = summary.find_first_not_of(" \t\n\r");
+        auto const last = summary.find_last_not_of(" \t\n\r");
+        summary = first == std::string::npos ? std::string{}
+                                            : summary.substr(first, last - first + 1);
         if (summary.empty())
         {
             result.error = "Compactor returned an empty summary";
+            co_return result;
+        }
+        if (maxSummaryChars > 0 && summary.size() > maxSummaryChars)
+        {
+            // The model was asked for a cap but may ignore it. Keeping the overlong answer would
+            // make compaction a net token loss, so cut on a UTF-8 boundary instead of failing.
+            std::size_t cut = maxSummaryChars;
+            while (cut > 0
+                   && (static_cast<unsigned char>(summary[cut]) & 0xC0u) == 0x80u)
+            {
+                --cut;
+            }
+            summary.resize(cut);
+        }
+        if (summary.empty())
+        {
+            result.error = "Compactor summary was empty after truncation";
             co_return result;
         }
         result.ok = true;
