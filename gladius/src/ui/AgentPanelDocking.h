@@ -56,4 +56,13 @@ namespace gladius::ui
     void showWindowInMainSpace(ImGuiID dockspaceID,
                                char const * windowName,
                                std::initializer_list<char const *> otherMainSpaceWindows = {});
+
+    /**
+     * @brief Drop dock references that no longer resolve to a live dock node.
+     * @details @c ImGui::DockBuilderFinish rebinds recently active windows by dereferencing their
+     *          @c DockId target; imgui's null check there is an @c IM_ASSERT that is compiled out of
+     *          release builds, so a stale reference (e.g. left behind when a node auto-deletes)
+     *          crashes the application. Call this before any layout pass ends with @c DockBuilderFinish.
+     */
+    void clearStaleDockIds();
 } // namespace gladius::ui

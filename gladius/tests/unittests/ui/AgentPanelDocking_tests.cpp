@@ -321,6 +321,38 @@ namespace gladius::ui::tests
         EXPECT_NEAR(panel->Size.x, kDockspaceSize.x, 8.f);
     }
 
+    TEST_F(AgentPanelDockingFixture,
+           ApplyCompactLayout_RecentlyActiveWindowWithStaleDockId_RebindsSafely)
+    {
+        FrameOptions const options{.size = kPhoneSize, .extraWindowName = kPreviewWindowName};
+        DockedPanelFrame first(LayoutPass::Compact, options);
+
+        // Recreate the state imgui can leave behind when a dock node is deleted while a window
+        // keeps its stored reference: unbind without clearing the DockId, then point it at a node
+        // that no longer exists. The window stays "recently active", which is exactly the set
+        // DockBuilderFinish rebinds and dereferences.
+        ImGuiWindow * preview = ImGui::FindWindowByName(kPreviewWindowName);
+        ASSERT_NE(preview, nullptr);
+        ImGui::DockContextProcessUndockWindow(m_context, preview, /*clear_persistent_docking_ref=*/false);
+        preview->DockId = 0x5EADF00Du;
+        ASSERT_EQ(ImGui::DockBuilderGetNode(preview->DockId), nullptr);
+
+        // Without sanitizing the stale reference the rebind pass either trips its compiled-out
+        // IM_ASSERT or dereferences a null node; with the fix the reference is dropped instead.
+        DockedPanelFrame settled(LayoutPass::Compact, options);
+
+        ImGuiWindow * stale = ImGui::FindWindowByName(kPreviewWindowName);
+        ASSERT_NE(stale, nullptr);
+        EXPECT_EQ(stale->DockId, 0u);
+        EXPECT_EQ(stale->DockNode, nullptr);
+        EXPECT_EQ(ImGui::DockBuilderGetNode(0x5EADF00Du), nullptr);
+
+        ImGuiWindow * panel = panelWindow();
+        ASSERT_NE(panel, nullptr);
+        ASSERT_NE(panel->DockNode, nullptr);
+        EXPECT_NEAR(panel->Size.x, kPhoneSize.x, 8.f);
+    }
+
     TEST_F(AgentPanelDockingFixture, ShowWindowInMainSpace_SecondWindowTakesTheMainSpace)
     {
         FrameOptions const options{.size = kPhoneSize,

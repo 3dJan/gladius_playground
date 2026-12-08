@@ -30,6 +30,32 @@ namespace gladius::ui
         }
     } // namespace
 
+    void clearStaleDockIds()
+    {
+        ImGuiContext * ctx = ImGui::GetCurrentContext();
+        if (ctx == nullptr)
+        {
+            return;
+        }
+        // Mirror the window set DockBuilderFinish() walks: docked reference kept, node gone,
+        // active this or the previous frame. Such a reference crashes the rebind there.
+        for (ImGuiWindow * window : ctx->Windows)
+        {
+            if (window->DockId == 0 || window->DockNode != nullptr)
+            {
+                continue;
+            }
+            if (window->LastFrameActive < ctx->FrameCount - 1)
+            {
+                continue;
+            }
+            if (ImGui::DockBuilderGetNode(window->DockId) == nullptr)
+            {
+                window->DockId = 0;
+            }
+        }
+    }
+
     void applyAgentPanelDefaultLayout(ImGuiID dockspaceID)
     {
         ImGuiDockNode * root = ImGui::DockBuilderGetNode(dockspaceID);
@@ -56,6 +82,7 @@ namespace gladius::ui
         suppressTabBar(rightNodeID);
 
         ImGui::DockBuilderDockWindow(kAgentPanelWindowName, rightNodeID);
+        clearStaleDockIds();
         ImGui::DockBuilderFinish(root->ID);
     }
 
@@ -78,6 +105,7 @@ namespace gladius::ui
         }
         suppressTabBar(targetNodeID);
         ImGui::DockBuilderDockWindow(kAgentPanelWindowName, targetNodeID);
+        clearStaleDockIds();
         ImGui::DockBuilderFinish(root->ID);
     }
 
@@ -140,6 +168,7 @@ namespace gladius::ui
 
         ImGui::DockBuilderRemoveNodeChildNodes(dockspaceID);
         ImGui::DockBuilderDockWindow(windowName, mainSpaceNodeID(dockspaceID));
+        clearStaleDockIds();
         ImGui::DockBuilderFinish(dockspaceID);
     }
 } // namespace gladius::ui
