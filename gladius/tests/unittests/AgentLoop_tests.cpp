@@ -2255,19 +2255,25 @@ namespace gladius::agent::tests
                 return snap;
             }}));
 
-        // Assert: each request is a strict prefix extension and every message is counted
-        // inside conversationMessages so the provider breakpoint covers the full prefix.
+        // Assert: the counted conversation prefix is append-only and stable, the regenerated
+        // CURRENT STATE block rides along as an ephemeral tail outside conversationMessages,
+        // and the live block never accumulates inside the request or the conversation.
         ASSERT_TRUE(res.completed);
         ASSERT_EQ(provider.capturedRequests.size(), 3u);
         for (std::size_t t = 0; t < provider.capturedRequests.size(); ++t)
         {
             auto const & req = provider.capturedRequests[t];
-            EXPECT_EQ(req.conversationMessages, req.messages.size());
+            ASSERT_GT(req.messages.size(), req.conversationMessages);
+            EXPECT_EQ(req.conversationMessages, req.messages.size() - 1u);
+            EXPECT_NE(messageText(req.messages.back()).find("CURRENT STATE"),
+                      std::string::npos);
             if (t > 0)
             {
                 auto const & prev = provider.capturedRequests[t - 1];
-                ASSERT_GT(req.messages.size(), prev.messages.size());
-                for (std::size_t i = 0; i < prev.messages.size(); ++i)
+                std::size_t const shared =
+                  std::min(req.conversationMessages, prev.conversationMessages);
+                ASSERT_GT(shared, 0u);
+                for (std::size_t i = 0; i < shared; ++i)
                 {
                     EXPECT_EQ(messageText(req.messages[i]), messageText(prev.messages[i]))
                       << "turn " << t << " msg " << i;

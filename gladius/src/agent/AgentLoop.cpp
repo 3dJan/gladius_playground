@@ -396,14 +396,13 @@ namespace gladius::agent
                         {"images", images}});
         }
 
-        void RunSession::syncProviderConversation(DesignContextSnapshot const & snapshot)
+        void RunSession::syncProviderConversation()
         {
             auto const & msgs = m_conversation.messages();
             if (m_syncedConversationSize > msgs.size())
             {
                 m_providerConversation.clear();
                 m_syncedConversationSize = 0;
-                m_lastCommittedLiveContext.clear();
                 m_historySummary.clear();
                 m_summarizedThrough = 1;
                 m_compactionNotBefore = 0;
@@ -412,13 +411,6 @@ namespace gladius::agent
             for (; m_syncedConversationSize < msgs.size(); ++m_syncedConversationSize)
             {
                 m_providerConversation.append(msgs[m_syncedConversationSize]);
-            }
-            std::string live = m_contextBuilder.buildLiveContext(snapshot, m_policy.privacy());
-            if (!live.empty() && live != m_lastCommittedLiveContext)
-            {
-                m_lastCommittedLiveContext = live;
-                m_providerConversation.appendUserText(std::move(live));
-                m_lastCommittedLiveIndex = m_providerConversation.size() - 1;
             }
         }
 
@@ -755,23 +747,19 @@ namespace gladius::agent
                 DesignContextSnapshot snapshot = latchedSnapshot(
                   m_options.snapshotProvider ? m_options.snapshotProvider()
                                              : DesignContextSnapshot{});
-                syncProviderConversation(snapshot);
+                syncProviderConversation();
                 std::int64_t const buildStartMs = m_trace ? m_trace->mark() : 0;
                 ContextBuildStats contextStats;
+                // The live snapshot rides along as an ephemeral request tail: it is regenerated
+                // every turn, so committing it into the conversation would both bloat the prefix
+                // and invalidate the cached history on every state change.
                 CompletionRequest const request = m_contextBuilder.build(
                   m_providerConversation,
                   m_registry,
                   m_policy.privacy(),
                   snapshot,
                   &contextStats,
-                  /*appendLiveContext=*/false);
-                if (contextStats.messagesPruned > 0 && !m_lastCommittedLiveContext.empty())
-                {
-                    if (m_lastCommittedLiveIndex < contextStats.firstSent)
-                    {
-                        m_lastCommittedLiveContext.clear();
-                    }
-                }
+                  /*appendLiveContext=*/true);
                 co_await maybeCompactHistory(contextStats, snapshot);
                 std::int64_t const buildMs =
                   m_trace ? m_trace->mark() - buildStartMs : 0;

@@ -23,6 +23,48 @@ namespace gladius::agent
             std::call_once(flag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
         }
 
+        /// @brief Guard for the process-wide curl share: libcurl hands connections between
+        ///        concurrent transfers, so cache access must be serialised. Recursive because
+        ///        libcurl can lock the same share from the thread while it is already held.
+        std::recursive_mutex & curlShareMutex()
+        {
+            static std::recursive_mutex mtx;
+            return mtx;
+        }
+
+        void curlShareLock(CURL *)
+        {
+            curlShareMutex().lock();
+        }
+
+        void curlShareUnlock(CURL *)
+        {
+            curlShareMutex().unlock();
+        }
+
+        /// @brief Shared DNS/TCP/TLS connection cache for consecutive provider requests
+        /// @details Agent runs issue many requests to the same endpoint in a row; reusing the
+        ///          connection skips the TCP (and TLS) handshake per request. The share is a
+        ///          process-wide singleton created lazily and intentionally never torn down.
+        CURLSH * sharedConnectionCache()
+        {
+            static std::once_flag flag;
+            static CURLSH * share = nullptr;
+            std::call_once(flag, []() {
+                ensureCurlGlobalInit();
+                share = curl_share_init();
+                if (share != nullptr)
+                {
+                    curl_share_setopt(share, CURLSHOPT_LOCKFUNC, &curlShareLock);
+                    curl_share_setopt(share, CURLSHOPT_UNLOCKFUNC, &curlShareUnlock);
+                    curl_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
+                    curl_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
+                    curl_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+                }
+            });
+            return share;
+        }
+
         /// @brief Most raw bytes kept alongside an SSE stream, for the error path only
         /// @details A refused request answers with a small JSON body that is not an event stream, so
         ///          the parser swallows it and the failure reaches the user as a bare "HTTP 400: ".
@@ -118,6 +160,10 @@ namespace gladius::agent
             curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
             curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &curlProgressCallback);
             curl_easy_setopt(curl, CURLOPT_XFERINFODATA, const_cast<io::CancellationToken *>(&cancellation));
+            if (CURLSH * const share = sharedConnectionCache())
+            {
+                curl_easy_setopt(curl, CURLOPT_SHARE, share);
+            }
 
             CURLcode const code = curl_easy_perform(curl);
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.statusCode);

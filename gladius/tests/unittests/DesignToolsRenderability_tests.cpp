@@ -676,6 +676,100 @@ namespace gladius::design::tests
         EXPECT_EQ(harness.document->getAssembly()->getFunctions().size(), functionCount);
     }
 
+    TEST(SetProgramSnippet_ParseError_GLSLIsm, ToolCall_ReturnsTargetedSyntaxHint)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+
+        // Act: multi-variable declaration in one statement
+        auto const multiDecl = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: hint_fn (ID: 61)\n"
+            "float hint_fn_61(vec3 pos) {\n"
+            "  float a, b = length(pos);\n"
+            "  return a - b;\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: the failure names the one-variable-per-statement rule
+        EXPECT_FALSE(multiDecl.value("success", true)) << multiDecl.dump();
+        EXPECT_NE(multiDecl.value("hint", "").find("one variable per statement"),
+                  std::string::npos)
+          << multiDecl.dump();
+
+        // Act: multi-component swizzle
+        auto const swizzle = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: hint_fn (ID: 61)\n"
+            "float hint_fn_61(vec3 pos) {\n"
+            "  return length(pos.xy) - 1.0;\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: the failure points at single-component access only
+        EXPECT_FALSE(swizzle.value("success", true)) << swizzle.dump();
+        EXPECT_NE(swizzle.value("hint", "").find("single-component"), std::string::npos)
+          << swizzle.dump();
+
+        // Act: a vec2 constructor, which has no graph counterpart
+        auto const vec2Ctor = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: hint_fn (ID: 61)\n"
+            "float hint_fn_61(vec3 pos) {\n"
+            "  vec2 q = vec2(pos.x, pos.y);\n"
+            "  return length(pos) - q.x;\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: the failure explains that vec2 does not exist
+        EXPECT_FALSE(vec2Ctor.value("success", true)) << vec2Ctor.dump();
+        EXPECT_NE(vec2Ctor.value("hint", "").find("no vec2"), std::string::npos)
+          << vec2Ctor.dump();
+
+        // Act: tuple-destructuring assignment
+        auto const tupleAssign = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: hint_fn (ID: 61)\n"
+            "float hint_fn_61(vec3 pos) {\n"
+            "  (float a, vec3 b) = smoothUnion_48(pos, 1.0, 0.5);\n"
+            "  return length(pos) - a;\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: the failure explains how to take individual outputs instead
+        EXPECT_FALSE(tupleAssign.value("success", true)) << tupleAssign.dump();
+        EXPECT_NE(tupleAssign.value("hint", "").find("no tuple assignment"), std::string::npos)
+          << tupleAssign.dump();
+    }
+
+    TEST(SetProgramSnippet_MultiLineAssignment, ToolCall_AppliesSuccessfully)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+
+        // Act: an assignment whose right-hand side spans lines (splitting is on ';' only)
+        auto const result = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: fresh_fn (ID: 61)\n"
+            "float fresh_fn_61(vec3 pos) {\n"
+            "  float d = min(\n"
+            "    length(pos),\n"
+            "    2.0);\n"
+            "  return d;\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert: the statement parses like its single-line equivalent
+        EXPECT_TRUE(result.value("success", false)) << result.dump();
+    }
+
     TEST(ValidateProgramSnippet_ValidSnippet, ToolCall_ReportsWithoutMutation)
     {
         // Arrange

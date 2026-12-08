@@ -18,8 +18,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -136,6 +138,93 @@ namespace gladius::design::detail
             return extras;
         }
 
+        /// @brief True when @p text contains a multi-component swizzle such as `.xy` or `.rgb`.
+        /// @details The snippet expression language only supports single-component access
+        ///          (.x, .y, .z); multi-component forms are the most common GLSL-ism the parser
+        ///          rejects, so they get a targeted hint instead of a generic one.
+        bool hasMultiComponentSwizzle(std::string const & text)
+        {
+            for (std::size_t i = 0; i < text.size(); ++i)
+            {
+                if (text[i] != '.')
+                {
+                    continue;
+                }
+                std::size_t count = 0;
+                std::size_t j = i + 1;
+                while (j < text.size()
+                       && (std::strchr("xyzw", text[j]) != nullptr
+                           || std::strchr("rgb", text[j]) != nullptr))
+                {
+                    ++count;
+                    ++j;
+                }
+                if (count >= 2)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// @brief True when a failed statement is a variable declaration the parser rejected:
+        ///        either several variables in one statement (`vec3 a, b = ...`) or a bare
+        ///        declaration without an initializer (`vec3 a;`).
+        bool hasRejectedDeclaration(std::string const & message)
+        {
+            std::size_t const quote = message.find('\'');
+            if (quote == std::string::npos)
+            {
+                return false;
+            }
+            std::size_t const close = message.find('\'', quote + 1);
+            if (close == std::string::npos)
+            {
+                return false;
+            }
+            std::string const stmt = message.substr(quote + 1, close - quote - 1);
+            for (std::string const & type : {"float ", "vec3 ", "mat4 "})
+            {
+                if (stmt.rfind(type, 0) == 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// @brief True when a failed statement is a tuple-destructuring assignment such as
+        ///        `(vec3 a, vec3 b) = f(...)`, which the snippet language does not support.
+        bool isTupleAssignment(std::string const & message)
+        {
+            std::size_t const quote = message.find('\'');
+            if (quote == std::string::npos)
+            {
+                return false;
+            }
+            std::size_t const close = message.find('\'', quote + 1);
+            if (close == std::string::npos)
+            {
+                return false;
+            }
+            std::string const stmt = message.substr(quote + 1, close - quote - 1);
+            if (stmt.rfind('(', 0) != 0)
+            {
+                return false;
+            }
+            std::size_t const parenClose = stmt.find(')');
+            if (parenClose == std::string::npos || stmt.find(',', 1) >= parenClose)
+            {
+                return false;
+            }
+            std::size_t pos = parenClose + 1;
+            while (pos < stmt.size() && (stmt[pos] == ' ' || stmt[pos] == '\t'))
+            {
+                ++pos;
+            }
+            return pos < stmt.size() && stmt[pos] == '=';
+        }
+
         /// @brief Builds an actionable failure response from ProgramSnippetApplier::apply()
         nlohmann::json buildSnippetFailureResponse(ProgramSnippetApplyReport const & report,
                                                    std::string const & scopeError)
@@ -144,6 +233,10 @@ namespace gladius::design::detail
             bool hasUnqualified = false;
             bool hasArityOrParse = false;
             bool hasDangling = false;
+            bool hasMultiDecl = false;
+            bool hasSwizzle = false;
+            bool hasVectorCast = false;
+            bool hasTupleAssign = false;
             for (auto const & f : report.failed)
             {
                 errs.push_back({{"name", f.displayName}, {"id", f.resourceId}, {"message", f.message}});
@@ -163,6 +256,30 @@ namespace gladius::design::detail
                 {
                     hasDangling = true;
                 }
+                if (f.message.find("Unrecognized statement") != std::string::npos
+                    && isTupleAssignment(f.message))
+                {
+                    hasTupleAssign = true;
+                }
+                if (f.message.find("Unrecognized statement") != std::string::npos
+                    && hasRejectedDeclaration(f.message))
+                {
+                    hasMultiDecl = true;
+                }
+                if (f.message.find("Failed to parse") != std::string::npos
+                    && hasMultiComponentSwizzle(f.message))
+                {
+                    hasSwizzle = true;
+                }
+                if (f.message.find("Unsupported function '") != std::string::npos
+                    && (f.message.find("'vec2'") != std::string::npos
+                        || f.message.find("'vec4'") != std::string::npos
+                        || f.message.find("'int'") != std::string::npos
+                        || f.message.find("'bool'") != std::string::npos
+                        || f.message.find("'double'") != std::string::npos))
+                {
+                    hasVectorCast = true;
+                }
             }
 
             std::string hint =
@@ -171,11 +288,38 @@ namespace gladius::design::detail
             {
                 hint += "Use the id-qualified name (<name>_<id>) when calling another function. ";
             }
+            if (hasMultiDecl)
+            {
+                hint += "Declare exactly one variable per statement with an initializer: write "
+                        "`vec3 studId = ...;` and `vec3 studLocal = ...;` as two separate "
+                        "statements - never `vec3 a, b = ...;` and never a bare `vec3 a;`. ";
+            }
+            if (hasTupleAssign)
+            {
+                hint += "There is no tuple assignment like `(vec3 a, vec3 b) = f(...)`. Call the "
+                        "multi-output function once per output and select the port by name: "
+                        "`float d = f_18(pos).shape;` and `vec3 c = f_18(pos).color;`. ";
+            }
+            if (hasVectorCast)
+            {
+                hint += "Only float, vec3 and mat4 constructors exist - there is no vec2, vec4, "
+                        "int or bool: build vectors with vec3(x, y, z) and access components with "
+                        ".x, .y, .z. ";
+            }
+            if (hasSwizzle)
+            {
+                hint += "Swizzles are single-component only: `v.xy` is invalid. Use v.x and v.y "
+                        "as separate expressions. ";
+            }
             if (hasArityOrParse)
             {
                 hint += "Check the exact function signature, parameter order, and expression "
                         "syntax (use get_program_snippet or get_model_summary to inspect "
-                        "existing signatures). ";
+                        "existing signatures). Expression language rules: one variable per "
+                        "declaration; types are float/vec3/mat4 only; swizzles are .x/.y/.z "
+                        "only; there are no statements like `if`/`for` - use min/max/clamp or "
+                        "select() instead of branching and loops; no comments inside function "
+                        "bodies.";
             }
             if (hasDangling)
             {

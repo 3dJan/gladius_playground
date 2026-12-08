@@ -13,7 +13,7 @@ cache and wall-time metrics are secondary evidence and must not be trusted from 
 - Get the branch or commit that contains the current optimizations. They are uncommitted in the
   authoring workspace on `designagent`; commit them or share the patch first.
 - Keep the endpoint, model, limits and tool surface identical for every baseline/candidate pair:
-  `qwen4-35b-a3b-ud-iq3_xxs` at `http://127.0.0.1:47831/v1`, OpenAI wire format.
+  `qwen4-35b-a3b-ud-iq4_xs` at `http://127.0.0.1:47831/v1`, OpenAI wire format.
 - Do not compare against the committed `baseline.json`: it was captured with a different model.
   Capture a fresh baseline on the benchmark machine.
 
@@ -24,7 +24,7 @@ Run from the build's `tests/unittests` directory:
 ```bash
 GLADIUS_RUN_AGENT_BENCH=1 \
 GLADIUS_AGENT_BENCH_ENDPOINT=http://127.0.0.1:47831/v1 \
-GLADIUS_AGENT_BENCH_MODEL=qwen4-35b-a3b-ud-iq3_xxs \
+GLADIUS_AGENT_BENCH_MODEL=qwen4-35b-a3b-ud-iq4_xs \
 GLADIUS_AGENT_BENCH_API=openai \
 GLADIUS_AGENT_BENCH_STREAM=1 \
 GLADIUS_AGENT_BENCH_THINKING_TOKENS=1024 \

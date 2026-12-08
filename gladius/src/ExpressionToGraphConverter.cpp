@@ -388,8 +388,10 @@ namespace gladius
             }
         }
 
-        std::regex assign_regex(R"(^\s*(?:(?:float|vec2|vec3|vec4|int|bool)\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+?)\s*$)");
-        std::regex return_regex(R"(^\s*return\s+(.+?)\s*$)");
+        // `[\s\S]` instead of `.`: statements are split on ';' only, so a perfectly legal
+        // assignment or return may span several lines (`float d = min(\n  a,\n  b)`).
+        std::regex assign_regex(R"(^\s*(?:(?:float|vec2|vec3|vec4|int|bool)\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*([\s\S]+?)\s*$)");
+        std::regex return_regex(R"(^\s*return\s+([\s\S]+?)\s*$)");
 
         // Build output name lookup for multi-output detection
         std::map<std::string, FunctionOutput const *> outputNameMap;
@@ -406,6 +408,10 @@ namespace gladius
             // Remove leading/trailing whitespace
             cleanStmt.erase(0, cleanStmt.find_first_not_of(" \t\r\n"));
             cleanStmt.erase(cleanStmt.find_last_not_of(" \t\r\n") + 1);
+            // Fold interior newlines: statements split on ';' may legally span lines, but the
+            // expression sub-parsers are line-oriented, so parse a single-line copy.
+            std::replace(cleanStmt.begin(), cleanStmt.end(), '\r', ' ');
+            std::replace(cleanStmt.begin(), cleanStmt.end(), '\n', ' ');
 
             if (cleanStmt.empty())
             {
@@ -1658,8 +1664,12 @@ namespace gladius
 
             if (arg1NodeId == 0 || arg2NodeId == 0)
             {
+                // Name the argument that failed: the snippet caller self-corrects from the
+                // message, and a bare "failed to parse argument" gives it nothing to act on.
                 throw std::runtime_error(
-                  "Failed to parse argument in call to '" + functionName + "'");
+                  std::string("Failed to parse argument ")
+                  + (arg1NodeId == 0 ? "1 ('" + arguments[0] + "')" : "2 ('" + arguments[1] + "')")
+                  + " in call to '" + functionName + "'");
             }
 
             std::string arg2PortName = getOutputPortName(model, arg2NodeId);
@@ -1687,8 +1697,18 @@ namespace gladius
 
             if (arg1NodeId == 0 || arg2NodeId == 0 || arg3NodeId == 0)
             {
+                std::string detail = "1 ('" + arguments[0] + "')";
+                if (arg1NodeId != 0 && arg2NodeId == 0)
+                {
+                    detail = "2 ('" + arguments[1] + "')";
+                }
+                else if (arg1NodeId != 0 && arg2NodeId != 0 && arg3NodeId == 0)
+                {
+                    detail = "3 ('" + arguments[2] + "')";
+                }
                 throw std::runtime_error(
-                  "Failed to parse argument in call to '" + functionName + "'");
+                  std::string("Failed to parse argument ") + detail + " in call to '"
+                  + functionName + "'");
             }
 
             std::string arg3PortName = getOutputPortName(model, arg3NodeId);
