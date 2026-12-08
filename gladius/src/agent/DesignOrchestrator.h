@@ -362,7 +362,8 @@ namespace gladius::agent
         /// @details Replaces the old deterministic `writeMain3` synthesis: the agent rewrites the
         ///          root function with the snippet tools, a deterministic gate checks that every
         ///          frozen function is called and the document still renders, and retries carry
-        ///          the gate feedback back to the agent. Runs out of retries ⇒ run error.
+        ///          the gate feedback back to the agent. A failed integration is reported through
+        ///          `IntegrationOutcome::error` / `unresolvedComponents` and never fails the run.
         [[nodiscard]] IntegrationOutcome integrateMainFromFrozen(
           std::map<std::string, std::string> const & functionNameByNode,
           OrchestratorConfig const & config,

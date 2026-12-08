@@ -405,23 +405,67 @@ namespace gladius::agent
         }
 
         auto components = collectFrozenComponents(m_graph, functionNameByNode, m_targetDocument);
-        std::vector<std::string> unresolved;
+        // Unresolved components stay out of the request so the phantom name never reaches the
+        // model; the wiring of the resolvable ones still integrates. A cut that can only follow
+        // dropped targets is dropped too, keeping the composition modes meaningful.
+        std::set<std::string> unresolvedNodeIds;
         for (auto const & component : components)
         {
             if (component.functionId == 0)
             {
-                unresolved.push_back("'" + component.functionName + "' (node " + component.nodeId
-                                     + ")");
+                unresolvedNodeIds.insert(component.nodeId);
+                outcome.unresolvedComponents.push_back(
+                  "'" + component.functionName + "' (node " + component.nodeId + ")");
             }
         }
-        if (!unresolved.empty())
+        components.erase(
+          std::remove_if(components.begin(),
+                         components.end(),
+                         [&](FrozenComponent const & component)
+                         {
+                             auto const * node = m_graph.findNode(component.nodeId);
+                             if (node == nullptr || node->targets.empty())
+                             {
+                                 return component.functionId == 0;
+                             }
+                             return component.functionId == 0
+                                    || std::all_of(node->targets.begin(),
+                                                   node->targets.end(),
+                                                   [&](std::string const & targetId)
+                                                   { return unresolvedNodeIds.contains(targetId); });
+                         }),
+          components.end());
+        if (components.empty())
         {
-            // The old deterministic composer failed opaquely on exactly this stale-reference
-            // case; failing here keeps the phantom name from reaching the model at all.
-            outcome.error =
-              "Integration failed: the target document has no function for the frozen component(s): "
-              + joinNames(unresolved);
+            outcome.error = "the target document has no function for the frozen component(s): "
+                            + joinNames(outcome.unresolvedComponents);
             return outcome;
+        }
+
+        // Rebuild the cut target references only from the components that stay in the request.
+        std::map<std::string, std::string> qualifiedByNode;
+        for (auto const & component : components)
+        {
+            qualifiedByNode[component.nodeId] = qualifiedName(component);
+        }
+        for (auto & component : components)
+        {
+            auto const * node = m_graph.findNode(component.nodeId);
+            if (node == nullptr)
+            {
+                continue;
+            }
+            component.targetNames.clear();
+            for (auto const & targetId : node->targets)
+            {
+                if (unresolvedNodeIds.contains(targetId))
+                {
+                    continue;
+                }
+                auto const hit = qualifiedByNode.find(targetId);
+                component.targetNames.push_back(hit != qualifiedByNode.end() ? hit->second
+                                                                             : targetId);
+            }
         }
 
         IntegrationRequest request;
@@ -448,7 +492,7 @@ namespace gladius::agent
         }
         if (request.rootFunctionId == 0)
         {
-            outcome.error = "Integration failed: the target document has no root function";
+            outcome.error = "the target document has no root function";
             return outcome;
         }
 
@@ -484,7 +528,7 @@ namespace gladius::agent
             gateFeedback = "The integration gate rejected the current main function: " + gateError
                            + "\nFix the root function and commit again.";
         }
-        outcome.error = "Integration failed: " + lastFailure;
+        outcome.error = lastFailure;
         return outcome;
     }
 } // namespace gladius::agent

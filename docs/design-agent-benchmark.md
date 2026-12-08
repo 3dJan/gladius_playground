@@ -149,7 +149,9 @@ Per run ([`results.json`](../tests/unittests/agentBench/AgentBenchReport.h)):
   ran the integrator agent to wire frozen components into the root main function, how many retries
   it needed (each carrying the previous gate feedback), and how many times the deterministic
   coverage + renderability gate rejected a composed main (non-zero means the integrator had to
-  rework the wiring; also emitted on the `topology_execution` trace note)
+  rework the wiring; also emitted on the `topology_execution` trace note). A failed integration
+  never aborts the run or the session: it is recorded as an orchestrator note and a document
+  warning, and the next freeze retries with the full frozen set
 * `usage` — prompt/completion/cache tokens summed over all turns, plus `usageWithJudge`
 * `wallMs`, `agentCompleted`, `agentError`, `failureDetails`
 * `geometry`, `geometryChecks`, `judge`, `verdict`, `artifacts`

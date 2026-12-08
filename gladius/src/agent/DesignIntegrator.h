@@ -58,8 +58,12 @@ namespace gladius::agent
     /// @brief What one integration step (agent runs plus gates) cost and whether it worked
     struct IntegrationOutcome
     {
-        /// @brief Empty on success, otherwise "Integration failed: <reason>"
+        /// @brief Empty on success; otherwise the concrete reason without an "Integration
+        ///        failed:" prefix (the caller turns it into a warning, it never fails the run)
         std::string error;
+        /// @brief Frozen components with no resolvable function; they are skipped from the
+        ///        integration request and reported as a warning instead of failing the step
+        std::vector<std::string> unresolvedComponents;
         /// @brief Integrator agent runs performed (one per attempt, retries included)
         std::size_t steps = 0;
         /// @brief Attempts after the first one
@@ -76,7 +80,7 @@ namespace gladius::agent
     ///          display name second), orders cuts after their targets, and applies the
     ///          composition modes declared on nodes, selected variant interfaces and declarative
     ///          Feature nodes. Components with no resolvable function keep `functionId == 0` so
-    ///          the caller can fail the step before spending an agent run on them.
+    ///          the caller can drop them from the request before spending an agent run on them.
     [[nodiscard]] std::vector<FrozenComponent>
     collectFrozenComponents(design::DesignGraph const & graph,
                             std::map<std::string, std::string> const & functionNameByNode,

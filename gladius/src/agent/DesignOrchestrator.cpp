@@ -1261,8 +1261,10 @@ namespace gladius::agent
         /// @details Integrating after every freeze keeps the document's main function in sync with
         ///          the work already accepted, instead of leaving stale geometry until the last
         ///          component finishes. An integrator agent rewrites the root function and a
-        ///          deterministic gate proves the wiring; a failed retry budget fails the run.
-        auto integrateFrozen = [&]() -> std::string
+        ///          deterministic gate proves the wiring. A failed integration never fails the
+        ///          run: it is recorded as a note and a document warning, and the next freeze
+        ///          retries with the full frozen set.
+        auto integrateFrozen = [&]()
         {
             IntegrationOutcome const integration =
               integrateMainFromFrozen(functionByNode, config, cancellation, trace);
@@ -1274,7 +1276,24 @@ namespace gladius::agent
             accumulateUsage(result.totalUsage, integration.usage);
             result.perRoleTurns["integrator"] += integration.modelTurns;
             accumulateUsage(result.perRoleUsage["integrator"], integration.usage);
-            return integration.error;
+            for (auto const & unresolved : integration.unresolvedComponents)
+            {
+                result.notes.push_back("Skipped frozen component without a document function: "
+                                       + unresolved);
+            }
+            if (!integration.error.empty())
+            {
+                result.notes.push_back("Integration failed: " + integration.error);
+                if (auto const logger = m_targetDocument != nullptr
+                                          ? m_targetDocument->getSharedLogger()
+                                          : nullptr;
+                    logger)
+                {
+                    logger->addEvent(
+                      {fmt::format("Integration step failed: {}", integration.error),
+                       events::Severity::Warning});
+                }
+            }
         };
         for (auto const & task : tasks)
         {
@@ -1365,11 +1384,7 @@ namespace gladius::agent
             {
                 frozen[nodeId] = true;
                 (void) m_graph.freezeNode(nodeId);
-                if (auto const composeError = integrateFrozen(); !composeError.empty())
-                {
-                    result.error = composeError;
-                    return result;
-                }
+                integrateFrozen();
                 if (m_targetDocument != nullptr)
                 {
                     if (auto const activeConfig = m_graph.activeConfiguration())
@@ -1562,11 +1577,7 @@ namespace gladius::agent
                         }
                     }
                 }
-                if (auto const composeError = integrateFrozen(); !composeError.empty())
-                {
-                    result.error = composeError;
-                    return result;
-                }
+                integrateFrozen();
                 continue;
             }
 
@@ -1576,11 +1587,7 @@ namespace gladius::agent
             if (outcome.componentValidation.passed && !outcome.importedFunctionName.empty())
             {
                 functionByNode[nodeId] = outcome.importedFunctionName;
-                if (auto const composeError = integrateFrozen(); !composeError.empty())
-                {
-                    result.error = composeError;
-                    return result;
-                }
+                integrateFrozen();
             }
 
             // Strictly-better progress guard on retries: within one iteration, a redesign only
@@ -1738,6 +1745,14 @@ namespace gladius::agent
         {
             for (auto const & nodeId : decision.focusNodes)
             {
+                // The owner may name a node that is not one of this run's tasks; queueing it
+                // would make the task lookup below throw for a missing ComponentTask.
+                if (taskById.find(nodeId) == taskById.end())
+                {
+                    result.notes.push_back("Ignored focus node not backed by a task: '"
+                                           + nodeId + "'");
+                    continue;
+                }
                 if (m_graph.isNodeFrozen(nodeId))
                 {
                     (void) m_graph.unfreezeNode(nodeId);

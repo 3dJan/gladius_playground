@@ -1235,7 +1235,7 @@ namespace gladius::agent::tests
         EXPECT_NE(finalSnippet.find("leaf_second"), std::string::npos);
     }
 
-    TEST(DesignOrchestrator_IntegrationFailures, IntegratorIgnoresPrompt_FailsRunAfterRetryBudget)
+    TEST(DesignOrchestrator_IntegrationFailures, IntegratorIgnoresPrompt_NotesFailureAndKeepsRun)
     {
         // Arrange: the integrator only answers with prose and never edits the root function
         auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
@@ -1279,17 +1279,105 @@ namespace gladius::agent::tests
         auto const result =
           orchestrator.run({ComponentTask{.nodeId = firstId}}, cfg, cancellation);
 
-        // Assert: the retry budget was spent (one run plus one retry, both gate-rejected) and the
-        // run fails with the gate's concrete reason naming the missing component
-        EXPECT_FALSE(result.completed);
+        // Assert: the retry budget was spent (one run plus one retry, both gate-rejected) but the
+        // run survives: the failure is recorded as a note naming the missing component
+        ASSERT_TRUE(result.completed) << result.error;
+        EXPECT_TRUE(result.error.empty()) << result.error;
         EXPECT_EQ(result.integrationSteps, 2u);
         EXPECT_EQ(result.integrationRetries, 1u);
         EXPECT_EQ(result.integrationGateFailures, 2u);
-        EXPECT_NE(result.error.find("Integration failed:"), std::string::npos) << result.error;
-        EXPECT_NE(result.error.find("leaf_first"), std::string::npos) << result.error;
+        bool notedIntegrationFailure = false;
+        for (auto const & note : result.notes)
+        {
+            if (note.find("Integration failed:") != std::string::npos
+                && note.find("leaf_first") != std::string::npos)
+            {
+                notedIntegrationFailure = true;
+            }
+        }
+        EXPECT_TRUE(notedIntegrationFailure);
     }
 
-    TEST(DesignOrchestrator_IntegrationFailures, NoProviderConfigured_FailsWithReason)
+    TEST(DesignOrchestrator_IntegrationFailures,
+         UnresolvedFrozenComponent_IsSkippedAndRunKeepsGoing)
+    {
+        // Arrange: the first leaf reports a function that was never written into the document
+        // (the stale-reference case), the second leaf authors its function for real
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const firstId = graph.addNode(design::DesignNodeType::Component, "First");
+        auto const secondId = graph.addNode(design::DesignNodeType::Component, "Second");
+
+        CompositionFixture fixture;
+        auto baseRunner = fixture.leafRunner(targetDoc, firstId);
+        DesignOrchestrator::LeafRunner ghostRunner =
+          [&](ComponentTask const & task,
+              std::size_t attempt,
+              std::string const & feedbackForRetry,
+              design::DesignGraph & graphArg,
+              design::TodoStore & todosArg,
+              io::CancellationToken const & cancellationArg)
+          {
+              if (task.nodeId == firstId)
+              {
+                  auto outcome = makePassingOutcome(task.nodeId);
+                  outcome.importedFunctionName = "ghost_component";
+                  return outcome;
+              }
+              return baseRunner(task,
+                                attempt,
+                                feedbackForRetry,
+                                graphArg,
+                                todosArg,
+                                cancellationArg);
+          };
+
+        std::vector<CompletionRequest> integratorRequests;
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(ghostRunner);
+        orchestrator.setProviderFactory([&integratorRequests]() -> std::unique_ptr<IAiProvider>
+                                        { return std::make_unique<MockIntegratorProvider>(&integratorRequests); });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = true;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run(
+          {ComponentTask{.nodeId = firstId}, ComponentTask{.nodeId = secondId}}, cfg, cancellation);
+
+        // Assert: the unresolved component is skipped with a note, the phantom name never
+        // reaches an integrator prompt, and the run still integrates the resolvable component
+        ASSERT_TRUE(result.completed) << result.error;
+        EXPECT_TRUE(result.error.empty()) << result.error;
+        bool notedSkip = false;
+        for (auto const & note : result.notes)
+        {
+            if (note.find("Skipped frozen component without a document function")
+                != std::string::npos)
+            {
+                notedSkip = true;
+                EXPECT_NE(note.find("ghost_component"), std::string::npos) << note;
+            }
+        }
+        EXPECT_TRUE(notedSkip);
+        for (auto const & request : integratorRequests)
+        {
+            auto const prompt = integratorPromptText(request);
+            EXPECT_EQ(prompt.find("ghost_component"), std::string::npos);
+        }
+        auto const finalSnippet =
+          ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+        EXPECT_NE(finalSnippet.find("leaf_second"), std::string::npos);
+        EXPECT_EQ(finalSnippet.find("ghost_component"), std::string::npos);
+    }
+
+    TEST(DesignOrchestrator_IntegrationFailures, NoProviderConfigured_NotesFailureAndKeepsRun)
     {
         // Arrange: composition is on but no provider factory is set at all
         auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
@@ -1313,11 +1401,20 @@ namespace gladius::agent::tests
         auto const result =
           orchestrator.run({ComponentTask{.nodeId = firstId}}, cfg, cancellation);
 
-        // Assert: both attempts fail without any agent run, then the budget reports exhausted
-        EXPECT_FALSE(result.completed);
-        EXPECT_NE(result.error.find("no AI provider is configured for the integration step"),
-                  std::string::npos)
-          << result.error;
+        // Assert: both attempts fail without any agent run, but the failure is only a note and
+        // the run still completes
+        ASSERT_TRUE(result.completed) << result.error;
+        EXPECT_TRUE(result.error.empty()) << result.error;
+        bool notedNoProvider = false;
+        for (auto const & note : result.notes)
+        {
+            if (note.find("no AI provider is configured for the integration step")
+                != std::string::npos)
+            {
+                notedNoProvider = true;
+            }
+        }
+        EXPECT_TRUE(notedNoProvider);
         EXPECT_EQ(result.integrationSteps, 2u);
         EXPECT_EQ(result.integrationRetries, 1u);
         EXPECT_EQ(result.integrationGateFailures, 0u);
