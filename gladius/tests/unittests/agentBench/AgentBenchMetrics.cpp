@@ -99,6 +99,9 @@ namespace gladius::agent::bench
                 {"decisions", std::move(decisionList)},
                 {"subAgentRuns", subAgentRuns},
                 {"redesigns", redesigns},
+                {"integrationSteps", integrationSteps},
+                {"integrationRetries", integrationRetries},
+                {"integrationGateFailures", integrationGateFailures},
                 {"effectiveTopology", effectiveTopology},
                 {"perRoleTurns", std::move(roleTurns)},
                 {"perRoleUsage", std::move(roleTokens)},
@@ -230,6 +233,9 @@ namespace gladius::agent::bench
         m_metrics.providerFailures = providerFailures;
         m_metrics.subAgentRuns = result.subAgentRuns;
         m_metrics.redesigns = result.redesigns;
+        m_metrics.integrationSteps = result.integrationSteps;
+        m_metrics.integrationRetries = result.integrationRetries;
+        m_metrics.integrationGateFailures = result.integrationGateFailures;
         m_metrics.effectiveTopology = result.effectiveTopology;
         m_metrics.perRoleTurns = result.perRoleTurns;
         m_metrics.perRoleUsage = result.perRoleUsage;

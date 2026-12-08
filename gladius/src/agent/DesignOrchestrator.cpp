@@ -11,7 +11,6 @@
 #include "../design/DesignToolsInternal.h"
 #include "../design/InterfaceCompliance.h"
 #include "../design/LibraryExport.h"
-#include "../design/MainComposition.h"
 #include "../design/Renderability.h"
 #include "../tools/CheckpointManager.h"
 #include "../tools/ToolExecutor.h"
@@ -1258,115 +1257,25 @@ namespace gladius::agent
         /// @brief Frozen leaf function per node, in freeze order
         std::map<std::string, std::string> functionByNode;
 
-        /// @brief Rewrites the root function from the components frozen so far
-        /// @details Recomposing after every freeze keeps the document's main function in sync with
+        /// @brief Wires the components frozen so far into the root function
+        /// @details Integrating after every freeze keeps the document's main function in sync with
         ///          the work already accepted, instead of leaving stale geometry until the last
-        ///          component finishes.
-        auto composeMainFromFrozen = [&]() -> std::string
+        ///          component finishes. An integrator agent rewrites the root function and a
+        ///          deterministic gate proves the wiring; a failed retry budget fails the run.
+        auto integrateFrozen = [&]() -> std::string
         {
-            if (!config.composeIntoTargetDocument || m_targetDocument == nullptr
-                || functionByNode.empty())
-            {
-                return {};
-            }
-            std::vector<std::string> frozenNodeIds;
-            frozenNodeIds.reserve(functionByNode.size());
-            for (auto const & [nodeId, functionName] : functionByNode)
-            {
-                frozenNodeIds.push_back(nodeId);
-            }
-            // A cut must be applied after the solid it modifies, so the order comes from the
-            // declared targets rather than from the (arbitrary) freeze order.
-            std::vector<std::string> const orderedIds =
-              orderNodesForIntegration(m_graph, frozenNodeIds);
-
-            std::vector<design::ComposedComponent> components;
-            components.reserve(orderedIds.size());
-            for (auto const & nodeId : orderedIds)
-            {
-                design::ComposedComponent component;
-                component.functionName = functionByNode.at(nodeId);
-                if (auto const * frozenNode = m_graph.findNode(nodeId))
-                {
-                    component.functionId = frozenNode->primaryFunctionId;
-                }
-                bool compositionFromNode = false;
-                if (auto const * node = m_graph.findNode(nodeId))
-                {
-                    compositionFromNode = node->composition != design::CompositionMode::Union
-                                          || node->blendRadiusMm > 0.0
-                                          || !node->targets.empty();
-                    if (compositionFromNode)
-                    {
-                        component.composition = design::toString(node->composition);
-                        component.blendRadiusMm = node->blendRadiusMm;
-                    }
-                }
-                if (!compositionFromNode)
-                {
-                    // Fall back to the composition declared by the selected variant's interface.
-                    if (auto const active = m_graph.activeConfiguration())
-                    {
-                        if (auto const selected = active->selectedVariants.find(nodeId);
-                            selected != active->selectedVariants.end())
-                        {
-                            if (auto const * variant = m_graph.findVariant(selected->second))
-                            {
-                                for (auto const & interfaceSpec : variant->interfaces)
-                                {
-                                    auto const & spec = interfaceSpec.specification;
-                                    if (!spec.contains("composition")
-                                        || !spec["composition"].is_object())
-                                    {
-                                        continue;
-                                    }
-                                    auto const & composition = spec["composition"];
-                                    component.composition = composition.value("mode", "union");
-                                    component.blendRadiusMm =
-                                      composition.value("blendRadiusMm", 0.0);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                components.push_back(std::move(component));
-            }
-            // Declarative boolean Feature nodes (e.g. intersection/difference over two frozen
-            // operands) specify how their targets combine in main_3.
-            for (auto const & [featId, featNode] : m_graph.nodes())
-            {
-                if (featNode.type != design::DesignNodeType::Feature || featNode.targets.size() < 2)
-                {
-                    continue;
-                }
-                bool const allTargetsFrozen =
-                  std::all_of(featNode.targets.begin(),
-                              featNode.targets.end(),
-                              [&](std::string const & tid) { return functionByNode.contains(tid); });
-                if (!allTargetsFrozen)
-                {
-                    continue;
-                }
-                for (std::size_t ti = 1; ti < featNode.targets.size(); ++ti)
-                {
-                    auto const it = std::find(orderedIds.begin(), orderedIds.end(), featNode.targets[ti]);
-                    if (it != orderedIds.end())
-                    {
-                        std::size_t const idx = static_cast<std::size_t>(it - orderedIds.begin());
-                        components[idx].composition = design::toString(featNode.composition);
-                        components[idx].blendRadiusMm = featNode.blendRadiusMm;
-                    }
-                }
-            }
-            std::string composeError;
-            if (!design::composeMain3FromInterfaces(*m_targetDocument, components, composeError))
-            {
-                return "Integration composition failed: " + composeError;
-            }
-            return {};
+            IntegrationOutcome const integration =
+              integrateMainFromFrozen(functionByNode, config, cancellation, trace);
+            result.integrationSteps += integration.steps;
+            result.integrationRetries += integration.retries;
+            result.integrationGateFailures += integration.gateFailures;
+            result.totalModelTurns += integration.modelTurns;
+            result.totalToolCalls += integration.toolCalls;
+            accumulateUsage(result.totalUsage, integration.usage);
+            result.perRoleTurns["integrator"] += integration.modelTurns;
+            accumulateUsage(result.perRoleUsage["integrator"], integration.usage);
+            return integration.error;
         };
-
         for (auto const & task : tasks)
         {
             taskById[task.nodeId] = task;
@@ -1456,7 +1365,7 @@ namespace gladius::agent
             {
                 frozen[nodeId] = true;
                 (void) m_graph.freezeNode(nodeId);
-                if (auto const composeError = composeMainFromFrozen(); !composeError.empty())
+                if (auto const composeError = integrateFrozen(); !composeError.empty())
                 {
                     result.error = composeError;
                     return result;
@@ -1653,7 +1562,7 @@ namespace gladius::agent
                         }
                     }
                 }
-                if (auto const composeError = composeMainFromFrozen(); !composeError.empty())
+                if (auto const composeError = integrateFrozen(); !composeError.empty())
                 {
                     result.error = composeError;
                     return result;
@@ -1667,7 +1576,7 @@ namespace gladius::agent
             if (outcome.componentValidation.passed && !outcome.importedFunctionName.empty())
             {
                 functionByNode[nodeId] = outcome.importedFunctionName;
-                if (auto const composeError = composeMainFromFrozen(); !composeError.empty())
+                if (auto const composeError = integrateFrozen(); !composeError.empty())
                 {
                     result.error = composeError;
                     return result;

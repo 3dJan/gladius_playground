@@ -3,6 +3,7 @@
 #include "AgentEvent.h"
 #include "AgentLoop.h"
 #include "ContextBuilder.h"
+#include "DesignIntegrator.h"
 #include "PermissionPolicy.h"
 #include "UserDecision.h"
 #include "providers/IAiProvider.h"
@@ -117,6 +118,15 @@ namespace gladius::agent
         ///          drops whole messages in chunks, which keeps the sent prefix cache-friendly.
         std::size_t componentMaxContextTokens = 0;
         bool composeIntoTargetDocument = true;
+        /// @brief Budget of one integrator agent run after a freeze
+        AgentLimits integratorLimits{
+          .maxModelTurns = 6,
+          .maxToolCalls = 24,
+          .maxWallTime = std::chrono::minutes(3)};
+        /// @brief Attempts after the first one per integration step before the run fails
+        /// @details The step retries once with the deterministic gate's failure appended; a second
+        ///          failure is a run error, because there is no deterministic fallback anymore.
+        std::size_t maxIntegrationRetries = 1;
         /// @brief Effort of one refinement leaf; iteration 1 always uses componentLimits as the MVP
         AgentLimits refineLimits{
           .maxModelTurns = 8,
@@ -190,6 +200,12 @@ namespace gladius::agent
         /// @brief Library entries written while freezing reusable components
         std::vector<std::string> exportedLibraryEntries;
         std::map<std::string, ComponentReviewVerdict> verdicts;
+        /// @brief Integrator agent runs performed while composing the frozen components
+        std::size_t integrationSteps = 0;
+        /// @brief Integration retries after a failed agent run or gate
+        std::size_t integrationRetries = 0;
+        /// @brief Times the deterministic integration gate rejected an integrator run
+        std::size_t integrationGateFailures = 0;
         /// @brief One record per scrum iteration, in order
         std::vector<IterationRecord> iterations;
         /// @brief Snapshot files written during the run (3MF and manifest)
@@ -201,7 +217,8 @@ namespace gladius::agent
      * @details Dispatches each leaf only when its `dependsOn` predecessors are frozen, runs it on
      *          the shared design document (or a custom `LeafRunner`), evaluates deterministic CAD
      *          gates before accepting/freezing, enforces `kMaxRedesignsPerNode` with strictly-better
-     *          progress checks, and composes frozen leaf functions into `main_3`.
+     *          progress checks, and wires the frozen leaf functions into the root main function with
+     *          a bounded integrator agent plus a deterministic gate.
      */
     class DesignOrchestrator
     {
@@ -329,6 +346,25 @@ namespace gladius::agent
           ComponentTask const & task,
           std::size_t attempt,
           std::string const & feedbackForRetry,
+          OrchestratorConfig const & config,
+          io::CancellationToken const & cancellation,
+          trace::AgentTraceRecorder * trace);
+
+        /// @brief One bounded integrator agent run that rewrites the root function
+        [[nodiscard]] IntegratorRunOutcome
+        runIntegratorAgent(IntegrationRequest const & request,
+                           std::string const & gateFeedback,
+                           AgentLimits const & limits,
+                           io::CancellationToken const & cancellation,
+                           trace::AgentTraceRecorder * trace);
+
+        /// @brief Wire the frozen components into the root function with the integrator agent
+        /// @details Replaces the old deterministic `writeMain3` synthesis: the agent rewrites the
+        ///          root function with the snippet tools, a deterministic gate checks that every
+        ///          frozen function is called and the document still renders, and retries carry
+        ///          the gate feedback back to the agent. Runs out of retries ⇒ run error.
+        [[nodiscard]] IntegrationOutcome integrateMainFromFrozen(
+          std::map<std::string, std::string> const & functionNameByNode,
           OrchestratorConfig const & config,
           io::CancellationToken const & cancellation,
           trace::AgentTraceRecorder * trace);

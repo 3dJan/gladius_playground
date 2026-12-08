@@ -102,7 +102,9 @@ namespace gladius::design
         /// @brief Product owner: reviews an iteration and decides continue/complete/redecompose
         ProductOwner,
         /// @brief Librarian: selects and imports reusable library items before component runs
-        Librarian
+        Librarian,
+        /// @brief Integrator: wires frozen component functions into the root main function
+        Integrator
     };
 
     /// @brief Tools the given surface keeps; an empty span means "everything"

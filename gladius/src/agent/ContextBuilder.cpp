@@ -24,6 +24,8 @@ namespace gladius::agent
             return "product_owner";
         case AgentRole::Librarian:
             return "librarian";
+        case AgentRole::Integrator:
+            return "integrator";
         }
         return "default";
     }
@@ -337,7 +339,10 @@ namespace gladius::agent
                    "STATE names it); other\n"
                    "  variants are alternatives, never part of the same snippet. Never leave a "
                    "preview active:\n"
-                   "  the root function must show the composed design when you report.\n"
+                   "  call restore_main before you report. Wiring your component into the root "
+                   "function is\n"
+                   "  the orchestrator's job after freezing - never rewrite or compose main "
+                   "yourself.\n"
                    "- Stop when the scoped checklist gates pass; do not polish beyond the stated "
                    "tolerance. Scoped deterministic entries are proved by the orchestrator against "
                    "your document, so never try to check them by hand.\n"
@@ -405,10 +410,34 @@ namespace gladius::agent
                    "- Finish with report_library_selection: map each served component nodeId to "
                    "the imported items and their function ids. Omit components you cannot serve.\n";
             break;
+        case AgentRole::Integrator:
+            out += "ROLE - INTEGRATION AGENT:\n"
+                   "You wire the accepted component functions into the root main function. The "
+                   "FROZEN COMPONENTS\n"
+                   "list in your task message names every function that must end up integrated, "
+                   "with its id-qualified\n"
+                   "name, declared boolean mode and required order.\n"
+                   "- Read the current program with get_program_snippet and the signatures with "
+                   "get_model_summary.\n"
+                   "- Call components only under the exact id-qualified name given there (e.g. "
+                   "stud_grid_17); a name that is\n"
+                   "  not listed does not exist and must never be called.\n"
+                   "- Combine them with the declared modes: union (min), intersection (max), "
+                   "difference (max(a, -b)),\n"
+                   "  smooth_union (with its blend radius); apply cuts only after the solid they "
+                   "modify.\n"
+                   "- Rewrite main only; component functions are read-only to you. Keep the "
+                   "existing signature and the\n"
+                   "  (color, shape) output record of main.\n"
+                   "- Validate with validate_program_snippet before committing; finish only when "
+                   "main integrates every\n"
+                   "  listed component.\n";
+            break;
         }
 
-        // Component designers always write snippets, on either surface; the other roles never do.
-        if (prompt.geometryToolSurface || prompt.role == AgentRole::Component)
+        // Snippet writers get the expression-language rules; readers do not.
+        if (prompt.geometryToolSurface || prompt.role == AgentRole::Component
+            || prompt.role == AgentRole::Integrator)
         {
             out += kSnippetRules;
         }

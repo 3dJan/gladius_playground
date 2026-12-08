@@ -51,6 +51,12 @@ namespace gladius::agent::bench
         std::vector<agent::ScriptedDecision> decisions;
         std::size_t subAgentRuns = 0;
         std::size_t redesigns = 0;
+        /// @brief Integrator agent runs the orchestrator needed to wire frozen components
+        std::size_t integrationSteps = 0;
+        /// @brief Integrator retries (each carries the previous gate feedback)
+        std::size_t integrationRetries = 0;
+        /// @brief Deterministic gate failures before a retry or a final failure
+        std::size_t integrationGateFailures = 0;
         /// @brief Topology that the host actually executed
         std::string effectiveTopology = "single";
         std::map<std::string, std::size_t> perRoleTurns;

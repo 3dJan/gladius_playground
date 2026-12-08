@@ -79,6 +79,10 @@ namespace gladius::agent
         /// @brief Hierarchical-run metrics; zero/empty for a single-agent run
         std::size_t subAgentRuns = 0;
         std::size_t redesigns = 0;
+        /// @brief Integrator agent runs, retries and deterministic gate failures of the orchestrator
+        std::size_t integrationSteps = 0;
+        std::size_t integrationRetries = 0;
+        std::size_t integrationGateFailures = 0;
         std::map<std::string, std::size_t> perRoleTurns;
         std::map<std::string, TokenUsage> perRoleUsage;
         /// @brief Model turns the provider cut off at its completion limit

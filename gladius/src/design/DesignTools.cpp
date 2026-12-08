@@ -129,6 +129,20 @@ namespace gladius::design
                                                          "reject_variant",
                                                          "set_component_evaluation",
                                                          "update_todo_item"};
+
+        /// @brief Integrator: rewrites the root main function around the frozen components only
+        /// @details Read tools plus snippet edit/validate; no viewport, planning, library or
+        ///          finish tools, so the run stays a small bounded editing conversation.
+        constexpr char const * const kIntegratorSurface[] = {"begin_edit",
+                                                             "commit_edit",
+                                                             "ensure_output_chain",
+                                                             "get_children",
+                                                             "get_model_summary",
+                                                             "get_node",
+                                                             "get_program_snippet",
+                                                             "set_program_snippet",
+                                                             "set_program_snippets",
+                                                             "validate_program_snippet"};
     } // namespace
 
     std::span<char const * const> toolSurfaceAllowlist(DesignToolSurface surface)
@@ -151,6 +165,8 @@ namespace gladius::design
             return kProductOwnerSurface;
         case DesignToolSurface::Librarian:
             return kLibrarianSurface;
+        case DesignToolSurface::Integrator:
+            return kIntegratorSurface;
         }
         return {};
     }

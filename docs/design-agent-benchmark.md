@@ -120,7 +120,7 @@ aggregate report test must see the other runs in the same process.
 | `GLADIUS_AGENT_BENCH_REASONING_EFFORT` | unset | requested reasoning effort: `none`, `low`, `medium`, `high` or `max`; unset sends nothing and inherits the server default. Matches the UI per-role effort; on Anthropic a positive `GLADIUS_AGENT_BENCH_THINKING_TOKENS` still wins, since that API has no effort word |
 | `GLADIUS_AGENT_BENCH_CACHE_BREAKPOINTS` | `tools` | explicit `cache_control` placement: `none`, `tools` (after the tool schemas), `conversation` (also after the last *conversation* message, i.e. excluding the regenerated CURRENT STATE block) or `all` (also after the newest message). `none` measurably degrades outcomes, so `tools` is the default. `all` is kept only for comparison runs: it re-writes a block nobody reads back — see [Cache breakpoints](#cache-breakpoints-and-steering) |
 | `GLADIUS_AGENT_BENCH_STEER` | unset | mid-run user messages: `<afterTurn>:<text>` entries, `;` separated, e.g. `"2:make the wall 2mm thick"`. Each is injected as a user message at the next turn boundary, which is how steering gets measured for cache cost (see [Cache breakpoints and steering](#cache-breakpoints-and-steering)) |
-| `GLADIUS_AGENT_BENCH_TOOL_SURFACE` | `geometry` | `geometry` registers only the eleven geometry tools (see [Lean tool surface](#lean-tool-surface)); `full` registers all of them, as the interactive app does. A role name (`requirements`, `decomposition`, `component`, `review`) selects that role's tool allowlist *and* its system prompt, which is how one run simulates one agent of the hierarchical topology |
+| `GLADIUS_AGENT_BENCH_TOOL_SURFACE` | `geometry` | `geometry` registers only the eleven geometry tools (see [Lean tool surface](#lean-tool-surface)); `full` registers all of them, as the interactive app does. A role name (`requirements`, `decomposition`, `component`, `review`, `integrator`) selects that role's tool allowlist *and* its system prompt, which is how one run simulates one agent of the hierarchical topology |
 | `GLADIUS_AGENT_BENCH_SCOPE_NODE` | unset | design node to scope the live context to (subtree + inherited interface contract only; requirements, todos and sibling branches are withheld). Empty = whole graph, the orchestrator view |
 | `GLADIUS_AGENT_BENCH_DOCUMENT_SEED` | `template` | `template` seeds `examples/template.3mf` (the same seed a UI "new model" run gets); `blank` starts from `Document::newModel()`, which has no level set or build item, so the renderability gate and `ensure_output_chain` repair path are what decide the outcome |
 | `GLADIUS_AGENT_BENCH_AUTO_FINISH_GRAPH` | `1` | `finish_design` derives the design-graph node, variant and active configuration itself instead of expecting four hand-written tool calls |
@@ -145,6 +145,11 @@ Per run ([`results.json`](../tests/unittests/agentBench/AgentBenchReport.h)):
 * `perTool` — calls and failures for every tool name
 * `librarySearches`, `libraryImports` (distinct entries), `libraryExports`, `libraryFilesAdded`
 * `viewportCaptures`, `designGraphMutations`
+* `integrationSteps`, `integrationRetries`, `integrationGateFailures` — how often the orchestrator
+  ran the integrator agent to wire frozen components into the root main function, how many retries
+  it needed (each carrying the previous gate feedback), and how many times the deterministic
+  coverage + renderability gate rejected a composed main (non-zero means the integrator had to
+  rework the wiring; also emitted on the `topology_execution` trace note)
 * `usage` — prompt/completion/cache tokens summed over all turns, plus `usageWithJudge`
 * `wallMs`, `agentCompleted`, `agentError`, `failureDetails`
 * `geometry`, `geometryChecks`, `judge`, `verdict`, `artifacts`

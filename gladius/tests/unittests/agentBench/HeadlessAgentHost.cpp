@@ -89,6 +89,10 @@ namespace gladius::agent::bench
             {
                 return {design::DesignToolSurface::Review, AgentRole::Review, false};
             }
+            if (name == "integrator")
+            {
+                return {design::DesignToolSurface::Integrator, AgentRole::Integrator, true};
+            }
             return {};
         }
 
@@ -562,7 +566,10 @@ namespace gladius::agent::bench
                                 {{"requested", m_config.topology},
                                  {"effective", result.effectiveTopology},
                                  {"subAgentRuns", result.subAgentRuns},
-                                 {"redesigns", result.redesigns}});
+                                 {"redesigns", result.redesigns},
+                                 {"integrationSteps", result.integrationSteps},
+                                 {"integrationRetries", result.integrationRetries},
+                                 {"integrationGateFailures", result.integrationGateFailures}});
         }
 
         // Decisions are part of the measured behaviour: recording them makes a run replayable and
@@ -757,6 +764,9 @@ namespace gladius::agent::bench
         result.truncatedTurns = sessionResult.orchestration.truncatedTurns;
         result.subAgentRuns = sessionResult.orchestration.subAgentRuns;
         result.redesigns = sessionResult.orchestration.redesigns;
+        result.integrationSteps = sessionResult.orchestration.integrationSteps;
+        result.integrationRetries = sessionResult.orchestration.integrationRetries;
+        result.integrationGateFailures = sessionResult.orchestration.integrationGateFailures;
         if (sessionResult.requirementsTurns > 0)
         {
             result.perRoleTurns["requirements"] = sessionResult.requirementsTurns;

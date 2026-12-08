@@ -22,8 +22,12 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -47,6 +51,163 @@ namespace gladius::agent::tests
             outcome.importedFunctionName = fnName;
             return outcome;
         }
+
+        /// @brief Concatenated text parts of one conversation message
+        std::string messageText(Message const & message)
+        {
+            std::string text;
+            for (auto const & part : message.parts)
+            {
+                if (auto const * content = std::get_if<TextContent>(&part))
+                {
+                    text += content->text;
+                }
+            }
+            return text;
+        }
+
+        /// @brief The integration prompt as the provider sees it (carries the component list)
+        std::string integratorPromptText(CompletionRequest const & request)
+        {
+            for (auto const & message : request.messages)
+            {
+                auto const text = messageText(message);
+                if (text.find("FROZEN COMPONENTS") != std::string::npos)
+                {
+                    return text;
+                }
+            }
+            return {};
+        }
+
+        /// @brief Resource id of the root function stated in the integration prompt
+        std::uint64_t rootFunctionIdFromPrompt(std::string const & promptText)
+        {
+            auto const marker = promptText.find("Root function: '");
+            if (marker == std::string::npos)
+            {
+                return 0;
+            }
+            auto const idMarker = promptText.find("(ID: ", marker);
+            if (idMarker == std::string::npos)
+            {
+                return 0;
+            }
+            return std::strtoull(promptText.c_str() + idMarker + 5, nullptr, 10);
+        }
+
+        /// @brief Qualified call names (like `leaf_first_100`) listed as frozen components
+        std::vector<std::string> frozenNamesFromPrompt(std::string const & promptText)
+        {
+            std::vector<std::string> names;
+            std::istringstream lines{promptText};
+            std::string line;
+            while (std::getline(lines, line))
+            {
+                // Component lines look like "- leaf_first_100 (ID: 100, node 'first'): union"
+                if (line.rfind("- ", 0) != 0)
+                {
+                    continue;
+                }
+                auto const paren = line.find(" (ID: ");
+                if (paren != std::string::npos && paren > 2)
+                {
+                    names.push_back(line.substr(2, paren - 2));
+                }
+            }
+            return names;
+        }
+
+        /// @brief Root snippet wiring the qualified calls into main, mirroring the deterministic
+        ///        composition it replaces (union of plain float-returning leaves)
+        std::string mainSnippetWiring(std::uint64_t rootId,
+                                      std::vector<std::string> const & qualifiedNames)
+        {
+            std::ostringstream snippet;
+            snippet << "// Function: main (ID: " << rootId << ") [root]\n";
+            snippet << "(vec3 color, float shape) main_" << rootId << "(vec3 pos) {\n";
+            snippet << "    color = vec3(0.5, 0.5, 0.5);\n";
+            for (std::size_t i = 0; i < qualifiedNames.size(); ++i)
+            {
+                snippet << "    float d" << i << " = " << qualifiedNames[i] << "(pos);\n";
+            }
+            snippet << "    float combined = d0;\n";
+            for (std::size_t i = 1; i < qualifiedNames.size(); ++i)
+            {
+                snippet << "    combined = min(combined, d" << i << ");\n";
+            }
+            snippet << "    shape = combined;\n}\n";
+            return snippet.str();
+        }
+
+        /**
+         * @brief Mock integrator provider: wires whatever the integration prompt lists
+         * @details Each orchestrator integration attempt gets a fresh provider instance, so the
+         *        turn counter below restarts per attempt: turn 1 emits the set_program_snippet
+         *        tool call, turn 2 ends the run with plain text. With `omitOnFirstAttempt` the
+         *        first attempt of a multi-component step drops the last listed component so the
+         *        deterministic gate rejects it; a retry prompt carries the gate feedback and is
+         *        wired completely.
+         */
+        class MockIntegratorProvider final : public IAiProvider
+        {
+          public:
+            MockIntegratorProvider(std::vector<CompletionRequest> * capturedRequests,
+                                   bool omitOnFirstAttempt = false)
+              : m_capturedRequests(capturedRequests)
+              , m_omitOnFirstAttempt(omitOnFirstAttempt)
+            {
+            }
+
+            std::string name() const override
+            {
+                return "mock_integrator";
+            }
+
+            coro::task<CompletionResponse> complete(CompletionRequest const & request,
+                                                    TextDeltaCallback onDelta,
+                                                    io::CancellationToken const & /*cancellation*/) override
+            {
+                m_capturedRequests->push_back(request);
+                ++m_turn;
+                CompletionResponse resp;
+                if (m_turn == 1)
+                {
+                    auto const prompt = integratorPromptText(request);
+                    auto names = frozenNamesFromPrompt(prompt);
+                    auto const isRetry =
+                      prompt.find("The previous attempt failed the integration gate")
+                      != std::string::npos;
+                    if (m_omitOnFirstAttempt && !isRetry && names.size() >= 2)
+                    {
+                        names.pop_back();
+                    }
+                    resp = CompletionResponse{
+                      "Wiring the frozen components.",
+                      {ToolCall{"w1",
+                                "set_program_snippet",
+                                {{"snippet",
+                                  mainSnippetWiring(rootFunctionIdFromPrompt(prompt), names)}}}},
+                      "tool_calls",
+                      true,
+                      ""};
+                }
+                else
+                {
+                    resp = CompletionResponse{"Integrated all frozen components.", {}, "stop", true, ""};
+                }
+                if (onDelta && !resp.text.empty())
+                {
+                    onDelta(resp.text);
+                }
+                co_return resp;
+            }
+
+          private:
+            std::vector<CompletionRequest> * m_capturedRequests;
+            bool m_omitOnFirstAttempt = false;
+            std::size_t m_turn = 0;
+        };
     } // namespace
 
     TEST(DesignOrchestrator_Dependencies, DispatchesInDependencyOrderAndFreezes)
@@ -910,7 +1071,67 @@ namespace gladius::agent::tests
         EXPECT_FALSE(result.iterations.front().visualPasses);
     }
 
-    TEST(DesignOrchestrator_IncrementalComposition, MainReferencesFrozenComponentBeforeNextLeafRuns)
+    namespace
+    {
+        /// @brief Wires the mock leaf runner that authors `leaf_<nodeId>_<id>` in the document,
+        ///        recording whether main already called the first component when the second runs
+        struct CompositionFixture
+        {
+            std::string firstImported;
+            bool mainReferencedFirstDuringSecondLeaf = false;
+            unsigned nextFunctionId = 100;
+
+            DesignOrchestrator::LeafRunner leafRunner(Document & targetDoc, std::string const & firstId)
+            {
+                // firstId goes by value: the runner outlives this method's stack frame
+                return [&, firstId](ComponentTask const & task,
+                           std::size_t,
+                           std::string const &,
+                           design::DesignGraph &,
+                           design::TodoStore &,
+                           io::CancellationToken const &)
+                {
+                    LeafExecutionOutcome outcome = makePassingOutcome(task.nodeId);
+                    if (targetDoc.getAssembly() == nullptr)
+                    {
+                        outcome.componentValidation.passed = false;
+                        outcome.componentValidation.error = "no assembly";
+                        return outcome;
+                    }
+                    if (!firstImported.empty())
+                    {
+                        auto const snippet = ExpressionToGraphConverter::convertProgramToSnippet(
+                          *targetDoc.getAssembly());
+                        mainReferencedFirstDuringSecondLeaf =
+                          snippet.find(firstImported) != std::string::npos;
+                    }
+                    unsigned const id = nextFunctionId++;
+                    std::string const name = "leaf_" + task.nodeId;
+                    std::string const snippet = "// Function: " + name + " (ID: "
+                                                + std::to_string(id) + ")\nfloat " + name + "_"
+                                                + std::to_string(id)
+                                                + "(vec3 pos) {\n  return length(pos) - 4.0;\n}\n";
+                    ExpressionParser parser;
+                    auto const applied =
+                      ProgramSnippetApplier::apply(snippet, *targetDoc.getAssembly(), parser);
+                    if (!applied.failed.empty())
+                    {
+                        outcome.componentValidation.passed = false;
+                        outcome.componentValidation.error = applied.failed.front().message;
+                        return outcome;
+                    }
+                    outcome.importedFunctionName = name;
+                    if (task.nodeId == firstId)
+                    {
+                        firstImported = outcome.importedFunctionName;
+                    }
+                    return outcome;
+                };
+            }
+        };
+    } // namespace
+
+    TEST(DesignOrchestrator_IncrementalComposition, IntegratorWiresMainAfterEachFreeze)
     {
         // Arrange: two independent components authored directly in the design document
         auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
@@ -922,72 +1143,184 @@ namespace gladius::agent::tests
         auto const firstId = graph.addNode(design::DesignNodeType::Component, "First");
         auto const secondId = graph.addNode(design::DesignNodeType::Component, "Second");
 
-        std::string firstImported;
-        bool mainReferencedFirstDuringSecondLeaf = false;
-        unsigned nextFunctionId = 100;
+        CompositionFixture fixture;
+        std::vector<CompletionRequest> integratorRequests;
         DesignOrchestrator orchestrator(graph, todos, &targetDoc);
-        orchestrator.setLeafRunner(
-          [&](ComponentTask const & task,
-              std::size_t,
-              std::string const &,
-              design::DesignGraph &,
-              design::TodoStore &,
-              io::CancellationToken const &)
-          {
-              LeafExecutionOutcome outcome = makePassingOutcome(task.nodeId);
-              if (targetDoc.getAssembly() == nullptr)
-              {
-                  outcome.componentValidation.passed = false;
-                  outcome.componentValidation.error = "no assembly";
-                  return outcome;
-              }
-              if (!firstImported.empty())
-              {
-                  auto const snippet =
-                    ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
-                  mainReferencedFirstDuringSecondLeaf =
-                    snippet.find(firstImported) != std::string::npos;
-              }
-              unsigned const id = nextFunctionId++;
-              std::string const name = "leaf_" + task.nodeId;
-              std::string const snippet = "// Function: " + name + " (ID: " + std::to_string(id)
-                                          + ")\nfloat " + name + "_" + std::to_string(id)
-                                          + "(vec3 pos) {\n  return length(pos) - 4.0;\n}\n";
-              ExpressionParser parser;
-              auto const applied =
-                ProgramSnippetApplier::apply(snippet, *targetDoc.getAssembly(), parser);
-              if (!applied.failed.empty())
-              {
-                  outcome.componentValidation.passed = false;
-                  outcome.componentValidation.error = applied.failed.front().message;
-                  return outcome;
-              }
-              outcome.importedFunctionName = name;
-              if (task.nodeId == firstId)
-              {
-                  firstImported = outcome.importedFunctionName;
-              }
-              return outcome;
-          });
+        orchestrator.setLeafRunner(fixture.leafRunner(targetDoc, firstId));
+        orchestrator.setProviderFactory([&integratorRequests]() -> std::unique_ptr<IAiProvider>
+                                        { return std::make_unique<MockIntegratorProvider>(&integratorRequests); });
 
         OrchestratorConfig cfg;
         cfg.composeIntoTargetDocument = true;
+        cfg.runProductOwnerReview = false;
         io::CancellationToken cancellation;
 
         // Act
         auto const result = orchestrator.run(
           {ComponentTask{.nodeId = firstId}, ComponentTask{.nodeId = secondId}}, cfg, cancellation);
 
-        // Assert: main was recomposed after the first freeze, before the second leaf started
+        // Assert: the integrator ran once per freeze and main referenced the first component
+        // while the second leaf was running
         ASSERT_TRUE(result.completed) << result.error;
         ASSERT_EQ(result.importedFunctions.size(), 2u);
-        EXPECT_TRUE(mainReferencedFirstDuringSecondLeaf);
+        EXPECT_TRUE(fixture.mainReferencedFirstDuringSecondLeaf);
+        EXPECT_EQ(result.integrationSteps, 2u);
+        EXPECT_EQ(result.integrationRetries, 0u);
+        EXPECT_EQ(result.integrationGateFailures, 0u);
+        EXPECT_EQ(integratorRequests.size(), 4u);
+        EXPECT_EQ(result.perRoleTurns.count("integrator"), 1u);
         auto const finalSnippet =
           ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
         for (auto const & fnName : result.importedFunctions)
         {
             EXPECT_NE(finalSnippet.find(fnName), std::string::npos) << fnName;
         }
+    }
+
+    TEST(DesignOrchestrator_IntegrationGate, RejectedMainFunction_RetriesOnceWithGateFeedback)
+    {
+        // Arrange: the integrator forgets the last component on its first attempt per freeze,
+        // so the gate must reject once and the retry must complete the wiring
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const firstId = graph.addNode(design::DesignNodeType::Component, "First");
+        auto const secondId = graph.addNode(design::DesignNodeType::Component, "Second");
+
+        CompositionFixture fixture;
+        std::vector<CompletionRequest> integratorRequests;
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(fixture.leafRunner(targetDoc, firstId));
+        // 4 requests in total: gate failure + retry per freeze; the mock omits the last listed
+        // component only on non-retry attempts, so the retry wiring is always complete
+        orchestrator.setProviderFactory(
+          [&integratorRequests]() -> std::unique_ptr<IAiProvider>
+          {
+              return std::make_unique<MockIntegratorProvider>(
+                &integratorRequests, /*omitOnFirstAttempt=*/true);
+          });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = true;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run(
+          {ComponentTask{.nodeId = firstId}, ComponentTask{.nodeId = secondId}}, cfg, cancellation);
+
+        // Assert: the first freeze wires one component and passes directly; the second freeze is
+        // rejected once and recovers through its single retry
+        ASSERT_TRUE(result.completed) << result.error;
+        EXPECT_EQ(result.integrationSteps, 3u);
+        EXPECT_EQ(result.integrationRetries, 1u);
+        EXPECT_EQ(result.integrationGateFailures, 1u);
+        // The retry prompt must carry the gate's complaint verbatim
+        bool retryCarriedGateFeedback = false;
+        for (auto const & request : integratorRequests)
+        {
+            auto const prompt = integratorPromptText(request);
+            if (prompt.find("The previous attempt failed the integration gate") != std::string::npos)
+            {
+                retryCarriedGateFeedback = true;
+                EXPECT_NE(prompt.find("does not call the frozen component"), std::string::npos);
+            }
+        }
+        EXPECT_TRUE(retryCarriedGateFeedback);
+        auto const finalSnippet =
+          ExpressionToGraphConverter::convertProgramToSnippet(*targetDoc.getAssembly());
+        EXPECT_NE(finalSnippet.find("leaf_second"), std::string::npos);
+    }
+
+    TEST(DesignOrchestrator_IntegrationFailures, IntegratorIgnoresPrompt_FailsRunAfterRetryBudget)
+    {
+        // Arrange: the integrator only answers with prose and never edits the root function
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const firstId = graph.addNode(design::DesignNodeType::Component, "First");
+
+        CompositionFixture fixture;
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(fixture.leafRunner(targetDoc, firstId));
+        orchestrator.setProviderFactory([]() -> std::unique_ptr<IAiProvider>
+                                        {
+                                            class TalkativeProvider final : public IAiProvider
+                                            {
+                                              public:
+                                                std::string name() const override
+                                                {
+                                                    return "talkative";
+                                                }
+                                                coro::task<CompletionResponse> complete(
+                                                  CompletionRequest const &,
+                                                  TextDeltaCallback,
+                                                  io::CancellationToken const &) override
+                                                {
+                                                    co_return CompletionResponse{
+                                                      "Looks good to me.", {}, "stop", true, ""};
+                                                }
+                                            };
+                                            return std::make_unique<TalkativeProvider>();
+                                        });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = true;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result =
+          orchestrator.run({ComponentTask{.nodeId = firstId}}, cfg, cancellation);
+
+        // Assert: the retry budget was spent (one run plus one retry, both gate-rejected) and the
+        // run fails with the gate's concrete reason naming the missing component
+        EXPECT_FALSE(result.completed);
+        EXPECT_EQ(result.integrationSteps, 2u);
+        EXPECT_EQ(result.integrationRetries, 1u);
+        EXPECT_EQ(result.integrationGateFailures, 2u);
+        EXPECT_NE(result.error.find("Integration failed:"), std::string::npos) << result.error;
+        EXPECT_NE(result.error.find("leaf_first"), std::string::npos) << result.error;
+    }
+
+    TEST(DesignOrchestrator_IntegrationFailures, NoProviderConfigured_FailsWithReason)
+    {
+        // Arrange: composition is on but no provider factory is set at all
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const firstId = graph.addNode(design::DesignNodeType::Component, "First");
+
+        CompositionFixture fixture;
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(fixture.leafRunner(targetDoc, firstId));
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = true;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result =
+          orchestrator.run({ComponentTask{.nodeId = firstId}}, cfg, cancellation);
+
+        // Assert: both attempts fail without any agent run, then the budget reports exhausted
+        EXPECT_FALSE(result.completed);
+        EXPECT_NE(result.error.find("no AI provider is configured for the integration step"),
+                  std::string::npos)
+          << result.error;
+        EXPECT_EQ(result.integrationSteps, 2u);
+        EXPECT_EQ(result.integrationRetries, 1u);
+        EXPECT_EQ(result.integrationGateFailures, 0u);
     }
 
     TEST(AddFunction_DepthGuard, RequiresJustificationAtDepth4AndRefusesAtDepth6)
