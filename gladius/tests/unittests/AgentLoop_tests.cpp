@@ -459,6 +459,45 @@ namespace gladius::agent::tests
         EXPECT_EQ(limits.maxWallTime, std::chrono::milliseconds::zero());
     }
 
+    TEST(AgentLimits, InheritUnlimited_UnlimitedRunLiftsEveryNestedCap)
+    {
+        // Arrange (the user left every dimension unlimited)
+        AgentLimits const runLimits;
+        AgentLimits nested;
+        nested.maxModelTurns = 6;
+        nested.maxToolCalls = 24;
+        nested.maxWallTime = std::chrono::minutes(2);
+
+        // Act
+        inheritUnlimited(nested, runLimits);
+
+        // Assert (no hidden phase cap may park the run)
+        EXPECT_EQ(nested.maxModelTurns, 0);
+        EXPECT_EQ(nested.maxToolCalls, 0u);
+        EXPECT_EQ(nested.maxWallTime, std::chrono::milliseconds::zero());
+    }
+
+    TEST(AgentLimits, InheritUnlimited_LimitedRunKeepsNestedBudgets)
+    {
+        // Arrange (a configured run keeps the phases' fair-share defaults)
+        AgentLimits runLimits;
+        runLimits.maxModelTurns = 40;
+        runLimits.maxToolCalls = 100;
+        runLimits.maxWallTime = std::chrono::minutes(15);
+        AgentLimits nested;
+        nested.maxModelTurns = 6;
+        nested.maxToolCalls = 24;
+        nested.maxWallTime = std::chrono::minutes(2);
+
+        // Act
+        inheritUnlimited(nested, runLimits);
+
+        // Assert
+        EXPECT_EQ(nested.maxModelTurns, 6);
+        EXPECT_EQ(nested.maxToolCalls, 24u);
+        EXPECT_EQ(nested.maxWallTime, std::chrono::minutes(2));
+    }
+
     namespace
     {
         /// @brief Waits for the loop to park on a limit and answers it from another thread

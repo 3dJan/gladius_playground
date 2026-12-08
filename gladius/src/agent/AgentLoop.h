@@ -63,6 +63,30 @@ namespace gladius::agent
         std::size_t stallRepeatThreshold = 5;
     };
 
+    /**
+     * @brief Lifts a nested phase's caps on every dimension the run leaves unlimited
+     * @details Nested phases such as the librarian, the integrator or a refinement leaf carry
+     *          small default budgets. Enforcing one would park a run whose settings say
+     *          "unlimited", so an unlimited dimension is unlimited in every phase too.
+     * @param nested Phase budget to adjust in place
+     * @param runLimits Limits of the whole run
+     */
+    inline void inheritUnlimited(AgentLimits & nested, AgentLimits const & runLimits) noexcept
+    {
+        if (runLimits.maxModelTurns <= 0)
+        {
+            nested.maxModelTurns = 0;
+        }
+        if (runLimits.maxToolCalls == 0)
+        {
+            nested.maxToolCalls = 0;
+        }
+        if (runLimits.maxWallTime.count() <= 0)
+        {
+            nested.maxWallTime = std::chrono::milliseconds(0);
+        }
+    }
+
     /// @brief Outcome of an AgentLoop execution
     struct AgentRunResult
     {

@@ -42,6 +42,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -520,6 +521,9 @@ namespace gladius::ui
                         std::max(8, runLimits.maxModelTurns / 3);
                   }
                   sessionConfig.orchestrator.componentLimits = runLimits;
+                  agent::inheritUnlimited(sessionConfig.librarianLimits, runLimits);
+                  agent::inheritUnlimited(sessionConfig.orchestrator.integratorLimits, runLimits);
+                  agent::inheritUnlimited(sessionConfig.orchestrator.refineLimits, runLimits);
                   // A leaf needs a fraction of the main conversation's budget: the main policy
                   // already reserves a share of the model context, and a third of it is ample
                   // for one component.

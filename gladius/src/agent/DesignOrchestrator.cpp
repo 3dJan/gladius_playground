@@ -744,7 +744,9 @@ namespace gladius::agent
 
         AgentEventQueue localEvents;
         AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
-        AgentLimits limits{.maxModelTurns = 2,
+        // The decision is a single tool call, so a tiny cap keeps a limited run fair. An
+        // unlimited run must not park here, where the user has no cap to continue past.
+        AgentLimits limits{.maxModelTurns = config.maxTotalModelTurns == 0 ? 0 : 2,
                            .maxToolCalls = 4,
                            .maxWallTime = std::chrono::minutes(2)};
         AgentLoop loop;
