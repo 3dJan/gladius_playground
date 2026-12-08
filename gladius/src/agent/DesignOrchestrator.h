@@ -101,6 +101,23 @@ namespace gladius::agent
         std::string importedFunctionName;
     };
 
+    /// @brief How agent runs of one orchestrated run share their conversation history
+    /// @details Every run so far started from a fresh conversation, which forces the endpoint to
+    ///          prefill the stable system prefix again for each leaf. Reusing one append-only
+    ///          conversation keeps that prefix in the endpoint's prompt cache between leaves.
+    enum class ConversationReuse
+    {
+        /// @brief Each agent run gets its own conversation (baseline)
+        FreshPerRun,
+        /// @brief Component leaves and their retries share one conversation
+        SharedAcrossLeaves,
+        /// @brief Leaves, product-owner reviews and integrator runs share one conversation
+        SharedAcrossAllRuns
+    };
+
+    /// @brief Parse a `ConversationReuse` name; throws std::invalid_argument on unknown names
+    [[nodiscard]] ConversationReuse conversationReuseFromString(std::string const & name);
+
     /// @brief Global and per-role budgets for an orchestrated hierarchical run
     struct OrchestratorConfig
     {
@@ -141,6 +158,10 @@ namespace gladius::agent
         /// @brief Iteration 1 accepts on MVP gates, later iterations on the full acceptance gates
         /// @details Off by default so callers opt in; the productive session turns it on.
         bool mvpGateRelaxed = false;
+        /// @brief Share one conversation between agent runs to keep the prompt-cache prefix warm
+        /// @details Set by the A/B benchmark (`GLADIUS_AGENT_BENCH_CONVERSATION_REUSE`) until it
+        ///          shows a measurable cache-hit improvement worth making the default.
+        ConversationReuse conversationReuse = ConversationReuse::FreshPerRun;
     };
 
     /// @brief One scrum iteration and what the product owner decided about it
@@ -260,6 +281,23 @@ namespace gladius::agent
             m_runControl = runControl;
         }
 
+        /// @brief Let the shared run conversation live outside the orchestrator when supplied
+        /// @details `ConversationReuse::SharedAcrossAllRuns` runs still need it to share state;
+        ///          without an override the orchestrator uses its own member instead.
+        void setSharedConversation(Conversation * conversation) noexcept
+        {
+            m_sharedConversationOverride = conversation;
+        }
+
+        /// @brief Timeline every run appends to when reuse is enabled; empty in fresh mode
+        /// @details Exposed so hosts and tests can verify that the prompt-cache prefix actually
+        ///          accumulated across runs.
+        [[nodiscard]] Conversation const & sharedConversation() const noexcept
+        {
+            return m_sharedConversationOverride != nullptr ? *m_sharedConversationOverride
+                                                            : m_sharedConversation;
+        }
+
         /// @brief Provide the host's viewport capture and vision judge for iteration reviews
         /// @details The orchestrator renders four orthographic views at the close of every
         ///          iteration and hands them to the judge; the verdict informs the product owner
@@ -356,7 +394,8 @@ namespace gladius::agent
                            std::string const & gateFeedback,
                            AgentLimits const & limits,
                            io::CancellationToken const & cancellation,
-                           trace::AgentTraceRecorder * trace);
+                           trace::AgentTraceRecorder * trace,
+                           ConversationReuse reuseMode = ConversationReuse::FreshPerRun);
 
         /// @brief Wire the frozen components into the root function with the integrator agent
         /// @details Replaces the old deterministic `writeMain3` synthesis: the agent rewrites the
@@ -382,6 +421,10 @@ namespace gladius::agent
         AgentEventQueue * m_eventQueue = nullptr;
         /// @brief Host pause/resume control forwarded to leaf runs; null fails on a limit
         AgentRunControl * m_runControl = nullptr;
+        /// @brief Optional conversation owned by the host; overrides the member when set
+        Conversation * m_sharedConversationOverride = nullptr;
+        /// @brief Append-only conversation shared between runs when reuse is enabled
+        Conversation m_sharedConversation;
         /// @brief Host viewport capture used by the per-iteration visual review
         design::ViewportCaptureCallback m_captureViewport;
         /// @brief Host vision judge used by the per-iteration visual review

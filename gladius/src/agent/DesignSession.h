@@ -202,5 +202,8 @@ namespace gladius::agent
         /// @brief Host pause/resume control forwarded to phase runs; null fails on a limit
         AgentRunControl * m_runControl = nullptr;
         PhaseRunner m_phaseRunner;
+        /// @brief Timeline shared by role phases and the component orchestrator (all-runs reuse)
+        Conversation * m_sharedRunConversation = nullptr;
+        Conversation m_sharedRunConversationStorage;
     };
 } // namespace gladius::agent

@@ -28,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -208,6 +209,73 @@ namespace gladius::agent::tests
             bool m_omitOnFirstAttempt = false;
             std::size_t m_turn = 0;
         };
+
+        /// @brief Leaf provider that records every request it serves and answers plainly
+        class RecordingLeafProvider final : public IAiProvider
+        {
+          public:
+            explicit RecordingLeafProvider(std::vector<CompletionRequest> * capturedRequests)
+              : m_capturedRequests(capturedRequests)
+            {
+            }
+
+            std::string name() const override
+            {
+                return "recording_leaf";
+            }
+
+            coro::task<CompletionResponse> complete(CompletionRequest const & request,
+                                                    TextDeltaCallback onDelta,
+                                                    io::CancellationToken const & /*cancellation*/) override
+            {
+                m_capturedRequests->push_back(request);
+                co_return CompletionResponse{"Done", {}, "stop", true, ""};
+            }
+
+          private:
+            std::vector<CompletionRequest> * m_capturedRequests;
+        };
+
+        /// @brief Concatenated text of all messages of one request; detects carry-over history
+        std::string allRequestText(CompletionRequest const & request)
+        {
+            std::string text;
+            for (auto const & message : request.messages)
+            {
+                text += messageText(message);
+            }
+            return text;
+        }
+
+        /// @brief Runs two components through the real AgentLoop leaf path and returns the
+        ///        requests the recording provider saw
+        /// @details Shared mode appends both runs into the orchestrator's conversation, so one
+        ///          request must carry the first node's prompt next to the second's; fresh mode
+        ///          keeps every request inside a single run.
+        std::vector<CompletionRequest> runTwoComponentsWithReuse(ConversationReuse reuse)
+        {
+            auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+            Document targetDoc(logger);
+            (void) design::seedVolumetricTemplate(&targetDoc);
+            design::DesignGraph graph;
+            design::TodoStore todos;
+            auto const firstId = graph.addNode(design::DesignNodeType::Component, "First");
+            auto const secondId = graph.addNode(design::DesignNodeType::Component, "Second");
+
+            std::vector<CompletionRequest> capturedRequests;
+            DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+            orchestrator.setProviderFactory(
+              [&capturedRequests]() -> std::unique_ptr<IAiProvider>
+              { return std::make_unique<RecordingLeafProvider>(&capturedRequests); });
+
+            OrchestratorConfig cfg;
+            cfg.conversationReuse = reuse;
+            cfg.runProductOwnerReview = false;
+            io::CancellationToken cancellation;
+            (void) orchestrator.run(
+              {ComponentTask{.nodeId = firstId}, ComponentTask{.nodeId = secondId}}, cfg, cancellation);
+            return capturedRequests;
+        }
     } // namespace
 
     TEST(DesignOrchestrator_Dependencies, DispatchesInDependencyOrderAndFreezes)
@@ -1695,5 +1763,54 @@ namespace gladius::agent::tests
         // Assert: MVP accepts with the judgement entry open, refinement does not
         EXPECT_TRUE(relaxed.passed) << relaxed.reason;
         EXPECT_FALSE(strict.passed);
+    }
+
+    TEST(ConversationReuseFromString, MapsBenchmarkNamesAndRejectsUnknown)
+    {
+        EXPECT_EQ(conversationReuseFromString("none"), ConversationReuse::FreshPerRun);
+        EXPECT_EQ(conversationReuseFromString("fresh"), ConversationReuse::FreshPerRun);
+        EXPECT_EQ(conversationReuseFromString(""), ConversationReuse::FreshPerRun);
+        EXPECT_EQ(conversationReuseFromString("leaves"), ConversationReuse::SharedAcrossLeaves);
+        EXPECT_EQ(conversationReuseFromString("all"), ConversationReuse::SharedAcrossAllRuns);
+        EXPECT_THROW(conversationReuseFromString("bogus"), std::invalid_argument);
+    }
+
+    TEST(DesignOrchestrator_ConversationReuse, SharedAcrossLeaves_SecondLeafSeesFirstLeafHistory)
+    {
+        // Act
+        auto const requests = runTwoComponentsWithReuse(ConversationReuse::SharedAcrossLeaves);
+
+        // Assert: both leaves ran and some request carried two leaf prompts, which only happens
+        // when one conversation accumulated across runs
+        ASSERT_GE(requests.size(), 2u);
+        bool sawBothPromptsTogether = false;
+        for (auto const & request : requests)
+        {
+            auto const text = allRequestText(request);
+            auto const firstAt = text.find("Design component node '");
+            auto const secondAt = text.find("Design component node '", firstAt + 1);
+            if (firstAt != std::string::npos && secondAt != std::string::npos)
+            {
+                sawBothPromptsTogether = true;
+            }
+        }
+        EXPECT_TRUE(sawBothPromptsTogether);
+    }
+
+    TEST(DesignOrchestrator_ConversationReuse, FreshPerRun_KeepLeafRunsIsolated)
+    {
+        // Act
+        auto const requests = runTwoComponentsWithReuse(ConversationReuse::FreshPerRun);
+
+        // Assert: no request carries two leaf prompts; every run started from its own history
+        ASSERT_GE(requests.size(), 2u);
+        for (auto const & request : requests)
+        {
+            auto const text = allRequestText(request);
+            auto const firstAt = text.find("Design component node '");
+            auto const secondAt = text.find("Design component node '", firstAt + 1);
+            EXPECT_EQ(secondAt, std::string::npos)
+              << "fresh mode must not stack leaf prompts on one conversation";
+        }
     }
 } // namespace gladius::agent::tests

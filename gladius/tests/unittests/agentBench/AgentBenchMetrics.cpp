@@ -75,12 +75,23 @@ namespace gladius::agent::bench
         {
             roleTurns[role] = turns;
         }
+        // Fraction of prompt tokens the endpoint served from its prompt cache; the single number
+        // that separates a conversation-reuse mode that warms the cache from one that does not.
+        auto cacheHitRate = [](TokenUsage const & usage)
+        {
+            auto const total = usage.totalPromptTokens();
+            return total > 0 ? static_cast<double>(usage.cacheReadTokens) / static_cast<double>(total)
+                             : 0.0;
+        };
         nlohmann::json roleTokens = nlohmann::json::object();
         for (auto const & [role, roleUsage] : perRoleUsage)
         {
             roleTokens[role] = {{"inputTokens", roleUsage.inputTokens},
                                 {"outputTokens", roleUsage.outputTokens},
-                                {"totalPromptTokens", roleUsage.totalPromptTokens()}};
+                                {"cacheReadTokens", roleUsage.cacheReadTokens},
+                                {"cacheWriteTokens", roleUsage.cacheWriteTokens},
+                                {"totalPromptTokens", roleUsage.totalPromptTokens()},
+                                {"cacheHitRate", cacheHitRate(roleUsage)}};
         }
         return {{"taskId", taskId},
                 {"wallMs", wallMs},
@@ -125,6 +136,7 @@ namespace gladius::agent::bench
                   {"cacheReadTokens", usage.cacheReadTokens},
                   {"cacheWriteTokens", usage.cacheWriteTokens},
                   {"totalPromptTokens", usage.totalPromptTokens()},
+                  {"cacheHitRate", cacheHitRate(usage)},
                   {"reported", usage.isReported()}}},
                 {"perTool", std::move(toolCounters)},
                 {"libraryFilesAdded", libraryFilesAdded},

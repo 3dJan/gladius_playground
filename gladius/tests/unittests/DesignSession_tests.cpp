@@ -599,4 +599,68 @@ namespace gladius::agent::tests
         // would be gated by the requirements criteria installed for the dead run
         EXPECT_FALSE(static_cast<bool>(harness.ctx.subtaskGate));
     }
+
+    TEST(DesignSession_ConversationReuse, SharedAcrossAllRuns_RunsPhasesOnOneTimeline)
+    {
+        // Arrange: requirements and decomposition both go through the real phase path; the
+        // provider records every request and answers without completing a gate
+        auto recordingRequests = std::make_shared<std::vector<CompletionRequest>>();
+        struct RecordingPhaseProvider final : IAiProvider
+        {
+            explicit RecordingPhaseProvider(std::shared_ptr<std::vector<CompletionRequest>> requestsArg)
+                : requests(std::move(requestsArg))
+            {
+            }
+
+            std::shared_ptr<std::vector<CompletionRequest>> requests;
+
+            [[nodiscard]] std::string name() const override
+            {
+                return "recording_phase";
+            }
+
+            coro::task<CompletionResponse> complete(CompletionRequest const & request,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                requests->push_back(request);
+                co_return CompletionResponse{"Done", {}, "stop", true, ""};
+            }
+        };
+
+        SessionHarness harness;
+        DesignSession session(harness.ctx, harness.graph, harness.todos, nullptr);
+        session.setProviderFactory(
+          [requests = recordingRequests]() -> std::unique_ptr<IAiProvider>
+          { return std::make_unique<RecordingPhaseProvider>(requests); });
+
+        DesignSessionConfig config;
+        config.orchestrator.conversationReuse = ConversationReuse::SharedAcrossAllRuns;
+        config.runDecomposition = false;
+        config.runComponents = false;
+
+        // Act: the requirements phase fails its gate (the provider wrote no requirements), so the
+        // session stops there without leaving the shared path
+        auto const result = session.run("Design a bracket", config, io::CancellationToken{});
+        EXPECT_FALSE(result.completed);
+
+        // Assert: the shared timeline carries the phase prompt
+        EXPECT_FALSE(recordingRequests->empty());
+        bool sawRequirementsPrompt = false;
+        for (auto const & request : *recordingRequests)
+        {
+            for (auto const & message : request.messages)
+            {
+                for (auto const & part : message.parts)
+                {
+                    auto const * text = std::get_if<TextContent>(&part);
+                    if (text != nullptr && text->text.find("PHASE: REQUIREMENTS") != std::string::npos)
+                    {
+                        sawRequirementsPrompt = true;
+                    }
+                }
+            }
+        }
+        EXPECT_TRUE(sawRequirementsPrompt);
+    }
 } // namespace gladius::agent::tests

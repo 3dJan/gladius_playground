@@ -462,7 +462,9 @@ namespace gladius::agent
         contextBuilder.setRole(role);
         contextBuilder.setGeometryToolSurface(false);
 
-        Conversation conversation;
+        Conversation localConversation;
+        Conversation & conversation =
+          m_sharedRunConversation != nullptr ? *m_sharedRunConversation : localConversation;
         conversation.appendUserText(prompt);
 
         m_ctx.subtaskReports = 0;
@@ -637,6 +639,14 @@ namespace gladius::agent
     {
         DesignSessionResult session;
 
+        if (config.orchestrator.conversationReuse == ConversationReuse::SharedAcrossAllRuns)
+        {
+            // All-runs mode keeps one role-scoped timeline warm across phases and orchestrator
+            // runs; the orchestrator appends through the same pointer.
+            m_sharedRunConversationStorage.clear();
+            m_sharedRunConversation = &m_sharedRunConversationStorage;
+        }
+
         if (config.runRequirements)
         {
             m_graph.setPhase(design::DesignPhase::ClarifyRequirements);
@@ -761,6 +771,7 @@ namespace gladius::agent
             }
             orchestrator.setEventQueue(m_eventQueue);
             orchestrator.setRunControl(m_runControl);
+            orchestrator.setSharedConversation(m_sharedRunConversation);
             // The host's viewport capture and vision judge drive the per-iteration visual review;
             // without them the owner closes iterations without ever seeing the geometry.
             orchestrator.setVisualCallbacks(

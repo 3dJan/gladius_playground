@@ -27,6 +27,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 namespace gladius::agent
 {
@@ -634,6 +635,23 @@ namespace gladius::agent
         return modelPath.string();
     }
 
+    ConversationReuse conversationReuseFromString(std::string const & name)
+    {
+        if (name == "none" || name == "fresh" || name.empty())
+        {
+            return ConversationReuse::FreshPerRun;
+        }
+        if (name == "leaves" || name == "shared_leaves")
+        {
+            return ConversationReuse::SharedAcrossLeaves;
+        }
+        if (name == "all" || name == "shared_all")
+        {
+            return ConversationReuse::SharedAcrossAllRuns;
+        }
+        throw std::invalid_argument{"unknown conversation reuse mode: " + name};
+    }
+
     design::IterationDecision DesignOrchestrator::runProductOwnerReview(
       std::size_t iteration,
       std::vector<ComponentTask> const & tasks,
@@ -702,7 +720,11 @@ namespace gladius::agent
         ContextBuilder contextBuilder;
         contextBuilder.setRole(AgentRole::ProductOwner);
 
-        Conversation conversation;
+        Conversation localConversation;
+        Conversation & conversation =
+          config.conversationReuse == ConversationReuse::SharedAcrossAllRuns
+            ? m_sharedConversation
+            : localConversation;
         std::ostringstream prompt;
         prompt << "Close scrum iteration " << iteration << " of the design '" << m_graph.goal()
                << "'.\n\nRequirements:\n";
@@ -863,10 +885,20 @@ namespace gladius::agent
             compPolicy.maxImagesInHistory = 2;
             compPolicy.imagePruneChunk = 2;
             compPolicy.maxContextTokens = config.componentMaxContextTokens;
+            if (config.conversationReuse != ConversationReuse::FreshPerRun)
+            {
+                // Shared conversations hold the history of every earlier run; pruning them
+                // rewrites the cached prefix and forces the endpoint to re-prefill. Allow far
+                // more messages so pruning only fires when the context actually grows too large.
+                compPolicy.maxHistoryMessages = 512;
+            }
             contextBuilder.setContextPolicy(compPolicy);
         }
 
-        Conversation conversation;
+        Conversation localConversation;
+        Conversation & conversation =
+          config.conversationReuse != ConversationReuse::FreshPerRun ? m_sharedConversation
+                                                                     : localConversation;
         std::ostringstream prompt;
         prompt << "Design component node '" << task.nodeId << "' (attempt " << (attempt + 1) << ").";
         if (auto const * node = m_graph.findNode(task.nodeId))
