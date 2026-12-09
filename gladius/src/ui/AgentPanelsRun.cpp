@@ -433,6 +433,8 @@ namespace gladius::ui
               if (m_toolCtx != nullptr)
               {
                   m_toolCtx->supportsVision = runLimits.supportsVision;
+                  m_toolCtx->autonomous =
+                    m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously;
                   if (runLimits.supportsVision)
                   {
                       m_toolCtx->visualJudge =
@@ -511,6 +513,12 @@ namespace gladius::ui
 
                   agent::DesignSessionConfig sessionConfig;
                   sessionConfig.autonomy = m_policy.autonomy();
+                  bool const isAutonomous =
+                    m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously;
+                  if (m_toolCtx != nullptr)
+                  {
+                      m_toolCtx->autonomous = isAutonomous;
+                  }
                   sessionConfig.requirementsLimits = runLimits;
                   sessionConfig.decompositionLimits = runLimits;
                   if (runLimits.maxModelTurns > 0)
@@ -521,6 +529,7 @@ namespace gladius::ui
                         std::max(8, runLimits.maxModelTurns / 3);
                   }
                   sessionConfig.orchestrator.componentLimits = runLimits;
+                  sessionConfig.orchestrator.autonomous = isAutonomous;
                   agent::inheritUnlimited(sessionConfig.librarianLimits, runLimits);
                   agent::inheritUnlimited(sessionConfig.orchestrator.integratorLimits, runLimits);
                   agent::inheritUnlimited(sessionConfig.orchestrator.refineLimits, runLimits);
@@ -535,6 +544,12 @@ namespace gladius::ui
                       : 0;
                   sessionConfig.orchestrator.maxTotalToolCalls = runLimits.maxToolCalls;
                   sessionConfig.orchestrator.maxTotalWallTime = runLimits.maxWallTime;
+                  if (isAutonomous && runLimits.maxModelTurns <= 0 && runLimits.maxToolCalls == 0
+                      && runLimits.maxWallTime.count() <= 0)
+                  {
+                      sessionConfig.orchestrator.hardMaxIterations = 0;
+                      sessionConfig.orchestrator.maxRedesignsPerNode = 0;
+                  }
 
                   auto const sessionResult =
                     session.run(promptForKnowledge, sessionConfig, m_cancellation, trace);
@@ -754,6 +769,8 @@ namespace gladius::ui
         if (m_toolCtx != nullptr)
         {
             m_toolCtx->supportsVision = runLimits.supportsVision;
+            m_toolCtx->autonomous =
+              m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously;
             if (runLimits.supportsVision)
             {
                 m_toolCtx->visualJudge =

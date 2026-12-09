@@ -708,6 +708,7 @@ namespace gladius::agent
                                       /*maxViewportReviews=*/0};
         ctx.libraryIndex = &m_libraryIndex;
         ctx.iterationDecision = &decision;
+        ctx.autonomous = config.autonomous;
 
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, ctx, design::DesignToolSurface::ProductOwner);
@@ -761,6 +762,11 @@ namespace gladius::agent
             prompt << "Weigh this visual verdict when deciding; a failed review is a reason to "
                       "refine the affected components, not a reason to stop.\n";
         }
+        if (config.autonomous)
+        {
+            prompt << "\nAutonomous mode is active: do not use 'ask_user'; decide on the best "
+                      "engineering choice and choose 'continue' or 'complete'.";
+        }
         prompt << "\nDecide with report_iteration_decision.";
         conversation.appendUserText(prompt.str());
 
@@ -768,20 +774,39 @@ namespace gladius::agent
         AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
         // The decision is a single tool call, so a tiny cap keeps a limited run fair. An
         // unlimited run must not park here, where the user has no cap to continue past.
-        AgentLimits limits{.maxModelTurns = config.maxTotalModelTurns == 0 ? 0 : 2,
-                           .maxToolCalls = 4,
-                           .maxWallTime = std::chrono::minutes(2)};
+        bool const unlimitedRequested =
+          m_runControl != nullptr && m_runControl->isUnlimitedRequested();
+        AgentLimits limits{
+          .maxModelTurns = (config.maxTotalModelTurns == 0 || unlimitedRequested) ? 0 : 2,
+          .maxToolCalls =
+            (config.maxTotalToolCalls == 0 || unlimitedRequested) ? 0u : std::size_t{4},
+          .maxWallTime =
+            (config.maxTotalWallTime.count() == 0 || unlimitedRequested)
+              ? std::chrono::milliseconds(0)
+              : std::chrono::minutes(2)};
         AgentLoop loop;
-        (void) coro::sync_wait(loop.run(conversation,
-                                       *provider,
-                                       registry,
-                                       executor,
-                                       contextBuilder,
-                                       policy,
-                                       events,
-                                       limits,
-                                       cancellation,
-                                       AgentRunOptions{.traceRecorder = trace, .runControl = m_runControl}));
+        (void) coro::sync_wait(loop.run(
+          conversation,
+          *provider,
+          registry,
+          executor,
+          contextBuilder,
+          policy,
+          events,
+          limits,
+          cancellation,
+          AgentRunOptions{
+            .isDesignComplete = [&ctx]() { return ctx.iterationDecisionReported; },
+            .traceRecorder = trace,
+            .runControl = m_runControl}));
+        if (config.autonomous && decision.decision == "ask_user")
+        {
+            decision.decision = "continue";
+            if (decision.rationale.empty())
+            {
+                decision.rationale = "Autonomous mode: continuing without user input";
+            }
+        }
         return decision;
     }
 
@@ -840,6 +865,7 @@ namespace gladius::agent
           /*autoCompleteDesignGraphOnFinish=*/false,
           /*maxViewportReviews=*/config.componentLimits.maxViewportReviews};
         ctx.libraryIndex = &m_libraryIndex;
+        ctx.autonomous = config.autonomous;
         {
             // The leaf works in the shared document: give it an ownership scope so its edits
             // stay distinguishable and composition can resolve functions by identity.
@@ -1276,6 +1302,28 @@ namespace gladius::agent
                                                trace::AgentTraceRecorder * trace)
     {
         OrchestratorResult result;
+        OrchestratorConfig activeConfig = config;
+        auto syncUnlimitedFromRunControl = [&]()
+        {
+            if (m_runControl != nullptr && m_runControl->isUnlimitedRequested())
+            {
+                activeConfig.maxTotalModelTurns = 0;
+                activeConfig.maxTotalToolCalls = 0;
+                activeConfig.maxTotalWallTime = std::chrono::milliseconds(0);
+                activeConfig.componentLimits.maxModelTurns = 0;
+                activeConfig.componentLimits.maxToolCalls = 0;
+                activeConfig.componentLimits.maxWallTime = std::chrono::milliseconds(0);
+                activeConfig.componentLimits.maxViewportReviews = 0;
+                inheritUnlimited(activeConfig.integratorLimits, activeConfig.componentLimits);
+                inheritUnlimited(activeConfig.refineLimits, activeConfig.componentLimits);
+                if (activeConfig.autonomous)
+                {
+                    activeConfig.hardMaxIterations = 0;
+                    activeConfig.maxRedesignsPerNode = 0;
+                }
+            }
+        };
+        syncUnlimitedFromRunControl();
         auto const startTime = std::chrono::steady_clock::now();
 
         std::map<std::string, ComponentTask> taskById;
@@ -1301,7 +1349,7 @@ namespace gladius::agent
         auto integrateFrozen = [&]()
         {
             IntegrationOutcome const integration =
-              integrateMainFromFrozen(functionByNode, config, cancellation, trace);
+              integrateMainFromFrozen(functionByNode, activeConfig, cancellation, trace);
             result.integrationSteps += integration.steps;
             result.integrationRetries += integration.retries;
             result.integrationGateFailures += integration.gateFailures;
@@ -1338,29 +1386,34 @@ namespace gladius::agent
 
         std::size_t iteration = 0;
         std::map<std::string, std::string> verdictReasons;
+        std::map<std::string, std::string> prevVerdictReasons;
         while (true)
         {
             ++iteration;
             m_graph.setIteration(iteration);
+            std::map<std::string, std::size_t> iterationAttempts;
         while (!pending.empty())
         {
+            syncUnlimitedFromRunControl();
             if (cancellation.isCancelled())
             {
                 result.error = "Orchestrator cancelled";
                 return result;
             }
-            if (config.maxTotalModelTurns != 0 && result.totalModelTurns >= config.maxTotalModelTurns)
+            if (activeConfig.maxTotalModelTurns != 0
+                && result.totalModelTurns >= activeConfig.maxTotalModelTurns)
             {
                 result.error = "Global model turn budget exceeded";
                 return result;
             }
-            if (config.maxTotalToolCalls != 0 && result.totalToolCalls >= config.maxTotalToolCalls)
+            if (activeConfig.maxTotalToolCalls != 0
+                && result.totalToolCalls >= activeConfig.maxTotalToolCalls)
             {
                 result.error = "Global tool-call budget exceeded";
                 return result;
             }
-            if (config.maxTotalWallTime.count() > 0
-                && std::chrono::steady_clock::now() - startTime >= config.maxTotalWallTime)
+            if (activeConfig.maxTotalWallTime.count() > 0
+                && std::chrono::steady_clock::now() - startTime >= activeConfig.maxTotalWallTime)
             {
                 result.error = "Global wall time budget exceeded";
                 return result;
@@ -1455,14 +1508,15 @@ namespace gladius::agent
                 }
             }
             std::size_t const attempt = attempts[nodeId]++;
+            std::size_t const iterAttempt = iterationAttempts[nodeId]++;
             ++result.subAgentRuns;
             result.executionOrder.push_back(nodeId);
 
-            OrchestratorConfig leafConfig = config;
-            if (config.maxTotalModelTurns != 0)
+            OrchestratorConfig leafConfig = activeConfig;
+            if (activeConfig.maxTotalModelTurns != 0)
             {
                 std::size_t const remainingTurns =
-                  config.maxTotalModelTurns - result.totalModelTurns;
+                  activeConfig.maxTotalModelTurns - result.totalModelTurns;
                 if (leafConfig.componentLimits.maxModelTurns <= 0
                     || static_cast<std::size_t>(leafConfig.componentLimits.maxModelTurns) > remainingTurns)
                 {
@@ -1471,21 +1525,22 @@ namespace gladius::agent
                         remainingTurns, static_cast<std::size_t>(std::numeric_limits<int>::max())));
                 }
             }
-            if (config.maxTotalToolCalls != 0)
+            if (activeConfig.maxTotalToolCalls != 0)
             {
                 std::size_t const remainingToolCalls =
-                  config.maxTotalToolCalls - result.totalToolCalls;
+                  activeConfig.maxTotalToolCalls - result.totalToolCalls;
                 if (leafConfig.componentLimits.maxToolCalls == 0
                     || leafConfig.componentLimits.maxToolCalls > remainingToolCalls)
                 {
                     leafConfig.componentLimits.maxToolCalls = remainingToolCalls;
                 }
             }
-            if (config.maxTotalWallTime.count() > 0)
+            if (activeConfig.maxTotalWallTime.count() > 0)
             {
                 auto const elapsed = std::chrono::steady_clock::now() - startTime;
                 auto const remainingWallTime =
-                  std::chrono::duration_cast<std::chrono::milliseconds>(config.maxTotalWallTime - elapsed);
+                  std::chrono::duration_cast<std::chrono::milliseconds>(
+                    activeConfig.maxTotalWallTime - elapsed);
                 if (leafConfig.componentLimits.maxWallTime.count() <= 0
                     || leafConfig.componentLimits.maxWallTime > remainingWallTime)
                 {
@@ -1499,6 +1554,8 @@ namespace gladius::agent
                 : runLeafWithAgentLoop(
                     task, attempt, retryFeedback[nodeId], leafConfig, cancellation, trace);
 
+            syncUnlimitedFromRunControl();
+
             result.totalModelTurns += outcome.modelTurns;
             result.totalToolCalls += outcome.toolCalls;
             result.emptyTurns += outcome.emptyTurns;
@@ -1507,7 +1564,8 @@ namespace gladius::agent
             result.perRoleTurns["component"] += outcome.modelTurns;
             accumulateUsage(result.perRoleUsage["component"], outcome.usage);
 
-            if (config.maxTotalToolCalls != 0 && result.totalToolCalls > config.maxTotalToolCalls)
+            if (activeConfig.maxTotalToolCalls != 0
+                && result.totalToolCalls > activeConfig.maxTotalToolCalls)
             {
                 result.error = "Global tool-call budget exceeded";
                 return result;
@@ -1519,11 +1577,11 @@ namespace gladius::agent
             std::string checklistGapText;
             if (outcome.loopCompleted && outcome.componentValidation.passed)
             {
-                checklistGapText = runScopedChecklistGate(task, config.maxFlatNodesPerComponent);
+                checklistGapText = runScopedChecklistGate(task, activeConfig.maxFlatNodesPerComponent);
             }
 
             ComponentReviewVerdict verdict = evaluateComponent(
-              task, outcome, config.mvpGateRelaxed && iteration == 1);
+              task, outcome, activeConfig.mvpGateRelaxed && iteration == 1);
             if (!verdict.passed && verdict.reason.find("Unchecked checklist entry") != std::string::npos
                 && !checklistGapText.empty())
             {
@@ -1660,7 +1718,8 @@ namespace gladius::agent
                   verdict.reason;
             }
             bool const budgetExhausted =
-              attempt >= config.maxRedesignsPerNode
+              activeConfig.maxRedesignsPerNode > 0
+              && attempt >= activeConfig.maxRedesignsPerNode
               && (attempt == 0 || verdict.gatesPassed <= bestGatesPassed[nodeId]);
             if (budgetExhausted)
             {
@@ -1680,6 +1739,13 @@ namespace gladius::agent
             if (!outcome.stallBlocked)
             {
                 retryFeedback[nodeId] = verdict.reason;
+            }
+            // When maxRedesignsPerNode is 0 (unlimited), cap retries per iteration so an open
+            // node still yields to the iteration boundary (PO review + stalemate check).
+            if (activeConfig.maxRedesignsPerNode == 0 && iterAttempt >= kMaxRedesignsPerNode
+                && verdict.gatesPassed <= bestGatesPassed[nodeId])
+            {
+                continue;
             }
             pending.push_back(nodeId);
         }
@@ -1704,35 +1770,64 @@ namespace gladius::agent
         bool stalemate = false;
         if (!acceptedInIteration)
         {
-            // Every open node must have a verdict in this iteration that shares one reason; a
-            // node without a verdict keeps the stalemate from being declared.
-            std::string firstReason;
-            bool sameReason = true;
-            bool allHaveReason = true;
-            for (auto const & task : tasks)
+            if (activeConfig.autonomous)
             {
-                if (m_graph.isNodeFrozen(task.nodeId))
+                // In autonomous mode, let the Product Owner review iteration 1; declare stalemate
+                // only on iteration 2+ when every open node repeats its previous iteration reason.
+                if (iteration >= 2)
                 {
-                    continue;
-                }
-                auto const it = verdictReasons.find(task.nodeId);
-                if (it == verdictReasons.end())
-                {
-                    allHaveReason = false;
-                    break;
-                }
-                if (firstReason.empty())
-                {
-                    firstReason = it->second;
-                }
-                else if (it->second != firstReason)
-                {
-                    sameReason = false;
-                    break;
+                    bool allMatchedPrev = true;
+                    for (auto const & task : tasks)
+                    {
+                        if (m_graph.isNodeFrozen(task.nodeId))
+                        {
+                            continue;
+                        }
+                        auto const curIt = verdictReasons.find(task.nodeId);
+                        auto const prevIt = prevVerdictReasons.find(task.nodeId);
+                        if (curIt == verdictReasons.end() || prevIt == prevVerdictReasons.end()
+                            || curIt->second.empty() || curIt->second != prevIt->second)
+                        {
+                            allMatchedPrev = false;
+                            break;
+                        }
+                    }
+                    stalemate = allMatchedPrev;
                 }
             }
-            stalemate = allHaveReason && sameReason && !firstReason.empty();
+            else
+            {
+                // Every open node must have a verdict in this iteration that shares one reason; a
+                // node without a verdict keeps the stalemate from being declared.
+                std::string firstReason;
+                bool sameReason = true;
+                bool allHaveReason = true;
+                for (auto const & task : tasks)
+                {
+                    if (m_graph.isNodeFrozen(task.nodeId))
+                    {
+                        continue;
+                    }
+                    auto const it = verdictReasons.find(task.nodeId);
+                    if (it == verdictReasons.end())
+                    {
+                        allHaveReason = false;
+                        break;
+                    }
+                    if (firstReason.empty())
+                    {
+                        firstReason = it->second;
+                    }
+                    else if (it->second != firstReason)
+                    {
+                        sameReason = false;
+                        break;
+                    }
+                }
+                stalemate = allHaveReason && sameReason && !firstReason.empty();
+            }
         }
+        prevVerdictReasons = verdictReasons;
         if (stalemate)
         {
             decision.decision = "complete";
@@ -1745,18 +1840,21 @@ namespace gladius::agent
             }
         }
 
-        bool const budgetLeft = iteration < std::max<std::size_t>(1, config.hardMaxIterations);
+        syncUnlimitedFromRunControl();
+        bool const budgetLeft =
+          activeConfig.hardMaxIterations == 0 || iteration < activeConfig.hardMaxIterations;
         IterationVisualReview const visualReview = runIterationVisualReview(iteration,
                                                                              cancellation,
                                                                              trace);
         if (acceptedNodes < totalNodes && budgetLeft && !stalemate
-            && (config.maxTotalModelTurns == 0
-                || result.totalModelTurns < config.maxTotalModelTurns))
+            && (activeConfig.maxTotalModelTurns == 0
+                || result.totalModelTurns < activeConfig.maxTotalModelTurns))
         {
-            if (config.runProductOwnerReview && budgetLeft)
+            if (activeConfig.runProductOwnerReview && budgetLeft)
             {
                 decision = runProductOwnerReview(
-                  iteration, tasks, verdictReasons, config, cancellation, trace, &visualReview);
+                  iteration, tasks, verdictReasons, activeConfig, cancellation, trace, &visualReview);
+                syncUnlimitedFromRunControl();
             }
             else
             {

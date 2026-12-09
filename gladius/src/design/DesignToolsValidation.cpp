@@ -123,7 +123,7 @@ namespace gladius::design::detail
             [[nodiscard]] coro::task<nlohmann::json>
             execute(nlohmann::json const & args, io::CancellationToken const & cancellation) override
             {
-                if (!m_ctx.askUser)
+                if (!m_ctx.autonomous && !m_ctx.askUser)
                 {
                     co_return nlohmann::json{{"success", false},
                                              {"error", "This host cannot ask the user; decide yourself"}};
@@ -133,7 +133,7 @@ namespace gladius::design::detail
                 {
                     co_return nlohmann::json{{"success", false}, {"error", "question is required"}};
                 }
-                if (m_ctx.userQuestionsAsked >= agent::kMaxUserQuestions)
+                if (!m_ctx.autonomous && m_ctx.userQuestionsAsked >= agent::kMaxUserQuestions)
                 {
                     co_return nlohmann::json{{"success", false},
                                              {"error", "Question budget reached; decide yourself"}};
@@ -170,8 +170,26 @@ namespace gladius::design::detail
                 question.recommended = recommended;
 
                 ++m_ctx.userQuestionsAsked;
-                agent::UserDecisionResult const result =
-                  co_await m_ctx.askUser(question, cancellation);
+                agent::UserDecisionResult result;
+                if (m_ctx.autonomous)
+                {
+                    result.answered = true;
+                    result.answer.assumed = true;
+                    if (!question.options.empty())
+                    {
+                        std::size_t const idx =
+                          recommended >= 0 ? static_cast<std::size_t>(recommended) : 0u;
+                        result.answer.choice = question.options[idx];
+                    }
+                    else
+                    {
+                        result.answer.customText = "Proceed with best engineering judgment";
+                    }
+                }
+                else
+                {
+                    result = co_await m_ctx.askUser(question, cancellation);
+                }
                 if (result.cancelled)
                 {
                     co_return nlohmann::json{

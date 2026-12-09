@@ -128,6 +128,7 @@ namespace gladius::agent
         std::size_t maxTotalModelTurns = 80;
         std::size_t maxTotalToolCalls = 0;
         std::chrono::milliseconds maxTotalWallTime{std::chrono::minutes(25)};
+        /// @brief Maximum redesigns per node; 0 is unlimited (bounded per iteration, stopped by stalemate)
         std::size_t maxRedesignsPerNode = kMaxRedesignsPerNode;
         std::size_t maxFlatNodesPerComponent = design::kDefaultFlatNodeBudget;
         /// @brief Prompt-token budget of one leaf conversation; 0 is unlimited
@@ -151,10 +152,12 @@ namespace gladius::agent
           .maxWallTime = std::chrono::minutes(5)};
         /// @brief Attempts per node inside one iteration before the owner decides
         std::size_t maxAttemptsPerNodePerIteration = 1;
-        /// @brief Safety cap on scrum iterations; the product owner normally stops earlier
+        /// @brief Safety cap on scrum iterations; 0 is unlimited (stops on completion or stalemate)
         std::size_t hardMaxIterations = 6;
         /// @brief Run the product-owner review between iterations (always on in production)
         bool runProductOwnerReview = true;
+        /// @brief When true (WorkAutonomously), never block on ask_user decisions
+        bool autonomous = false;
         /// @brief Iteration 1 accepts on MVP gates, later iterations on the full acceptance gates
         /// @details Off by default so callers opt in; the productive session turns it on.
         bool mvpGateRelaxed = false;

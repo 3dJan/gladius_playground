@@ -724,6 +724,7 @@ namespace gladius::design::detail
                           {"error", "No iteration review is active in this run"}};
               }
               auto & decision = *ctx.iterationDecision;
+              ctx.iterationDecisionReported = true;
               decision.decision = args.value("decision", "continue");
               decision.rationale = args.value("rationale", "");
               auto readList = [&args](char const * field, std::vector<std::string> & out)

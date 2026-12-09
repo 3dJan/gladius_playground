@@ -77,6 +77,10 @@ namespace gladius::agent
         void resume(bool unlimitedFromNow = false) noexcept
         {
             m_continueUnlimited.store(unlimitedFromNow, std::memory_order_release);
+            if (unlimitedFromNow)
+            {
+                m_unlimitedRequested.store(true, std::memory_order_release);
+            }
             m_paused.store(false, std::memory_order_release);
             m_cv.notify_all();
             resumeSuspended();
@@ -93,11 +97,18 @@ namespace gladius::agent
             return m_continueUnlimited.exchange(false, std::memory_order_acq_rel);
         }
 
+        /// @brief True once resume(true) was called in this run; persists across sub-runs until reset()
+        [[nodiscard]] bool isUnlimitedRequested() const noexcept
+        {
+            return m_unlimitedRequested.load(std::memory_order_acquire);
+        }
+
         /// @brief Clears pause state and any parked coroutine, e.g. before a new run
         void reset() noexcept
         {
             m_paused.store(false, std::memory_order_release);
             m_continueUnlimited.store(false, std::memory_order_release);
+            m_unlimitedRequested.store(false, std::memory_order_release);
             m_suspended = {};
         }
 
@@ -120,6 +131,7 @@ namespace gladius::agent
 
         std::atomic<bool> m_paused{false};
         std::atomic<bool> m_continueUnlimited{false};
+        std::atomic<bool> m_unlimitedRequested{false};
         std::mutex m_mutex;
         std::condition_variable m_cv;
         std::coroutine_handle<> m_suspended;

@@ -784,6 +784,10 @@ namespace gladius::agent
             // Scrum: the first pass accepts MVPs on the coarse gates, later iterations prove the
             // full acceptance checklist.
             orchestratorConfig.mvpGateRelaxed = true;
+            if (config.autonomy == AutonomyLevel::WorkAutonomously)
+            {
+                orchestratorConfig.autonomous = true;
+            }
             session.orchestration =
               orchestrator.run(session.componentTasks, orchestratorConfig, cancellation, trace);
             if (!session.orchestration.completed)

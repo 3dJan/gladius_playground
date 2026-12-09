@@ -1817,4 +1817,250 @@ namespace gladius::agent::tests
               << "fresh mode must not stack leaf prompts on one conversation";
         }
     }
+
+    TEST(DesignOrchestrator_ProductOwner, UnlimitedToolCallsWhenGlobalLimitsZero)
+    {
+        // Arrange: leaf passes on iteration 2 after PO review; PO makes 5 read-only tool calls
+        // (> old hardcoded cap of 4) before calling report_iteration_decision, with global limits 0.
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Hub");
+        auto const nodeId2 = graph.addNode(design::DesignNodeType::Component, "Flange");
+
+        class PoScriptedProvider final : public IAiProvider
+        {
+          public:
+            explicit PoScriptedProvider(std::size_t & toolSteps)
+              : m_toolSteps(toolSteps)
+            {
+            }
+            std::string name() const override { return "po-scripted"; }
+            coro::task<CompletionResponse> complete(CompletionRequest const &,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                std::size_t const step = m_toolSteps++;
+                if (step < 5)
+                {
+                    co_return CompletionResponse{
+                      "Inspecting",
+                      {ToolCall{"t" + std::to_string(step),
+                                "get_design_summary",
+                                nlohmann::json::object()}},
+                      "tool_calls",
+                      true,
+                      ""};
+                }
+                co_return CompletionResponse{
+                  "Done",
+                  {ToolCall{"t5",
+                            "report_iteration_decision",
+                            {{"decision", "continue"}, {"rationale", "Reviewed"}}}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+          private:
+            std::size_t & m_toolSteps;
+        };
+
+        std::size_t poSteps = 0;
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setOrchestratorProviderFactory(
+          [&]() -> std::unique_ptr<IAiProvider> {
+              return std::make_unique<PoScriptedProvider>(poSteps);
+          });
+        std::size_t leafCalls = 0;
+        orchestrator.setLeafRunner(
+          [&](ComponentTask const & task,
+              std::size_t attempt,
+              std::string const &,
+              design::DesignGraph &,
+              design::TodoStore &,
+              io::CancellationToken const &)
+          {
+              ++leafCalls;
+              if (attempt < 4)
+              {
+                  LeafExecutionOutcome fail;
+                  fail.loopCompleted = true;
+                  fail.hasReport = true;
+                  fail.componentValidation.passed = false;
+                  fail.componentValidation.error = "Needs refinement: " + task.nodeId;
+                  return fail;
+              }
+              return makePassingOutcome(task.nodeId);
+          });
+
+        AgentRunControl runControl;
+        orchestrator.setRunControl(&runControl);
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        cfg.runProductOwnerReview = true;
+        cfg.maxRedesignsPerNode = 0;
+        cfg.maxAttemptsPerNodePerIteration = 1;
+        cfg.maxTotalModelTurns = 0;
+        cfg.maxTotalToolCalls = 0;
+        cfg.maxTotalWallTime = std::chrono::milliseconds(0);
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run(
+          {ComponentTask{.nodeId = nodeId}, ComponentTask{.nodeId = nodeId2}}, cfg, cancellation);
+
+        // Assert: PO was not parked at 4 tool calls and completed iteration 1 -> iteration 2
+        EXPECT_FALSE(runControl.isPaused());
+        EXPECT_GE(poSteps, 6u);
+        EXPECT_TRUE(result.completed) << result.error;
+    }
+
+    TEST(DesignOrchestrator_AutonomousUnlimited, ContinuesPastIterationAndRedesignCapsUntilFreeze)
+    {
+        // Arrange: leaf fails with varying reasons for 8 attempts (past hardMaxIterations=6 and
+        // maxRedesignsPerNode=3), then succeeds on attempt 8.
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Bracket");
+
+        std::size_t calls = 0;
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(
+          [&](ComponentTask const & task,
+              std::size_t attempt,
+              std::string const &,
+              design::DesignGraph &,
+              design::TodoStore &,
+              io::CancellationToken const &)
+          {
+              ++calls;
+              if (attempt < 8)
+              {
+                  LeafExecutionOutcome fail;
+                  fail.loopCompleted = true;
+                  fail.hasReport = true;
+                  fail.componentValidation.passed = false;
+                  fail.componentValidation.error = "Needs refinement #" + std::to_string(attempt);
+                  return fail;
+              }
+              return makePassingOutcome(task.nodeId);
+          });
+
+        OrchestratorConfig cfg;
+        cfg.autonomous = true;
+        cfg.composeIntoTargetDocument = false;
+        cfg.runProductOwnerReview = false;
+        cfg.hardMaxIterations = 0;
+        cfg.maxRedesignsPerNode = 0;
+        cfg.maxTotalModelTurns = 0;
+        cfg.maxTotalToolCalls = 0;
+        cfg.maxTotalWallTime = std::chrono::milliseconds(0);
+        io::CancellationToken cancellation;
+
+        // Act
+        auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, cfg, cancellation);
+
+        // Assert: did not abort at 3 redesigns or 6 iterations; completed on attempt 8
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_TRUE(graph.isNodeFrozen(nodeId));
+        EXPECT_EQ(calls, 9u);
+    }
+
+    TEST(DesignOrchestrator_ContinueUnlimited, LiftsRemainingLimitsAcrossSubRuns)
+    {
+        // Arrange: first leaf hits maxModelTurns=1, parks on runControl, user clicks
+        // Continue unlimited (resume(true)). Second leaf needs 3 turns and must not re-hit 1.
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const n1 = graph.addNode(design::DesignNodeType::Component, "PartA");
+        auto const n2 = graph.addNode(design::DesignNodeType::Component, "PartB");
+
+        class MultiTurnLeafProvider final : public IAiProvider
+        {
+          public:
+            std::string name() const override { return "multi-turn"; }
+            coro::task<CompletionResponse> complete(CompletionRequest const & req,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                std::size_t const step = m_step++;
+                std::string nodeId = "part_b";
+                if (!req.messages.empty()
+                    && messageText(req.messages.front()).find("PartA") != std::string::npos)
+                {
+                    nodeId = "part_a";
+                }
+                if (step < 2)
+                {
+                    co_return CompletionResponse{
+                      "Checking",
+                      {ToolCall{"c" + std::to_string(step),
+                                "get_model_summary",
+                                nlohmann::json::object()}},
+                      "tool_calls",
+                      true,
+                      ""};
+                }
+                co_return CompletionResponse{
+                  "Reporting",
+                  {ToolCall{"r" + std::to_string(step),
+                            "report_component",
+                            {{"nodeId", nodeId}, {"satisfied", nlohmann::json::array()}}}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+          private:
+            std::size_t m_step = 0;
+        };
+
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setProviderFactory(
+          []() -> std::unique_ptr<IAiProvider> { return std::make_unique<MultiTurnLeafProvider>(); });
+
+        AgentRunControl runControl;
+        AgentEventQueue events;
+        orchestrator.setRunControl(&runControl);
+        orchestrator.setEventQueue(&events);
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = false;
+        cfg.runProductOwnerReview = false;
+        cfg.maxTotalModelTurns = 1;
+        cfg.componentLimits.maxModelTurns = 1;
+        io::CancellationToken cancellation;
+
+        // Resume unlimited on the first pause event from a background thread
+        std::atomic<bool> resumedUnlimited{false};
+        std::thread resumer([&]() {
+            while (!resumedUnlimited.load())
+            {
+                if (runControl.isPaused())
+                {
+                    resumedUnlimited.store(true);
+                    runControl.resume(true);
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+
+        auto const result = orchestrator.run(
+          {ComponentTask{.nodeId = n1}, ComponentTask{.nodeId = n2}}, cfg, cancellation);
+        resumer.join();
+
+        EXPECT_TRUE(resumedUnlimited.load());
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_TRUE(graph.isNodeFrozen(n1));
+        EXPECT_TRUE(graph.isNodeFrozen(n2));
+    }
 } // namespace gladius::agent::tests

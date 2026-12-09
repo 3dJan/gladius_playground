@@ -215,6 +215,8 @@ namespace gladius::design
         /// @details Without a callback `ask_user` refuses, which keeps headless or restricted hosts
         ///          from ever waiting on a human that is not there.
         agent::AskUserCallback askUser;
+        /// @brief When true (WorkAutonomously), ask_user auto-assumes the recommended/default option
+        bool autonomous = false;
         /// @brief Questions asked so far in this run; the host resets this per run
         std::size_t userQuestionsAsked = 0;
         /// @brief Component self-reports keyed by `nodeId` (missing report ⇒ work incomplete)
@@ -233,6 +235,8 @@ namespace gladius::design
         LibraryIndex * libraryIndex = nullptr;
         /// @brief Sub-task reports in the current phase; the session resets this per phase
         std::size_t subtaskReports = 0;
+        /// @brief True once `report_iteration_decision` has been called in the current PO review
+        bool iterationDecisionReported = false;
         /// @brief Summary of the most recent `report_subtask` call
         std::string lastSubtaskSummary;
         /// @brief Phase gate consulted by `report_subtask`: empty accepts, a message rejects

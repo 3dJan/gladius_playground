@@ -1047,4 +1047,41 @@ namespace gladius::design::tests
         auto const accepted = executor.executeSync("finish_design", nlohmann::json::object(), cancel);
         EXPECT_TRUE(accepted.value("success", false)) << accepted.dump();
     }
+
+    TEST(AskUserTool_AutonomousMode, AssumesRecommendedWithoutBlocking)
+    {
+        // Arrange
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        design::TodoStore todos;
+        design::DesignToolContext ctx{graph, catalogue, transactions, checkpoints, nullptr, nullptr, {}, nullptr, nullptr, nullptr, nullptr, &todos};
+        ctx.autonomous = true;
+        bool callbackInvoked = false;
+        ctx.askUser = [&](agent::UserQuestion const &, io::CancellationToken const &)
+          -> coro::task<agent::UserDecisionResult> {
+            callbackInvoked = true;
+            co_return agent::UserDecisionResult{};
+        };
+
+        tools::ToolRegistry registry;
+        registerDesignTools(registry, ctx, design::DesignToolSurface::Full);
+        tools::ToolExecutor executor(registry);
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = executor.executeSync(
+          "ask_user",
+          {{"question", "Which profile?"},
+           {"options", {"Option A", "Option B"}},
+           {"recommended", 1}},
+          cancel);
+
+        // Assert
+        EXPECT_FALSE(callbackInvoked);
+        EXPECT_TRUE(res.value("success", false)) << res.dump();
+        EXPECT_TRUE(res.value("assumed", false));
+        EXPECT_EQ(res.value("choice", ""), "Option B");
+    }
 } // namespace gladius::design::tests
