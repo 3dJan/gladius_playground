@@ -913,6 +913,59 @@ namespace gladius::agent::tests
                   provider.capturedRequests[0].messages.size());
     }
 
+    TEST(AgentLoop, Run_AutonomousContextOverflow_CompactsDroppedWindowBeforeRetry)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        CompletionResponse overflowResp;
+        overflowResp.success = false;
+        overflowResp.error = "HTTP 400: prompt is too long";
+        overflowResp.errorInfo = classifyHttpError(400, "prompt is too long", false, "local");
+        provider.responses.push(overflowResp);
+        provider.responses.push(CompletionResponse{"Summary of earlier work.", {}, "stop", true, ""});
+        provider.responses.push(CompletionResponse{"Recovered after compaction.", {}, "stop", true, ""});
+
+        Conversation conv;
+        for (int i = 0; i < 5; ++i)
+        {
+            conv.appendUserText("Turn " + std::to_string(i));
+            conv.append(Message{MessageRole::Assistant, {TextContent{"Reply " + std::to_string(i)}}});
+        }
+
+        ContextBuilder ctxBuilder;
+        ContextPolicy policy;
+        policy.maxHistoryMessages = 4;
+        policy.pruneChunkMessages = 2;
+        ctxBuilder.setContextPolicy(policy);
+        PermissionPolicy autonomy(AutonomyLevel::WorkAutonomously, PrivacySettings{});
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv, provider, registry, executor, ctxBuilder, autonomy, queue, limits, cancel));
+
+        // Assert: overflow, forced compaction, then the recovered retry
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(res.finalMessage, "Recovered after compaction.");
+        ASSERT_EQ(provider.capturedRequests.size(), 3u);
+        EXPECT_NE(provider.capturedRequests[1].systemPrompt.find(
+                    "memory of a 3D engineering design agent"),
+                  std::string::npos);
+        EXPECT_EQ(provider.capturedRequests[1].messages.size(), 1u);
+        std::string retriedText;
+        for (auto const & message : provider.capturedRequests[2].messages)
+        {
+            retriedText += messageText(message);
+        }
+        EXPECT_NE(retriedText.find("Summary of earlier work."), std::string::npos);
+    }
+
     TEST(AgentLoop, Run_PausedBeforeModelTurn_WaitsThenResumes)
     {
         // Arrange

@@ -103,16 +103,21 @@ namespace gladius::agent::detail
 
         // --- turn phases -----------------------------------------------------
         [[nodiscard]] coro::task<TurnOutcome>
-        handleProviderFailure(CompletionResponse const & response, ContextBuildStats const & stats);
+        handleProviderFailure(CompletionResponse const & response,
+                              ContextBuildStats const & stats,
+                              DesignContextSnapshot const & snapshot);
         /**
          * @brief Folds a freshly pruned history window into the rolling summary
          * @details Triggered when at least one summarizeChunkMessages-sized window of silent drops
          *          has piled up since the last compaction; a failed summary is retried only after
          *          another full window piles up, never every turn. A failure must not fail the run:
          *          the request keeps being pruned silently exactly as before.
+         * @param force Summarize the whole dropped window now, ignoring the chunk threshold and
+         *              the failure backoff (used when a context overflow already happened)
          */
         [[nodiscard]] coro::task<void> maybeCompactHistory(ContextBuildStats const & stats,
-                                                           DesignContextSnapshot const & snapshot);
+                                                           DesignContextSnapshot const & snapshot,
+                                                           bool force = false);
         [[nodiscard]] coro::task<TurnOutcome> handleEmptyCompletion(CompletionResponse const & response,
                                                                   std::string const & providerName);
         /// @brief `truncated` reports a provider stop reason at the output limit; `cutOffMidSentence`

@@ -38,6 +38,9 @@ namespace gladius::agent
 
         constexpr std::size_t MAX_AUTONOMOUS_NUDGES = 3;
         constexpr std::size_t MAX_CONTEXT_OVERFLOW_RETRIES = 3;
+        /// @brief An unattended run cannot ask the user to shrink the context, so it walks the
+        ///        whole shrinking ladder instead of stopping at the supervised retry count.
+        constexpr std::size_t MAX_AUTONOMOUS_CONTEXT_OVERFLOW_RETRIES = 10;
 
         /// @brief Guidance injected when the model repeats the same observation without progress
         constexpr char const * STALL_NUDGE =
@@ -415,7 +418,8 @@ namespace gladius::agent
         }
 
         coro::task<void> RunSession::maybeCompactHistory(ContextBuildStats const & stats,
-                                                         DesignContextSnapshot const & snapshot)
+                                                         DesignContextSnapshot const & snapshot,
+                                                         bool force)
         {
             ContextPolicy const & policy = m_contextBuilder.contextPolicy();
             if (!policy.llmCompaction)
@@ -428,7 +432,8 @@ namespace gladius::agent
             // The opening message is the design request itself and is never summarized away.
             std::size_t const from = std::max<std::size_t>(1, m_summarizedThrough);
             std::size_t const firstSent = stats.firstSent;
-            if (firstSent <= from || firstSent - from < chunk || firstSent < m_compactionNotBefore)
+            if (firstSent <= from
+                || (!force && (firstSent - from < chunk || firstSent < m_compactionNotBefore)))
             {
                 co_return;
             }
@@ -586,7 +591,8 @@ namespace gladius::agent
 
         coro::task<TurnOutcome>
         RunSession::handleProviderFailure(CompletionResponse const & response,
-                                          ContextBuildStats const & stats)
+                                          ContextBuildStats const & stats,
+                                          DesignContextSnapshot const & snapshot)
         {
             if (response.success)
             {
@@ -597,19 +603,30 @@ namespace gladius::agent
                 ? response.errorInfo
                 : classifyErrorText(response.error, false, false, response.providerName);
             bool const isHttp400 = response.error.find("HTTP 400") != std::string::npos;
+            bool const autonomous = m_policy.autonomy() == AutonomyLevel::WorkAutonomously;
             // Two messages are enough to retry when the payload budget can still bite: a single
             // oversized opening message is the case the byte budget exists for, and the old
             // three-message floor made that case unrecoverable.
             bool const hasRoomToCompact = m_contextBuilder.contextPolicy().maxPayloadBytes > 0
                                        || m_contextBuilder.contextPolicy().maxContextTokens > 0;
+            std::size_t const overflowRetryCap = autonomous
+                                                   ? MAX_AUTONOMOUS_CONTEXT_OVERFLOW_RETRIES
+                                                   : MAX_CONTEXT_OVERFLOW_RETRIES;
             bool const canCompactAndRetry =
               (errInfo.kind == ProviderErrorKind::ContextLengthExceeded
                || (isHttp400 && errInfo.kind == ProviderErrorKind::Unknown))
               && stats.messagesSent > (hasRoomToCompact ? 1 : 2)
-              && m_contextOverflowRetries < MAX_CONTEXT_OVERFLOW_RETRIES;
+              && m_contextOverflowRetries < overflowRetryCap;
             if (canCompactAndRetry)
             {
                 ++m_contextOverflowRetries;
+                if (autonomous)
+                {
+                    // Nobody is around to compact the history by hand: fold the dropped window into
+                    // the rolling summary before retrying, so the smaller request keeps the facts
+                    // the model was working from instead of losing them to silent pruning.
+                    co_await maybeCompactHistory(stats, snapshot, /*force=*/true);
+                }
                 ContextPolicy tightened = m_contextBuilder.contextPolicy();
                 tightened.imagePruneChunk = 1;
                 tightened.maxHistoryMessages =
@@ -832,7 +849,7 @@ namespace gladius::agent
                     co_return finishRun();
                 }
 
-                switch (co_await handleProviderFailure(response, contextStats))
+                switch (co_await handleProviderFailure(response, contextStats, snapshot))
                 {
                     case TurnOutcome::Retry: continue;
                     case TurnOutcome::End: co_return finishRun();
