@@ -275,6 +275,19 @@ namespace gladius::ui
           running ? m_uiGraph : m_graph, running ? m_uiTodos : m_todos, running);
         m_artifacts.bindRequirementEdits(running ? &m_requirementEdits : nullptr);
         m_artifacts.setLibrarySelection(&uiLibrarySelection(), uiLibrarySelectionReported());
+        m_artifacts.bindManufacturingRules(
+          &m_manufacturingRules,
+          [this](std::string const & ruleSetId)
+          {
+              if (m_running.load())
+              {
+                  return;
+              }
+              if (auto const * ruleSet = m_manufacturingRules.find(ruleSetId))
+              {
+                  m_graph.setRuleSetOverride(*ruleSet);
+              }
+          });
         std::array<AgentWorkflowView::ArtifactRenderer, kWorkflowPhaseCount> const renderers = {
           [this]() { m_artifacts.renderUnderstand(m_workflowAnimation); },
           [this]() { m_artifacts.renderDecompose(m_workflowAnimation); },

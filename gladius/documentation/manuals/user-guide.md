@@ -308,8 +308,10 @@ single check can be switched back on without entering new numbers.
 
 ### Adjusting the rules
 
-- **UI**: open *Manufacturing rules* from the agent menu bar to pick a rule set, enable/disable rules,
-  change severities, and edit limits. Changes apply to the current design graph.
+- **UI**: the *Validate* section of the Design panel shows the active rule set in a selector and
+  summarises its enabled rules and limits; switching it there applies the rule set to the current
+  design graph. Open *Manufacturing rules* from the agent menu bar to enable/disable individual
+  rules, change severities, and edit limits.
 - **MCP tools**: `list_manufacturing_rule_sets`, `get_manufacturing_rules` and `set_manufacturing_rules`
   (with `saveAsUserDefault: true` to persist). `check_printability` always evaluates against the active
   rule set, and `set_manufacturing_process` selects the matching default rule set.

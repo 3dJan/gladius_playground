@@ -80,6 +80,16 @@ namespace gladius::ui
             m_requirementEdits = edits;
         }
 
+        /// @brief Rule-set catalogue and the sink that applies a chosen rule set to the design
+        /// @details The Validate section shows the active rule set and lets the user switch it
+        ///          while no agent run owns the graph.
+        void bindManufacturingRules(design::ManufacturingRuleCatalog const * catalogue,
+                                    std::function<void(std::string const &)> onRuleSetSelected) noexcept
+        {
+            m_manufacturingRules = catalogue;
+            m_onRuleSetSelected = std::move(onRuleSetSelected);
+        }
+
         /// @brief Library research of the active run: imported items per component node
         /// @details Points at the UI-side snapshot while the run is active, so the panel never
         ///          reads state the run thread is mutating.
@@ -176,6 +186,8 @@ namespace gladius::ui
         RequirementSource m_requirementSource;
         design::TodoStore * m_todos = nullptr;
         tools::CheckpointManager * m_checkpoints = nullptr;
+        design::ManufacturingRuleCatalog const * m_manufacturingRules = nullptr;
+        std::function<void(std::string const &)> m_onRuleSetSelected;
         bool m_readOnly = false;
         /// @brief Library selection to draw under Explore; null hides the section
         std::map<std::string, std::vector<design::LibraryRef>> const * m_librarySelection =

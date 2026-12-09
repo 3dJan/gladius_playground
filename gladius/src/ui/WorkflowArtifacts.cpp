@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <imgui.h>
+#include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gladius::ui
@@ -1205,6 +1207,68 @@ namespace gladius::ui
 
     void WorkflowArtifacts::renderValidate(AgentWorkflowAnimationState & animation)
     {
+        if (m_manufacturingRules != nullptr)
+        {
+            sectionLabel(ICON_FA_WRENCH, "Manufacturing rule set");
+            std::string const activeId = m_graph->ruleSetOverride().has_value()
+                                           ? m_graph->ruleSetOverride()->id
+                                           : m_graph->ruleSetId();
+
+            std::vector<std::pair<std::string, std::string>> choices;
+            for (auto const & set : m_manufacturingRules->ruleSets())
+            {
+                choices.emplace_back(set.id, set.displayName.empty() ? set.id : set.displayName);
+            }
+            auto const activeIt = std::find_if(
+              choices.begin(),
+              choices.end(),
+              [&activeId](std::pair<std::string, std::string> const & choice) { return choice.first == activeId; });
+            int current = activeIt != choices.end()
+                            ? static_cast<int>(std::distance(choices.begin(), activeIt))
+                            : 0;
+            if (activeIt == choices.end())
+            {
+                // A per-graph override or a rule set the catalogue no longer ships still has to be
+                // shown: the active set is never silently replaced by a preset.
+                choices.insert(choices.begin(), {activeId, activeId + " (not in catalogue)"});
+            }
+
+            std::string items;
+            for (auto const & choice : choices)
+            {
+                items += choice.second;
+                items += '\0';
+            }
+            ImGui::BeginDisabled(m_readOnly || !m_onRuleSetSelected);
+            if (ImGui::Combo("##activeRuleSet", &current, items.c_str()) && m_onRuleSetSelected)
+            {
+                m_onRuleSetSelected(choices[static_cast<std::size_t>(current)].first);
+            }
+            ImGui::EndDisabled();
+
+            if (auto const * activeSet = m_manufacturingRules->find(activeId))
+            {
+                std::size_t const enabled = static_cast<std::size_t>(std::count_if(
+                  activeSet->rules.begin(), activeSet->rules.end(), [](design::RuleSpec const & rule)
+                  { return rule.enabled; }));
+                if (enabled == 0)
+                {
+                    ImGui::TextDisabled("No rules enabled: printability metrics are not measured.");
+                }
+                else
+                {
+                    ImGui::TextDisabled(
+                      "%zu rule%s enabled - wall >= %.2f mm, overhang <= %.0f deg, bridge <= %.1f mm",
+                      enabled,
+                      enabled == 1 ? "" : "s",
+                      activeSet->limits.minWallThicknessMm,
+                      activeSet->limits.maxOverhangAngleDeg,
+                      activeSet->limits.maxBridgeLengthMm);
+                }
+            }
+            ImGui::Spacing();
+        }
+
         sectionLabel(ICON_FA_CHECK_CIRCLE, "Measured results");
         auto const active = m_graph->activeConfiguration();
         if (!active)
