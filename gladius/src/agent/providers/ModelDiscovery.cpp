@@ -61,6 +61,19 @@ namespace gladius::agent
             {
                 meta.contextLength = entry.value("max_context_length", 0);
             }
+            // The completion ceiling is model metadata too: a manually configured output
+            // budget above it is rejected by the endpoint.
+            meta.maxOutputTokens = entry.value("max_output_tokens", 0);
+            if (meta.maxOutputTokens <= 0)
+            {
+                meta.maxOutputTokens = entry.value("max_completion_tokens", 0);
+            }
+            if (meta.maxOutputTokens <= 0 && entry.contains("top_provider") &&
+                entry["top_provider"].is_object())
+            {
+                // OpenRouter's shape: the serving provider's limits live under top_provider
+                meta.maxOutputTokens = entry["top_provider"].value("max_completion_tokens", 0);
+            }
 
             if (entry.contains("pricing") && entry["pricing"].is_object())
             {

@@ -80,6 +80,10 @@ namespace gladius::agent
         std::string id;
         std::string name;
         int contextLength = 0;
+        /// @brief Completion-token ceiling the endpoint reports for this model; 0 is unknown
+        /// @details OpenRouter publishes it per model (top_provider.max_completion_tokens);
+        ///          other endpoints often report nothing, so 0 must never be read as "no output".
+        int maxOutputTokens = 0;
         double promptPricePerMillion = -1.0;
         double completionPricePerMillion = -1.0;
         bool supportsVision = false;
@@ -130,16 +134,16 @@ namespace gladius::agent
             {
                 effortNames.emplace_back(toString(effort));
             }
-            return {
-              {"id", id},
-              {"name", name},
-              {"contextLength", contextLength},
-              {"promptPricePerMillion", promptPricePerMillion},
-              {"completionPricePerMillion", completionPricePerMillion},
-              {"supportsVision", supportsVision},
-              {"visionKnown", visionKnown},
-              {"isFree", isFree},
-              {"supportedReasoningEfforts", effortNames}};
+            return {{"id", id},
+                    {"name", name},
+                    {"contextLength", contextLength},
+                    {"maxOutputTokens", maxOutputTokens},
+                    {"promptPricePerMillion", promptPricePerMillion},
+                    {"completionPricePerMillion", completionPricePerMillion},
+                    {"supportsVision", supportsVision},
+                    {"visionKnown", visionKnown},
+                    {"isFree", isFree},
+                    {"supportedReasoningEfforts", effortNames}};
         }
 
         static ModelMetadata fromJson(nlohmann::json const & j)
@@ -148,6 +152,7 @@ namespace gladius::agent
             m.id = j.value("id", "");
             m.name = j.value("name", "");
             m.contextLength = j.value("contextLength", 0);
+            m.maxOutputTokens = j.value("maxOutputTokens", 0);
             m.promptPricePerMillion = j.value("promptPricePerMillion", -1.0);
             m.completionPricePerMillion = j.value("completionPricePerMillion", -1.0);
             m.supportsVision = j.value("supportsVision", false);

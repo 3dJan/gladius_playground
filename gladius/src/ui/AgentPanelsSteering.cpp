@@ -215,6 +215,13 @@ namespace gladius::ui
             {
                 ctxLen = it->second.contextLength;
             }
+            if (it != prof.modelMetadata.end() && it->second.maxOutputTokens > 0 &&
+                m_maxOutputTokens > it->second.maxOutputTokens)
+            {
+                // The endpoint rejects more completion tokens than the model supports, so a
+                // manually configured budget is clamped to the discovered ceiling.
+                m_maxOutputTokens = it->second.maxOutputTokens;
+            }
             break;
         }
         if (ctxLen > 0)

@@ -615,18 +615,18 @@ namespace gladius::agent::tests
     {
         // Arrange
         MockHttpTransport mock;
-        mock.nextResponse = HttpResponse{
-          200,
-          R"({"data":[
+        mock.nextResponse = HttpResponse{200,
+                                         R"({"data":[
                 {"id":"openai/gpt-4o","context_length":128000,
+                 "top_provider":{"max_completion_tokens":16384},
                  "architecture":{"input_modalities":["text","image"]},
                  "pricing":{"prompt":"0.0000025","completion":"0.00001"}},
                 {"id":"google/gemma-3-27b-it:free","context_length":96000,
                  "architecture":{"input_modalities":["text","image"]},
                  "pricing":{"prompt":"0","completion":"0"}}
               ]})",
-          "",
-          false};
+                                         "",
+                                         false};
 
         ProviderProfile prof{
           "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}};
@@ -648,6 +648,7 @@ namespace gladius::agent::tests
         ASSERT_EQ(allRes.models.size(), 2u);
         EXPECT_NEAR(allRes.metadata[0].promptPricePerMillion, 2.5, 1e-6);
         EXPECT_NEAR(allRes.metadata[0].completionPricePerMillion, 10.0, 1e-6);
+        EXPECT_EQ(allRes.metadata[0].maxOutputTokens, 16384);
         EXPECT_TRUE(allRes.metadata[0].supportsVision);
     }
 

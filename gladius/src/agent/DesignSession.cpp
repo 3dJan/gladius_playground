@@ -762,6 +762,10 @@ namespace gladius::agent
                 session.error = "Decomposition produced no leaf component nodes";
                 return session;
             }
+            // The library research is the last Explore step: from here on the run develops
+            // components. Without this the graph stays in GenerateSolutionPrinciples for every
+            // leaf turn and the UI keeps showing Explore as the active phase.
+            m_graph.setPhase(design::DesignPhase::DevelopComponents);
             DesignOrchestrator orchestrator(m_graph, m_todos, m_targetDocument, m_runtime);
             orchestrator.setProviderFactory(m_componentProviderFactory ? m_componentProviderFactory
                                                                        : m_providerFactory);

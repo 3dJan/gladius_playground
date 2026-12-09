@@ -155,6 +155,11 @@ namespace gladius::ui
                                                  : "unknown";
                     text += "\nPrice: " + meta.formatPriceSummary();
                     text += "\nContext: " + ctxStr;
+                    if (meta.maxOutputTokens > 0)
+                    {
+                        text +=
+                          "\nMax output: " + std::to_string(meta.maxOutputTokens / 1000) + "k";
+                    }
                     text += "\nVision: ";
                     text += meta.supportsVision ? "Yes" : "No";
                 }
