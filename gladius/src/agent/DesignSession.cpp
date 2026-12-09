@@ -801,10 +801,14 @@ namespace gladius::agent
             session.orchestration.truncatedTurns += devResult.truncatedTurns;
             if (!devResult.completed)
             {
-                session.error =
-                  devResult.error.empty() ? "Continuous develop phase did not complete"
-                                          : devResult.error;
-                return session;
+                if (devResult.cancelled || cancellation.isCancelled() || !config.finishAtEnd
+                    || m_targetDocument == nullptr)
+                {
+                    session.error =
+                      devResult.error.empty() ? "Continuous develop phase did not complete"
+                                              : devResult.error;
+                    return session;
+                }
             }
             if (m_graph.phase() == design::DesignPhase::Complete)
             {
@@ -937,6 +941,20 @@ namespace gladius::agent
 
         if (config.finishAtEnd)
         {
+            struct AutoFinishGuard
+            {
+                design::DesignToolContext & ctx;
+                bool previous;
+                ~AutoFinishGuard()
+                {
+                    ctx.autoCompleteDesignGraphOnFinish = previous;
+                }
+            } const finishGuard{m_ctx, m_ctx.autoCompleteDesignGraphOnFinish};
+            if (config.continuousDevelop)
+            {
+                m_ctx.autoCompleteDesignGraphOnFinish = true;
+            }
+
             // Run `finish_design` before checking for remaining unchecked entries so unscoped
             // deterministic gates (e.g. from the Requirements phase) are evaluated against the
             // composed target document first.

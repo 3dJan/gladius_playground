@@ -113,4 +113,28 @@ namespace gladius::compute::tests
         EXPECT_TRUE(isPlaceholderBuildVolume(kPlaceholderBuildVolume));
         EXPECT_FALSE(isPlaceholderBuildVolume(kDesignDomainCaptureBounds));
     }
+
+    TEST(RefinedProbeDomain, ShrinksFallbackDomainAndStopsAtTargetErrorBound)
+    {
+        // Arrange: a 1200 mm fallback result with an 8.12 mm error bound on a 32x64x9.6 mm brick
+        RenderEvaluationDomain const defaultDomain{.min = {-400.0f, -400.0f, -400.0f},
+                                                   .max = {800.0f, 800.0f, 800.0f}};
+        BoundsResult fallback;
+        fallback.status = BoundsResultStatus::Ready;
+        fallback.errorCode = BoundsErrorCode::None;
+        fallback.touchesProbeDomain = false;
+        fallback.errorBound = 8.119f;
+        fallback.modelBounds = RenderBounds{.min = {184.0f, 168.0f, 100.0f},
+                                            .max = {216.0f, 232.0f, 109.6f}};
+
+        // Act 1: Stage 3 tightens from 1200 mm down to ~56x88x34 mm
+        auto const pass1 = refinedProbeDomain(fallback, defaultDomain);
+        ASSERT_TRUE(pass1.has_value());
+        EXPECT_LT(pass1->max[0] - pass1->min[0], 100.0f);
+
+        // Act 2: once errorBound drops to <= 0.25 mm, refinement stops
+        BoundsResult tight = fallback;
+        tight.errorBound = 0.20f;
+        EXPECT_FALSE(refinedProbeDomain(tight, *pass1).has_value());
+    }
 }

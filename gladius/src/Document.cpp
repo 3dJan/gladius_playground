@@ -3490,30 +3490,81 @@ namespace gladius
             }
         } const restorer{boundsService, previousSnapshot};
 
-        compute::BoundsRequest boundsRequest;
-        boundsRequest.freshness = freshness;
-        boundsRequest.probeSettings.resolution = {256u, 256u, 256u};
-        boundsRequest.probeSettings.tileSize = {64u, 64u, 64u};
-        boundsRequest.probeSettings.allowMetadataFallback = false;
+        compute::BoundsRequest baseRequest;
+        baseRequest.freshness = freshness;
+        baseRequest.probeSettings.tileSize = {64u, 64u, 64u};
+        baseRequest.probeSettings.allowMetadataFallback = false;
 
-        auto submission = boundsService->submit(std::move(boundsRequest));
-        if (!submission)
+        auto runProbeAsync =
+          [&](compute::BoundsRequest request) -> compute::AsyncTask<std::optional<compute::BoundsResult>>
+        {
+            auto submission = boundsService->submit(std::move(request));
+            if (!submission)
+            {
+                co_return std::nullopt;
+            }
+            while (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+            {
+                submission->progress();
+                if (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+                {
+                    co_await compute::AsyncYield{};
+                }
+            }
+            co_return submission->takeResult();
+        };
+
+        compute::BoundsRequest coarseRequest = baseRequest;
+        coarseRequest.density = compute::BoundsProbeDensity::InterimCoarse;
+        coarseRequest.interimResolution = compute::MAX_INTERIM_BOUNDS_RESOLUTION;
+        auto const coarse = co_await runProbeAsync(std::move(coarseRequest));
+
+        compute::BoundsRequest boundsRequest = baseRequest;
+        boundsRequest.probeSettings.resolution = {256u, 256u, 256u};
+        bool tightenedDomain = false;
+        if (coarse.has_value())
+        {
+            if (auto const tightened =
+                  compute::tightenedProbeDomain(*coarse, boundsRequest.probeDomain);
+                tightened.has_value())
+            {
+                boundsRequest.probeDomain = *tightened;
+                tightenedDomain = true;
+            }
+        }
+
+        auto result = co_await runProbeAsync(boundsRequest);
+        if (tightenedDomain &&
+            (!result.has_value() || !result->isNumeric() || result->touchesProbeDomain))
+        {
+            boundsRequest.probeDomain = baseRequest.probeDomain;
+            result = co_await runProbeAsync(boundsRequest);
+        }
+
+        for (int pass = 0; pass < 2 && result.has_value(); ++pass)
+        {
+            auto const refined =
+              compute::refinedProbeDomain(*result, boundsRequest.probeDomain);
+            if (!refined.has_value())
+            {
+                break;
+            }
+            boundsRequest.probeDomain = *refined;
+            auto const next = co_await runProbeAsync(boundsRequest);
+            if (!next.has_value() || !next->isNumeric() || next->touchesProbeDomain)
+            {
+                break;
+            }
+            result = next;
+        }
+        if (!result.has_value())
         {
             co_return std::nullopt;
-        }
-        while (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
-        {
-            submission->progress();
-            if (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
-            {
-                co_await compute::AsyncYield{};
-            }
         }
         // The terminal result is returned even when it is not usable: a clipped probe still knows
         // what it measured, and callers need the error code to tell "out of bounds" from "no
         // surface". Consumers that require authoritative bounds check isUsable() themselves.
-        auto const result = submission->takeResult();
-        rememberBoundsFailure(result);
+        rememberBoundsFailure(*result);
         co_return result;
     }
 #endif
@@ -3647,6 +3698,24 @@ namespace gladius
         {
             boundsRequest.probeDomain = baseRequest.probeDomain;
             result = runProbe(boundsRequest);
+        }
+        // Stage 3: iteratively tighten when the domain still leaves a large error bound (e.g.
+        // after a 1200 mm fallback), up to 2 local refinement passes for sub-0.25 mm accuracy.
+        for (int pass = 0; pass < 2 && result.has_value(); ++pass)
+        {
+            auto const refined =
+              compute::refinedProbeDomain(*result, boundsRequest.probeDomain);
+            if (!refined.has_value())
+            {
+                break;
+            }
+            boundsRequest.probeDomain = *refined;
+            auto const next = runProbe(boundsRequest);
+            if (!next.has_value() || !next->isNumeric() || next->touchesProbeDomain)
+            {
+                break;
+            }
+            result = next;
         }
         if (!result.has_value())
         {

@@ -766,4 +766,58 @@ namespace gladius::agent::tests
         EXPECT_GT(result.developTurns, 0u);
         EXPECT_EQ(harness.graph.phase(), design::DesignPhase::Complete);
     }
+
+    TEST(DesignSession_ContinuousDevelop, FallsBackToFinishAtEndWhenLoopStopsWithoutFinishDesign)
+    {
+        // Arrange: develop loop stops on turn limit before calling finish_design, while the
+        // template geometry and checklist already satisfy finish_design.
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        SessionHarness harness;
+        design::DesignToolContext ctx{
+          harness.graph, harness.catalogue, harness.transactions, harness.checkpoints, &targetDoc};
+        ctx.todos = &harness.todos;
+        ASSERT_TRUE(harness.graph.addRequirement("Renderable solid", "functional", true).size() > 0);
+        harness.todos.addItem(
+          "Verify",
+          "Check geometry",
+          {design::ChecklistEntry{.label = "Model is renderable",
+                                  .kind = design::ChecklistKind::Renderability}});
+
+        class NoFinishProvider final : public IAiProvider
+        {
+          public:
+            std::string name() const override { return "no-finish-mock"; }
+            coro::task<CompletionResponse> complete(CompletionRequest const &,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                co_return CompletionResponse{
+                  "Still thinking",
+                  {ToolCall{"s1", "get_model_summary", nlohmann::json::object()}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+        };
+
+        DesignSession session(ctx, harness.graph, harness.todos, &targetDoc);
+        session.setProviderFactory(
+          []() -> std::unique_ptr<IAiProvider> { return std::make_unique<NoFinishProvider>(); });
+
+        DesignSessionConfig config;
+        config.runRequirements = false;
+        config.continuousDevelop = true;
+        config.finishAtEnd = true;
+        config.developLimits.maxModelTurns = 1;
+
+        // Act
+        auto const result = session.run("Design a 5mm sphere", config, io::CancellationToken{});
+
+        // Assert: finishAtEnd ran finish_design and succeeded
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_EQ(result.developTurns, 1u);
+        EXPECT_EQ(harness.graph.phase(), design::DesignPhase::Complete);
+    }
 } // namespace gladius::agent::tests

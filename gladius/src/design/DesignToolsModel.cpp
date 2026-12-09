@@ -848,6 +848,10 @@ namespace gladius::design::detail
                   {
                       res["boundsErrorBoundMm"] = facts.boundsErrorBound;
                   }
+                  if (std::isfinite(facts.boundsErrorBound))
+                  {
+                      res["boundsErrorBoundMm"] = facts.boundsErrorBound;
+                  }
               }
               if (facts.boundsFailure.has_value())
               {
@@ -1258,8 +1262,22 @@ namespace gladius::design::detail
                                         {"isRenderable", facts.isRenderable()}};
                   if (!facts.modelBounds.empty())
                   {
-                      res["bounds"] = facts.modelBounds;
-                      res["boundsUsable"] = facts.boundsUsable;
+                      if (!std::isfinite(facts.boundsErrorBound) || facts.boundsErrorBound <= 2.0)
+                      {
+                          res["bounds"] = facts.modelBounds;
+                          res["boundsUsable"] = facts.boundsUsable;
+                          if (std::isfinite(facts.boundsErrorBound))
+                          {
+                              res["boundsErrorBoundMm"] = facts.boundsErrorBound;
+                          }
+                      }
+                      else
+                      {
+                          res["boundsErrorBoundMm"] = facts.boundsErrorBound;
+                          res["boundsNote"] =
+                            "Cached bounds are too coarse (error bound > 2 mm); call "
+                            "get_bounding_box for exact bounds.";
+                      }
                   }
                   if (!facts.warnings.empty())
                   {

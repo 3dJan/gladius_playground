@@ -388,4 +388,37 @@ namespace gladius::compute
         }
         return tightened;
     }
+
+    /**
+     * @brief Next-stage probe domain for iterative local refinement.
+     * @details Tightens around a valid non-clipped result only when its error bound still exceeds
+     *          `targetErrorBoundMm` and the new domain's max axis span shrinks by at least 30%.
+     */
+    [[nodiscard]] inline std::optional<RenderEvaluationDomain>
+    refinedProbeDomain(BoundsResult const & currentResult,
+                       RenderEvaluationDomain const & currentDomain,
+                       float targetErrorBoundMm = 0.25f)
+    {
+        if (!currentResult.isNumeric() || currentResult.touchesProbeDomain
+            || !std::isfinite(currentResult.errorBound)
+            || currentResult.errorBound <= targetErrorBoundMm)
+        {
+            return std::nullopt;
+        }
+        auto const candidate = tightenedProbeDomain(currentResult, currentDomain);
+        if (!candidate.has_value())
+        {
+            return std::nullopt;
+        }
+        auto const maxSpan = [](RenderEvaluationDomain const & domain) {
+            return std::max({domain.max[0] - domain.min[0],
+                             domain.max[1] - domain.min[1],
+                             domain.max[2] - domain.min[2]});
+        };
+        if (maxSpan(*candidate) >= maxSpan(currentDomain) * 0.7f)
+        {
+            return std::nullopt;
+        }
+        return candidate;
+    }
 }
