@@ -592,6 +592,8 @@ namespace gladius::ui
             m_lastToolErrorHint.clear();
             m_lastProviderError = {};
             m_retryNotice.clear();
+            m_autonomousRetries = 0;
+            m_autoRetryPending = false;
         }
     }
 
@@ -865,6 +867,8 @@ namespace gladius::ui
 
     void AgentPanels::renderFooter()
     {
+        // Autonomous mode does not wait for a human to press Retry on a failed run.
+        maybeAutoRetryFailedRun();
         m_prompt.setLeadingToolbarWidth(leadingControlsWidth());
         FooterMetrics const metrics = measureFooter();
         renderStatusLine();

@@ -116,6 +116,10 @@ namespace gladius::ui
             return recorder;
         }
 
+        /// @brief Autonomous-mode retries per failure streak: enough to recover from a bad gate,
+        ///        bounded so a persistent failure cannot loop without the user.
+        constexpr std::size_t kMaxAutonomousRetries = 3;
+
 #ifndef __EMSCRIPTEN__
         /// @brief Writes the Perfetto timeline and logs the profile of an interactive session trace
         void finishSessionTrace(agent::trace::AgentTraceRecorder & recorder)
@@ -180,6 +184,10 @@ namespace gladius::ui
             return;
         }
 
+        // A new request starts a new failure streak: autonomous retries are available again.
+        m_autonomousRetries = 0;
+        m_autoRetryPending = false;
+
         bool const appended = !userPrompt.empty() || !m_pendingImages.empty();
         if (appended)
         {
@@ -226,15 +234,35 @@ namespace gladius::ui
         launchRun(userPrompt, false);
     }
 
-    void AgentPanels::retryFailedRun()
+    void AgentPanels::retryFailedRun(bool automatic)
     {
         if (m_running.load() || !isRetryAvailable())
         {
             return;
         }
+        if (!automatic)
+        {
+            // A manual retry starts a fresh streak: the next autonomous failure may retry again.
+            m_autonomousRetries = 0;
+        }
         // Resume rather than resend: the failed prompt is already the last user message of the
         // conversation, so a second copy would ask the model the same thing twice.
         launchRun(m_lastRunPrompt, !m_lastRunAppended);
+    }
+
+    void AgentPanels::maybeAutoRetryFailedRun()
+    {
+        if (!m_autoRetryPending)
+        {
+            return;
+        }
+        m_autoRetryPending = false;
+        if (m_autonomousRetries >= kMaxAutonomousRetries || !isRetryAvailable())
+        {
+            return;
+        }
+        ++m_autonomousRetries;
+        retryFailedRun(true);
     }
 
     bool AgentPanels::isRetryAvailable() const

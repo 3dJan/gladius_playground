@@ -244,6 +244,9 @@ namespace gladius::ui
                 m_activeToolName.clear();
                 m_streamingBuffer.clear();
                 m_retryNotice.clear();
+                // The streak ended successfully: a later failure gets the full retry budget.
+                m_autonomousRetries = 0;
+                m_autoRetryPending = false;
                 // The run answered on its own, so there is nothing left to retry.
                 m_lastRunPrompt.clear();
                 m_lastRunAppended = false;
@@ -279,6 +282,9 @@ namespace gladius::ui
                 m_lastProviderError = af->errorInfo;
                 m_streamingBuffer.clear();
                 m_retryNotice.clear();
+                // Autonomous mode retries a failed run on its own, bounded by the retry budget.
+                m_autoRetryPending =
+                  m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously;
                 saveSessionState();
             }
         }

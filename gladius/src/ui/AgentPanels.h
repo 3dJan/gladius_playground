@@ -222,7 +222,10 @@ namespace gladius::ui
         /// @brief True when a failed run can be resumed from the error line's Retry button
         [[nodiscard]] bool isRetryAvailable() const;
         /// @brief Resumes the run that failed on a provider problem, without a duplicate prompt
-        void retryFailedRun();
+        /// @param automatic True for the autonomous-mode retry, which keeps the retry budget
+        void retryFailedRun(bool automatic = false);
+        /// @brief Retries a failed run on its own while the agent is in autonomous mode
+        void maybeAutoRetryFailedRun();
         /// @brief Submits the composer draft: starts a run, or steers the one already running
         void submitComposer();
         /// @brief Queues the composer draft as a steering message for the running session
@@ -656,6 +659,10 @@ namespace gladius::ui
         bool m_lastRunAppended = false;
         /// @brief Automatic retry currently in flight, shown on the status line
         std::string m_retryNotice;
+        /// @brief Autonomous-mode retries already spent on the current failure streak
+        std::size_t m_autonomousRetries = 0;
+        /// @brief A failed run is waiting for the autonomous retry the next frame performs
+        bool m_autoRetryPending = false;
         std::string m_lastToolError;
         std::string m_lastToolErrorHint;
         /// @brief Classified m_lastError, shown in the footer with a settings shortcut
