@@ -523,6 +523,8 @@ namespace gladius::ui
         agent::PermissionPolicy m_policy;
         /// @brief Run the hierarchical DesignSession instead of one monolithic loop (desktop)
         bool m_useHierarchicalSession = true;
+        /// @brief Run Requirements + Checklist followed by one continuous Develop loop on main
+        bool m_useContinuousDevelop = false;
         /// @brief Route one-obvious-primitive requests to the monolithic agent
         bool m_simpleRequestFastPath = true;
         agent::AgentEventQueue m_eventQueue;

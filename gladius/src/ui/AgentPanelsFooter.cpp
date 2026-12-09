@@ -466,6 +466,19 @@ namespace gladius::ui
                                   "review gate and library export.\nOff runs the single "
                                   "monolithic agent loop.");
             }
+            if (ImGui::Selectable("Continuous checklist develop",
+                                  m_useContinuousDevelop,
+                                  ImGuiSelectableFlags_DontClosePopups))
+            {
+                m_useContinuousDevelop = !m_useContinuousDevelop;
+                saveSettings();
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("Requirements + deterministic checklist first, then one "
+                                  "continuous Develop & Validate loop on the live main assembly "
+                                  "(cache-friendly, no leaf isolation).");
+            }
             if (ImGui::Selectable("Fast path for simple requests",
                                   m_simpleRequestFastPath,
                                   ImGuiSelectableFlags_DontClosePopups))

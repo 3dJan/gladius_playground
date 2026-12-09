@@ -1,9 +1,12 @@
 #include "agent/DesignSession.h"
+#include "Document.h"
 #include "EnvironmentVariableOverrides.h"
+#include "EventLogger.h"
 #include "TestDataPath.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
+#include "design/TemplateSeed.h"
 #include "design/TodoStore.h"
 #include "tools/CheckpointManager.h"
 #include "tools/ToolExecutor.h"
@@ -662,5 +665,105 @@ namespace gladius::agent::tests
             }
         }
         EXPECT_TRUE(sawRequirementsPrompt);
+    }
+
+    TEST(DesignSession_ContinuousDevelop, RunsRequirementsThenSingleDevelopAndFinishes)
+    {
+        // Arrange: provider runs Requirements phase, then a single ContinuousDevelop phase calling
+        // finish_design (no Decomposition/Librarian/Orchestrator runs).
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        SessionHarness harness;
+        design::DesignToolContext ctx{
+          harness.graph, harness.catalogue, harness.transactions, harness.checkpoints, &targetDoc};
+        ctx.todos = &harness.todos;
+
+        class ContinuousProvider final : public IAiProvider
+        {
+          public:
+            explicit ContinuousProvider(std::size_t & step)
+              : m_step(step)
+            {
+            }
+            std::string name() const override { return "continuous-mock"; }
+            coro::task<CompletionResponse> complete(CompletionRequest const & req,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                std::string userText;
+                if (!req.messages.empty())
+                {
+                    for (auto const & part : req.messages.front().parts)
+                    {
+                        if (auto const * t = std::get_if<TextContent>(&part))
+                        {
+                            userText += t->text;
+                        }
+                    }
+                }
+                std::size_t const step = m_step++;
+                if (userText.find("PHASE: REQUIREMENTS") != std::string::npos)
+                {
+                    if (step == 0)
+                    {
+                        co_return CompletionResponse{
+                          "Req",
+                          {ToolCall{"r1",
+                                    "add_requirement",
+                                    {{"category", "functional"},
+                                     {"description", "Radius 5 mm sphere"},
+                                     {"mandatory", true}}},
+                           ToolCall{"r2",
+                                    "create_todo_list",
+                                    {{"items",
+                                      {{{"title", "Verify"},
+                                        {"description", "Check geometry"},
+                                        {"checklist",
+                                         nlohmann::json::array(
+                                           {nlohmann::json{{"kind", "renderability"},
+                                                           {"label", "Model is renderable"}}})}}}}}}},
+                          "tool_calls",
+                          true,
+                          ""};
+                    }
+                    co_return CompletionResponse{
+                      "Report",
+                      {ToolCall{"r3",
+                                "report_subtask",
+                                {{"summary", "Requirements ready"}}}},
+                      "tool_calls",
+                      true,
+                      ""};
+                }
+                co_return CompletionResponse{
+                  "Finish",
+                  {ToolCall{"f1", "finish_design", nlohmann::json::object()}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+          private:
+            std::size_t & m_step;
+        };
+
+        std::size_t step = 0;
+        DesignSession session(ctx, harness.graph, harness.todos, &targetDoc);
+        session.setProviderFactory(
+          [&]() -> std::unique_ptr<IAiProvider> { return std::make_unique<ContinuousProvider>(step); });
+
+        DesignSessionConfig config;
+        config.continuousDevelop = true;
+        config.developLimits.maxModelTurns = 8;
+
+        // Act
+        auto const result = session.run("Design a 5mm sphere", config, io::CancellationToken{});
+
+        // Assert
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_GT(result.requirementsTurns, 0u);
+        EXPECT_EQ(result.decompositionTurns, 0u);
+        EXPECT_GT(result.developTurns, 0u);
+        EXPECT_EQ(harness.graph.phase(), design::DesignPhase::Complete);
     }
 } // namespace gladius::agent::tests

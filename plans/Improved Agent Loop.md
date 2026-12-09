@@ -492,3 +492,21 @@ Each stage keeps the current single-agent agent working and measurable.
 2. Interface tolerance ownership: per contract pair or global default per `kind`? Needs the first real multi-part design to decide.
 3. Where does the orchestrator's judgement live — one LLM turn per review, or purely deterministic gates with LLM only on disagreement? Recommendation: deterministic-first, LLM-on-disagreement, revisited after Stage 2 measurements.
 4. Do component agents need variant alternatives, or does alternative generation stay exclusively in Explore? Recommendation: exclusive to Explore, so component runs cannot multiply cost.
+
+---
+
+## 20. Empirical findings from Stage 4 runs (2026-12)
+
+Running the hierarchical isolated-leaf topology (`DesignOrchestrator` + `DesignIntegrator` + `preview_component`/`restore_main`) on 4-part models such as a 4×8 LEGO brick surfaced two structural problems that contradict the original assumption that smaller per-leaf contexts are always cheaper and more reliable:
+
+1. **Prompt-cache inefficiency:** Spinning up a fresh `AgentLoop` per leaf, PO review, and integrator resets or shifts the prompt prefix on every dispatch. Observed on a 170-turn / 210-tool-call run: **25.4% cache hit rate**, **9 cache misses**, **3 rewinds**, and **12m 43s** spent in prefill (on top of **31m 52s** in model thinking).
+2. **Spatial and wiring error-proneness:** Developing leaves in isolation forces `preview_component`/`restore_main` root-swapping and defers composition to a separate `DesignIntegrator`. Leaves lose spatial alignment with siblings (where `z = 0` or the 3MF build-item transform sits), `inspect_plane_intersection` and `get_bounding_box` can probe an unwired `main`, and deterministic checklist gates fail on an incomplete root before integration runs.
+3. **Read-after-write tool thrash:** Because `set_program_snippet` returned only `appliedFunctions`, leaves spent ~60% of their tool calls re-reading `get_program_snippet`, `get_bounding_box`, and `get_model_summary` after every edit, and occasionally re-applied identical snippets.
+
+### Revised direction
+
+- **Keep the Requirements + Checklist phase:** Turning natural language into quantified requirements and deterministic `TodoStore` checklist entries (`dimensions`, `plane_intersection`, `bounds`) proved valuable and gives `finish_design` objective gates.
+- **Prefer one continuous `Develop` conversation on the live `main` assembly (`continuous` mode):** For most parts (2–6 components), building and composing incrementally in `main` within one warm conversation keeps the prompt cache hot, eliminates `preview_component`/`restore_main`/`DesignIntegrator` handoffs, and ensures every bounds/plane probe sees the real assembled model in one coordinate frame.
+- **Reserve isolated sub-agents for context overflow or truly independent sub-assemblies:** Only fork a fresh sub-agent when the main context nears its token budget or a sub-assembly is large enough to need its own scratch document.
+- **Return post-edit facts directly from `set_program_snippet`:** Include `programRevision`, `boundsMm`, and validation status in the write response, and short-circuit identical repeats as no-ops.
+

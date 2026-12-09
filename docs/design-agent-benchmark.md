@@ -417,11 +417,12 @@ built on. `all` ran the fewest turns and had the lowest token tax but ended in a
 not beat `none` on `cacheHitRate`. The default therefore stays `FreshPerRun`; the shared modes remain
 available for future experiments once history growth stops colliding with pruning.
 
-### Tuning the LEGO task to a 100-turn budget
+### Tuning the LEGO task to a turn budget
 
-The LEGO task is tuned against a 100-turn budget (`GLADIUS_AGENT_BENCH_MAX_TURNS=100`), one run per
-configuration. The endpoint is `http://127.0.0.1:47831/v1` in OpenAI wire format; the server currently
-loads `qwen4-35b-a3b-ud-iq3_xxs` and rejects a model it has not loaded, so runs name that model.
+The LEGO task is tuned against an explicit turn budget (`GLADIUS_AGENT_BENCH_MAX_TURNS`, 100 in the
+first round, 200 in the second), one run per configuration. The endpoint is
+`http://127.0.0.1:47831/v1` in OpenAI wire format; the server currently loads
+`qwen4-35b-a3b-ud-iq3_xxs` and rejects a model it has not loaded, so runs name that model.
 
 | topology | reasoning effort | model turns | prompt tokens | Σ images kept | failed tool calls | outcome |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -430,6 +431,7 @@ loads `qwen4-35b-a3b-ud-iq3_xxs` and rejects a model it has not loaded, so runs 
 | hierarchical | server default | 110 | 2 093 990 | 138 | 15 | 0/1 passed: turn cap hit, 100 turns in one leaf |
 | hierarchical | low | 75 | 1 070 862 | 48 | 4 | 0/1 passed: wall-time cap, 5/6 geometry gates, fill 0.89 |
 | hierarchical | low | 114 | 1 618 898 | 75 | 13 | 0/1 passed: turn cap hit, template geometry exported |
+| hierarchical, cap 200 | low | 90 | 1 407 965 | 86 | 2 | 0/1 passed: redesign budget spent after 4 leaf attempts |
 
 What the runs show:
 
@@ -437,16 +439,16 @@ What the runs show:
   3-4 turns at the server default and keeps working when asked for `low`.
 - A single component leaf can consume the whole run: the first hierarchical run spent 100 of its
   110 turns in one leaf. Later runs spread the work over up to seven leaf attempts.
-- The review loop, not integration, is what ends a LEGO run without a result: 7 redesigns and no
-  frozen component means `integrationSteps` stays 0, the root keeps the seeded template, and the
-  exported mesh is the template sphere (10 mm spans, fill 1.0). One run still measured 5/6 gates
-  (fill 0.89) because a leaf's unfrozen edits remained in the target document.
+- The review loop, not integration, is what ends a LEGO run without a result: every hierarchical
+  run ended with zero frozen components, so `integrationSteps` stayed 0 and the root kept the
+  seeded template. One run still measured 5/6 gates (fill 0.89) because a leaf's unfrozen edits
+  remained in the target document.
 - The remaining failing gate is always the fill fraction: the brick is built solid, so the hollow
   underside is missing even when the visual judge accepts the studs.
 - The app caps retained screenshots at 2 and caps request payload bytes; the benchmark did not.
-  Mirroring that policy in the bench host cut retained images and prompt tokens (see below).
+  Mirroring that policy in the bench host cut retained images and prompt tokens.
 
-Harness changes kept from this tuning round:
+Harness changes kept from these rounds:
 
 - `begin_edit` is idempotent while an edit transaction is active: the agent forgetting to commit is
   not a failed turn (6 such failures in the first hierarchical run).
@@ -454,6 +456,19 @@ Harness changes kept from this tuning round:
   rejected snippet is not re-applied unchanged.
 - The bench host uses the app's context policy (2 images in history, the aggregate image byte cap),
   so benchmark prompt metrics describe the configuration the product actually runs.
+- `get_model_summary` reports the 3MF scene graph: build items and components with their
+  transforms, the object origin, and - when exactly one object is built - the transform that places
+  main's geometry on the plate.
+- `inspect_plane_intersection` and `preview_component` results carry the same spatial context, and
+  `get_bounding_box` no longer tells the agent to move geometry to the origin when the model is
+  simply placed by its build item transform.
+- A repetition stall is now a failed leaf attempt that goes back to the orchestrator for a retry
+  with feedback instead of ending the run; the blocked todos are reopened and the final error is
+  not classified as a provider failure (the panel no longer shows "The provider call failed" for a
+  design-level stop).
+
+The second round spent its whole redesign budget on one component (4 attempts) and still never
+froze it, so the next lever is what makes a leaf pass its review, not more turns.
 
 Not yet validated, in expected-value order: a fair-share per-leaf turn budget, an explicit
 hollow-underside acceptance entry checked by a plane-intersection gate, tool-result caps with

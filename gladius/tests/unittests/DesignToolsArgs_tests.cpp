@@ -1,9 +1,12 @@
+#include "Document.h"
 #include "EnvironmentVariableOverrides.h"
+#include "EventLogger.h"
 #include "agent/KnowledgeStore.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
 #include "design/LibraryIndex.h"
+#include "design/TemplateSeed.h"
 #include "design/TodoStore.h"
 #include "tools/CheckpointManager.h"
 #include "tools/ToolExecutor.h"
@@ -1083,5 +1086,46 @@ namespace gladius::design::tests
         EXPECT_TRUE(res.value("success", false)) << res.dump();
         EXPECT_TRUE(res.value("assumed", false));
         EXPECT_EQ(res.value("choice", ""), "Option B");
+    }
+
+    TEST(SetProgramSnippet_IdenticalRepeat, ReturnsUnchangedAndRevision)
+    {
+        // Arrange
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document doc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&doc).success);
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        design::DesignToolContext ctx{graph, catalogue, transactions, checkpoints, &doc};
+
+        tools::ToolRegistry registry;
+        registerDesignTools(registry, ctx, design::DesignToolSurface::GeometryOnly);
+        tools::ToolExecutor executor(registry);
+        io::CancellationToken cancel;
+
+        std::string const snippet =
+          "// Function: main (ID: 3)\n"
+          "(vec3 color, float shape) main_3(vec3 pos) {\n"
+          "  color = vec3(0.5, 0.5, 0.5);\n"
+          "  shape = length(pos) - 5.0;\n"
+          "}\n";
+
+        // Act 1: initial apply returns programRevision and isRenderable
+        auto const first =
+          executor.executeSync("set_program_snippet", {{"snippet", snippet}}, cancel);
+        ASSERT_TRUE(first.value("success", false)) << first.dump();
+        EXPECT_FALSE(first.value("unchanged", false));
+        EXPECT_TRUE(first.contains("programRevision"));
+        EXPECT_TRUE(first.contains("isRenderable"));
+
+        // Act 2: identical repeat at same revision returns unchanged: true
+        auto const second =
+          executor.executeSync("set_program_snippet", {{"snippet", snippet}}, cancel);
+        EXPECT_TRUE(second.value("success", false)) << second.dump();
+        EXPECT_TRUE(second.value("unchanged", false));
+        EXPECT_EQ(second.value("programRevision", std::uint64_t{0}),
+                  first.value("programRevision", std::uint64_t{999}));
     }
 } // namespace gladius::design::tests

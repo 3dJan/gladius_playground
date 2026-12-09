@@ -1171,6 +1171,16 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "snippet is required"}};
               }
+              if (ctx.cache.lastAppliedSnippetRevision == ctx.cache.assemblyRevision
+                  && ctx.cache.lastAppliedSnippet == snippet)
+              {
+                  return {{"success", true},
+                          {"unchanged", true},
+                          {"programRevision", ctx.cache.assemblyRevision},
+                          {"note",
+                           "Snippet is identical to the last applied snippet at this revision; "
+                           "no rebuild needed."}};
+              }
               std::string scopeError;
               bool const inScope = checkComponentScope(ctx, snippet, scopeError);
               std::string const scopedSnippet = normalizeScopedSnippet(ctx, snippet);
@@ -1236,10 +1246,29 @@ namespace gladius::design::detail
                   }
                   // The snippet is not echoed back on success: the model just wrote it, and the copy
                   // would sit in history and be re-prefilled for every later turn.
+                  ctx.cache.lastAppliedSnippetRevision = ctx.cache.assemblyRevision;
+                  ctx.cache.lastAppliedSnippet = snippet;
                   notifyDesignStateChanged(ctx, DesignPhase::DevelopComponents);
+                  auto const facts = collectRenderabilityFacts(ctx.document);
                   nlohmann::json res = {{"success", true},
+                                        {"programRevision", ctx.cache.assemblyRevision},
                                         {"appliedFunctions", applied.appliedCount},
-                                        {"appliedNames", applied.appliedNames}};
+                                        {"appliedNames", applied.appliedNames},
+                                        {"rootFunctionId", facts.rootFunctionId},
+                                        {"isRenderable", facts.isRenderable()}};
+                  if (!facts.modelBounds.empty())
+                  {
+                      res["bounds"] = facts.modelBounds;
+                      res["boundsUsable"] = facts.boundsUsable;
+                  }
+                  if (!facts.warnings.empty())
+                  {
+                      res["modelWarnings"] = facts.warningsAsText();
+                  }
+                  if (!facts.isRenderable())
+                  {
+                      res["notRenderedBecause"] = facts.blockersAsText();
+                  }
                   for (auto const & [key, value] : applied.extras.items())
                   {
                       res[key] = value;

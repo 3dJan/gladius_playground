@@ -1343,3 +1343,14 @@ The strongest differentiator is the combination of:
 - user-guided selection and hybridization.
 
 This architecture fits Gladius particularly well because the application can expose design semantics, generate parameterized implicit geometry, render variants quickly, and retain a structured editable model. The native agent should therefore be developed as a first-class Gladius subsystem, while MCP and WebMCP remain external adapters to the same underlying domain API.
+
+---
+
+## 25. Field notes: isolated sub-agents vs. continuous live-assembly development (2026-12)
+
+Experience with the multi-agent hierarchical loop ([Improved Agent Loop.md](./Improved%20Agent%20Loop.md) §20) showed that **processing every leaf in an isolated loop is cache-inefficient and error-prone** for typical 2–6 part models:
+
+- **Cache misses:** Separate per-leaf `AgentLoop` runs reset or shift the prompt prefix, dropping prompt-cache hit rates (~25%) and inflating prefill time.
+- **Root/spatial drift:** Swapping `main` via `preview_component`/`restore_main` and deferring composition to `DesignIntegrator` caused leaves to lose shared coordinate alignment and fail checklist gates on an unwired `main`.
+- **Recommended default for single/medium assemblies:** Keep the **Requirements + deterministic Checklist** phase, then run **Develop + Validate in one continuous conversation** on the live `main` assembly (`continuous` mode), reserving isolated sub-agents for genuine context-budget overflow or large independent sub-assemblies.
+

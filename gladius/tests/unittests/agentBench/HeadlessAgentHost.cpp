@@ -550,24 +550,29 @@ namespace gladius::agent::bench
                                   [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
                                   true);
         }
-        else if (m_config.topology == "hierarchical" || m_config.topology == "auto")
+        else if (m_config.topology == "hierarchical" || m_config.topology == "auto"
+                 || m_config.topology == "continuous")
         {
             if (!m_config.scopeNodeId.empty())
             {
                 result.effectiveTopology = "not_executed";
-                result.error = "A scoped benchmark run cannot use hierarchical topology";
+                result.error = "A scoped benchmark run cannot use hierarchical or continuous topology";
             }
             else
             {
-                result = runHierarchicalTask(
-                  task, std::move(provider), std::move(componentProviderFactory), limits);
+                result = runHierarchicalTask(task,
+                                             std::move(provider),
+                                             std::move(componentProviderFactory),
+                                             limits,
+                                             m_config.topology == "continuous");
             }
         }
         else
         {
             result.effectiveTopology = "not_executed";
-            result.error = "Unsupported benchmark topology '" + m_config.topology
-                           + "'; expected 'auto', 'fastpath', 'single' or 'hierarchical'";
+            result.error =
+              "Unsupported benchmark topology '" + m_config.topology
+              + "'; expected 'auto', 'fastpath', 'single', 'continuous' or 'hierarchical'";
         }
 
         if (m_trace != nullptr)
@@ -683,10 +688,11 @@ namespace gladius::agent::bench
       AgentBenchTask const & task,
       std::unique_ptr<IAiProvider> roleProvider,
       ProviderFactory componentProviderFactory,
-      AgentLimits const & limits)
+      AgentLimits const & limits,
+      bool continuousDevelop)
     {
         AgentRunResult result;
-        result.effectiveTopology = "hierarchical";
+        result.effectiveTopology = continuousDevelop ? "continuous" : "hierarchical";
 
         if (!m_toolCtx)
         {
@@ -745,8 +751,10 @@ namespace gladius::agent::bench
 
         agent::DesignSessionConfig config;
         config.autonomy = AutonomyLevel::WorkAutonomously;
+        config.continuousDevelop = continuousDevelop;
         config.requirementsLimits = limits;
         config.decompositionLimits = limits;
+        config.developLimits = limits;
         if (limits.maxModelTurns > 0)
         {
             config.requirementsLimits.maxModelTurns = std::max(6, limits.maxModelTurns / 4);
@@ -768,13 +776,16 @@ namespace gladius::agent::bench
         result.cancelled = m_cancellation.isCancelled();
         result.error = sessionResult.error;
         result.modelTurns = sessionResult.requirementsTurns + sessionResult.decompositionTurns
+                            + sessionResult.developTurns
                             + sessionResult.orchestration.totalModelTurns;
         result.toolCalls = sessionResult.requirementsToolCalls
                            + sessionResult.decompositionToolCalls
+                           + sessionResult.developToolCalls
                            + sessionResult.orchestration.totalToolCalls;
         result.usage = sessionResult.orchestration.totalUsage;
         result.usage.accumulate(sessionResult.requirementsUsage);
         result.usage.accumulate(sessionResult.decompositionUsage);
+        result.usage.accumulate(sessionResult.developUsage);
         result.emptyTurns = sessionResult.orchestration.emptyTurns;
         result.truncatedTurns = sessionResult.orchestration.truncatedTurns;
         result.subAgentRuns = sessionResult.orchestration.subAgentRuns;

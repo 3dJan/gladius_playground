@@ -91,6 +91,8 @@ namespace gladius::design
         Full,
         /// @brief Only model read/write, viewport, library, requirements, and finish tools
         GeometryOnly,
+        /// @brief Checklist-guided continuous develop on the live main assembly (no leaf isolation)
+        ContinuousDevelop,
         /// @brief Requirement engineering: requirements and acceptance checklist, no geometry writes
         Requirements,
         /// @brief Decomposition: design tree, variants and interface contracts, no geometry writes
@@ -133,6 +135,8 @@ namespace gladius::design
         std::uint64_t lastSentSnippetRevision = std::numeric_limits<std::uint64_t>::max();
         std::uint64_t cachedSummaryRevision = 0;
         nlohmann::json cachedModelSummary;
+        std::uint64_t lastAppliedSnippetRevision = std::numeric_limits<std::uint64_t>::max();
+        std::string lastAppliedSnippet;
 
         struct ViewportCacheEntry
         {

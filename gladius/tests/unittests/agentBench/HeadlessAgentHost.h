@@ -112,8 +112,7 @@ namespace gladius::agent::bench
         /// @details An image costs a fixed share of every following turn, so the budget matters more
         ///          than the image size.
         int maxViewportReviews = 0;
-        /// @brief Execution topology: "single", "fastpath", "hierarchical", or "auto" (routes trivial
-        ///        requests to a single leaf and compound requests to the hierarchical pipeline)
+        /// @brief Execution topology: "single", "fastpath", "continuous", "hierarchical", or "auto"
         std::string topology = "single";
         /// @brief Write the full request payload of every turn into the trace
         /// @details Without it, prompt-prefix changes are invisible: the cache counters say only
@@ -279,7 +278,8 @@ namespace gladius::agent::bench
           AgentBenchTask const & task,
           std::unique_ptr<IAiProvider> roleProvider,
           ProviderFactory componentProviderFactory,
-          AgentLimits const & limits);
+          AgentLimits const & limits,
+          bool continuousDevelop = false);
 
         [[nodiscard]] design::ViewportCaptureResult captureViewport(
           int width,

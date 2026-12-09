@@ -1293,6 +1293,11 @@ namespace gladius::agent
         }
         // previewScope's destructor restores the root here (or on any early exit above).
         previewScope.reset();
+        if (ctx.transactions.isActive() && m_targetDocument->getAssembly() != nullptr)
+        {
+            auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+            (void) ctx.transactions.commitEdit(*m_targetDocument->getAssembly());
+        }
         return outcome;
     }
 

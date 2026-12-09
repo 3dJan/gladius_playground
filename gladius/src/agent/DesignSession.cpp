@@ -679,7 +679,142 @@ namespace gladius::agent
             }
         }
 
-        if (config.runDecomposition)
+        if (config.continuousDevelop)
+        {
+            m_graph.setPhase(design::DesignPhase::DevelopComponents);
+            auto provider = m_providerFactory ? m_providerFactory() : nullptr;
+            if (!provider)
+            {
+                session.error = "No provider configured for continuous develop phase";
+                return session;
+            }
+
+            tools::ToolRegistry registry;
+            design::registerDesignTools(registry, m_ctx, design::DesignToolSurface::ContinuousDevelop);
+
+            PermissionPolicy policy;
+            policy.setAutonomy(config.autonomy);
+            tools::ToolExecutor executor(registry,
+                                         [&policy](tools::ToolDefinition const & def,
+                                                   nlohmann::json const & args)
+                                         { return policy.evaluateTool(def, args); });
+
+            ContextBuilder contextBuilder;
+            contextBuilder.setRole(AgentRole::Default);
+            contextBuilder.setGeometryToolSurface(true);
+            {
+                ContextPolicy devPolicy = contextBuilder.contextPolicy();
+                devPolicy.maxImagesInHistory = 2;
+                devPolicy.imagePruneChunk = 2;
+                if (config.orchestrator.componentMaxContextTokens > 0)
+                {
+                    devPolicy.maxContextTokens = config.orchestrator.componentMaxContextTokens * 3;
+                }
+                contextBuilder.setContextPolicy(devPolicy);
+            }
+
+            Conversation localConversation;
+            Conversation & conversation =
+              m_sharedRunConversation != nullptr ? *m_sharedRunConversation : localConversation;
+            std::ostringstream prompt;
+            prompt << userRequest
+                   << "\n\nPHASE: DEVELOP & VALIDATE. Requirements and the acceptance checklist "
+                      "have been established (see CURRENT STATE).\n"
+                      "Build and compose all parts incrementally in the live `main` assembly so "
+                      "every bounds, cross-section, and viewport check evaluates the real model in "
+                      "one shared coordinate frame. Call `finish_design` once the geometry and "
+                      "checklist match the request.";
+            conversation.appendUserText(prompt.str());
+
+            struct AutoFinishGuard
+            {
+                design::DesignToolContext & ctx;
+                bool previous;
+                ~AutoFinishGuard()
+                {
+                    ctx.autoCompleteDesignGraphOnFinish = previous;
+                }
+            } const finishGuard{m_ctx, m_ctx.autoCompleteDesignGraphOnFinish};
+            m_ctx.autoCompleteDesignGraphOnFinish = true;
+
+            AgentEventQueue localEvents;
+            AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
+            AgentLoop loop;
+            auto const devResult = coro::sync_wait(loop.run(
+              conversation,
+              *provider,
+              registry,
+              executor,
+              contextBuilder,
+              policy,
+              events,
+              config.developLimits,
+              cancellation,
+              AgentRunOptions{
+                .isDesignComplete =
+                  [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+                .snapshotProvider =
+                  [this, autonomy = config.autonomy]()
+                  {
+                      DesignContextSnapshot snap;
+                      snap.autonomy = autonomy;
+                      snap.supportsVision = m_ctx.supportsVision;
+                      snap.designPhase = design::toString(m_graph.phase());
+                      for (auto const & requirement : m_graph.requirements())
+                      {
+                          snap.requirementsSummary += "- " + requirement.id + " ["
+                                                      + requirement.category
+                                                      + (requirement.mandatory ? ", mandatory" : ", optional")
+                                                      + "] \"" + requirement.description + "\"\n";
+                      }
+                      snap.designGraphSummary = m_graph.summarize();
+                      snap.todoSummary = m_todos.summarize();
+                      if (m_ctx.skills)
+                      {
+                          snap.availableSkillsSummary = m_ctx.skills->summarizeForPrompt();
+                      }
+                      if (m_targetDocument != nullptr)
+                      {
+                          auto const facts = design::collectRenderabilityFacts(m_targetDocument);
+                          if (!facts.isRenderable())
+                          {
+                              snap.renderabilitySummary = facts.blockersAsText();
+                          }
+                          snap.renderWarningSummary = facts.warningsAsText();
+                      }
+                      return snap;
+                  },
+                .traceRecorder = trace,
+                .runControl = m_runControl}));
+
+            if (m_ctx.transactions.isActive() && m_targetDocument != nullptr
+                && m_targetDocument->getAssembly() != nullptr)
+            {
+                auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+                (void) m_ctx.transactions.commitEdit(*m_targetDocument->getAssembly());
+            }
+
+            session.developTurns = devResult.modelTurns;
+            session.developToolCalls = devResult.toolCalls;
+            session.developUsage = devResult.usage;
+            session.orchestration.emptyTurns += devResult.emptyTurns;
+            session.orchestration.truncatedTurns += devResult.truncatedTurns;
+            if (!devResult.completed)
+            {
+                session.error =
+                  devResult.error.empty() ? "Continuous develop phase did not complete"
+                                          : devResult.error;
+                return session;
+            }
+            if (m_graph.phase() == design::DesignPhase::Complete)
+            {
+                session.completed = true;
+                return session;
+            }
+        }
+        else
+        {
+            if (config.runDecomposition)
         {
             m_graph.setPhase(design::DesignPhase::DecomposeFunctions);
             std::string prompt = userRequest;
@@ -797,6 +932,7 @@ namespace gladius::agent
                                   : session.orchestration.error;
                 return session;
             }
+        }
         }
 
         if (config.finishAtEnd)

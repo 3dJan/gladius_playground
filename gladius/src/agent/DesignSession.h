@@ -76,12 +76,17 @@ namespace gladius::agent
           .maxToolCalls = 24,
           .maxWallTime = std::chrono::minutes(2)};
         OrchestratorConfig orchestrator;
+        /// @brief Budget for the continuous live-assembly develop loop when continuousDevelop is true
+        AgentLimits developLimits{};
         AutonomyLevel autonomy = AutonomyLevel::WorkAutonomously;
         bool runRequirements = true;
         bool runDecomposition = true;
         /// @brief Select and import library items before any component context is built
         bool runLibrarian = true;
         bool runComponents = true;
+        /// @brief Skip leaf isolation/decomposition and run one continuous Develop+Validate loop
+        ///        on the live main assembly after Requirements
+        bool continuousDevelop = false;
         /// @brief Mark the design complete once every checklist entry is checked
         bool finishAtEnd = true;
     };
@@ -92,14 +97,17 @@ namespace gladius::agent
         std::string error;
         std::size_t requirementsTurns = 0;
         std::size_t decompositionTurns = 0;
+        std::size_t developTurns = 0;
         /// @brief Tool calls of the role phases; the orchestration counts its own
         std::size_t requirementsToolCalls = 0;
         std::size_t decompositionToolCalls = 0;
         std::size_t librarianTurns = 0;
         std::size_t librarianToolCalls = 0;
+        std::size_t developToolCalls = 0;
         TokenUsage requirementsUsage;
         TokenUsage decompositionUsage;
         TokenUsage librarianUsage;
+        TokenUsage developUsage;
         /// @brief Why the librarian pass failed, when it did (the design continues regardless)
         std::string librarianError;
         OrchestratorResult orchestration;

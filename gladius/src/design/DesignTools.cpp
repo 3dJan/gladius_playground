@@ -28,6 +28,29 @@ namespace gladius::design
                                                               "set_program_snippet",
                                                               "set_program_snippets"};
 
+        /// @brief Continuous live-assembly develop: geometry tools plus bounds/checklist/ask_user
+        constexpr char const * const kContinuousDevelopSurface[] = {"ask_user",
+                                                                    "begin_edit",
+                                                                    "capture_viewport",
+                                                                    "commit_edit",
+                                                                    "ensure_output_chain",
+                                                                    "export_library_item",
+                                                                    "finish_design",
+                                                                    "get_bounding_box",
+                                                                    "get_library_item",
+                                                                    "get_model_summary",
+                                                                    "get_program_snippet",
+                                                                    "import_library_item",
+                                                                    "inspect_plane_intersection",
+                                                                    "list_todos",
+                                                                    "measure_thickness",
+                                                                    "rollback_edit",
+                                                                    "search_library_items",
+                                                                    "set_program_snippet",
+                                                                    "set_program_snippets",
+                                                                    "update_todo_item",
+                                                                    "validate_program_snippet"};
+
         /// @brief Requirement engineer: writes requirements and the acceptance checklist only
         constexpr char const * const kRequirementsSurface[] = {"add_requirement",
                                                                "ask_user",
@@ -153,6 +176,8 @@ namespace gladius::design
             return {};
         case DesignToolSurface::GeometryOnly:
             return kGeometryOnlySurface;
+        case DesignToolSurface::ContinuousDevelop:
+            return kContinuousDevelopSurface;
         case DesignToolSurface::Requirements:
             return kRequirementsSurface;
         case DesignToolSurface::Decomposition:

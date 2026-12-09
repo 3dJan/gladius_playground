@@ -477,8 +477,8 @@ namespace gladius::ui
               // round-trip; anything the classifier does not recognise keeps the hierarchy.
               bool const simpleRequest =
                 m_simpleRequestFastPath && agent::isSimpleDesignRequest(promptForKnowledge);
-              if (m_useHierarchicalSession && !simpleRequest && m_toolCtx != nullptr
-                  && m_document != nullptr)
+              if ((m_useHierarchicalSession || m_useContinuousDevelop) && !simpleRequest
+                  && m_toolCtx != nullptr && m_document != nullptr)
               {
                   agent::DesignSession session(*m_toolCtx,
                                                m_graph,
@@ -513,6 +513,8 @@ namespace gladius::ui
 
                   agent::DesignSessionConfig sessionConfig;
                   sessionConfig.autonomy = m_policy.autonomy();
+                  sessionConfig.continuousDevelop = m_useContinuousDevelop;
+                  sessionConfig.developLimits = runLimits;
                   bool const isAutonomous =
                     m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously;
                   if (m_toolCtx != nullptr)
@@ -557,13 +559,16 @@ namespace gladius::ui
                   runResult.error = sessionResult.error;
                   runResult.modelTurns = sessionResult.requirementsTurns
                                          + sessionResult.decompositionTurns
+                                         + sessionResult.developTurns
                                          + sessionResult.orchestration.totalModelTurns;
                   runResult.toolCalls = sessionResult.requirementsToolCalls
                                          + sessionResult.decompositionToolCalls
+                                         + sessionResult.developToolCalls
                                          + sessionResult.orchestration.totalToolCalls;
                   runResult.usage = sessionResult.orchestration.totalUsage;
                   runResult.usage.accumulate(sessionResult.requirementsUsage);
                   runResult.usage.accumulate(sessionResult.decompositionUsage);
+                  runResult.usage.accumulate(sessionResult.developUsage);
                   runResult.emptyTurns = sessionResult.orchestration.emptyTurns;
                   runResult.truncatedTurns = sessionResult.orchestration.truncatedTurns;
                   runResult.subAgentRuns = sessionResult.orchestration.subAgentRuns;
@@ -572,7 +577,8 @@ namespace gladius::ui
                   {
                       runResult.perRoleTurns[role] += turns;
                   }
-                  runResult.effectiveTopology = "hierarchical";
+                  runResult.effectiveTopology =
+                    sessionConfig.continuousDevelop ? "continuous" : "hierarchical";
                   if (!sessionResult.completed && !m_cancellation.isCancelled())
                   {
                       // The orchestrator can end a run without its own AgentLoop failing
