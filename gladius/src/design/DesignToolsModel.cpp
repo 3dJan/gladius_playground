@@ -572,12 +572,31 @@ namespace gladius::design::detail
                 validation = {{"success", false},
                               {"error", *syncError},
                               {"programValid", false}};
+                if (syncError->find("references itself") != std::string::npos)
+                {
+                    validation["hint"] =
+                      "A function calls itself. Remove the self-call from that function's body, "
+                      "or call another existing function: a function cannot reference its own "
+                      "ID. Re-applying the same snippet cannot succeed.";
+                }
+                std::size_t const repeats = ++ctx.validationErrorCounts["sync|" + *syncError];
+                if (repeats >= 2)
+                {
+                    validation["repeatValidationErrorCount"] = repeats;
+                    validation["repeatHint"] =
+                      "This exact sync error has now been reported " + std::to_string(repeats)
+                      + " times. Change the construction instead of re-applying the same "
+                        "snippet.";
+                }
             }
             validation["rolledBack"] = true;
             validation["candidateSnippet"] = result.normalizedSnippet;
-            validation["hint"] =
-              "The snippet was rolled back and the program is unchanged. Fix the reported "
-              "issues before re-applying.";
+            if (!validation.contains("hint"))
+            {
+                validation["hint"] =
+                  "The snippet was rolled back and the program is unchanged. Fix the reported "
+                  "issues before re-applying.";
+            }
             result.failure = std::move(validation);
             return result;
         }
@@ -599,6 +618,17 @@ namespace gladius::design::detail
                   return {{"success", false}, {"error", "No active document assembly"}};
               }
               auto const assemblyToken = ctx.document->waitForAssemblyToken();
+              // Starting an edit while one is open is the agent forgetting to commit, not a new
+              // intent: keep the existing transaction instead of failing the turn.
+              if (ctx.transactions.isActive())
+              {
+                  return nlohmann::json{
+                    {"success", true},
+                    {"note",
+                     "An edit transaction is already active ('"
+                       + ctx.transactions.activeDescription()
+                       + "'); it stays open. Call commit_edit when the edits are done."}};
+              }
               bool const ok = ctx.transactions.beginEdit(
                 args.value("description", "Agent edit"), *ctx.document->getAssembly());
               if (ok)

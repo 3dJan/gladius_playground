@@ -396,6 +396,50 @@ On the local endpoint the read-back rate stays 0 % for this task because the who
 cache minimum (see [Known limitations](#known-limitations)); the evidence above is therefore
 structural — the dumps show what would be readable — not a token-count delta.
 
+### Tuning the LEGO task to a 100-turn budget
+
+The LEGO task is tuned against a 100-turn budget (`GLADIUS_AGENT_BENCH_MAX_TURNS=100`), one run per
+configuration. The endpoint is `http://127.0.0.1:47831/v1` in OpenAI wire format; the server currently
+loads `qwen4-35b-a3b-ud-iq3_xxs` and rejects a model it has not loaded, so runs name that model.
+
+| topology | reasoning effort | model turns | prompt tokens | Σ images kept | failed tool calls | outcome |
+| --- | --- | --- | --- | --- | --- | --- |
+| single | server default | 3 / 4 | 18 380 / 24 292 | 0 | 0 / 1 | 0/2 passed: stall-blocked on repeated reasoning |
+| single | low | 16 / 17 | 226 511 / 173 088 | 30 / 2 | 4 / 3 | 0/2 passed: agent completed, spans passed, fill fraction 1.0 / 1.21 |
+| hierarchical | server default | 110 | 2 093 990 | 138 | 15 | 0/1 passed: turn cap hit, 100 turns in one leaf |
+| hierarchical | low | 75 | 1 070 862 | 48 | 4 | 0/1 passed: wall-time cap, 5/6 geometry gates, fill 0.89 |
+| hierarchical | low | 114 | 1 618 898 | 75 | 13 | 0/1 passed: turn cap hit, template geometry exported |
+
+What the runs show:
+
+- Reasoning effort matters more than any harness knob measured so far: the same model stalls after
+  3-4 turns at the server default and keeps working when asked for `low`.
+- A single component leaf can consume the whole run: the first hierarchical run spent 100 of its
+  110 turns in one leaf. Later runs spread the work over up to seven leaf attempts.
+- The review loop, not integration, is what ends a LEGO run without a result: 7 redesigns and no
+  frozen component means `integrationSteps` stays 0, the root keeps the seeded template, and the
+  exported mesh is the template sphere (10 mm spans, fill 1.0). One run still measured 5/6 gates
+  (fill 0.89) because a leaf's unfrozen edits remained in the target document.
+- The remaining failing gate is always the fill fraction: the brick is built solid, so the hollow
+  underside is missing even when the visual judge accepts the studs.
+- The app caps retained screenshots at 2 and caps request payload bytes; the benchmark did not.
+  Mirroring that policy in the bench host cut retained images and prompt tokens (see below).
+
+Harness changes kept from this tuning round:
+
+- `begin_edit` is idempotent while an edit transaction is active: the agent forgetting to commit is
+  not a failed turn (6 such failures in the first hierarchical run).
+- A self-referencing sync error carries a concrete fix hint and a repeat counter, so the same
+  rejected snippet is not re-applied unchanged.
+- The bench host uses the app's context policy (2 images in history, the aggregate image byte cap),
+  so benchmark prompt metrics describe the configuration the product actually runs.
+
+Not yet validated, in expected-value order: a fair-share per-leaf turn budget, an explicit
+hollow-underside acceptance entry checked by a plane-intersection gate, tool-result caps with
+duplicate stubs, snapshot revision caching, compactor scheduling, and gating the visual and
+product-owner reviews. Every one of them needs at least three repeats per side to survive the
+run-to-run variance above.
+
 ### Lean tool surface
 
 Every turn pays for the whole prompt prefix, so the cheapest token to remove is one the model is

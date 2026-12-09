@@ -13,6 +13,7 @@
 #include "compute/RenderContracts.h"
 #include "compute/ViewportFraming.h"
 #include "design/Renderability.h"
+#include "io/ImageNormalizer.h"
 #include "io/SurfaceExtractionOptions.h"
 #include "ui/OrbitalCamera.h"
 
@@ -303,6 +304,17 @@ namespace gladius::agent::bench
         m_geometryOnlySurface = profile.geometryPrompt;
         m_contextBuilder.setGeometryToolSurface(m_geometryOnlySurface);
         m_contextBuilder.setRole(m_role);
+        {
+            // Mirror the app's context policy. Without it the benchmark sends every screenshot
+            // ever captured and a request body larger than the product would ever send, so its
+            // prompt metrics describe a configuration nobody runs.
+            ContextPolicy policy = m_contextBuilder.contextPolicy();
+            policy.maxImagesInHistory = 2;
+            policy.imagePruneChunk = 2;
+            policy.maxPayloadBytes = io::ImageSizeBudget::kMaxAggregateImageBytes
+                                     + io::ImageSizeBudget::kMaxAggregateImageBytes / 2;
+            m_contextBuilder.setContextPolicy(policy);
+        }
 
         m_toolCtx = std::make_unique<design::DesignToolContext>(design::DesignToolContext{
           m_graph,

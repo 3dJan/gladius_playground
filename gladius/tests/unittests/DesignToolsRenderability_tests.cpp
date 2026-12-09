@@ -121,6 +121,24 @@ namespace gladius::design::tests
         EXPECT_FALSE(harness.graph.activeConfiguration().has_value());
     }
 
+    TEST(BeginEdit_ActiveTransaction, ToolCall_KeepsTheExistingTransactionInsteadOfFailing)
+    {
+        // Arrange: the agent already opened a transaction
+        DocumentHarness harness;
+        auto const first = harness.executor.executeSync(
+          "begin_edit", {{"description", "first edit"}}, harness.cancellation);
+        ASSERT_TRUE(first.value("success", false)) << first.dump();
+
+        // Act: a second begin_edit is the model forgetting to commit, not a new intent
+        auto const second = harness.executor.executeSync(
+          "begin_edit", {{"description", "second edit"}}, harness.cancellation);
+
+        // Assert: the call succeeds and the original transaction stays the active one
+        EXPECT_TRUE(second.value("success", false)) << second.dump();
+        EXPECT_TRUE(harness.transactions.isActive());
+        EXPECT_EQ(harness.transactions.activeDescription(), "first edit");
+    }
+
     TEST(EnsureOutputChain_FunctionWithoutOutputChain, ToolCall_MakesTheModelRenderable)
     {
         // Arrange
