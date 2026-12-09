@@ -123,6 +123,7 @@ aggregate report test must see the other runs in the same process.
 | `GLADIUS_AGENT_BENCH_TOOL_SURFACE` | `geometry` | `geometry` registers only the eleven geometry tools (see [Lean tool surface](#lean-tool-surface)); `full` registers all of them, as the interactive app does. A role name (`requirements`, `decomposition`, `component`, `review`, `integrator`) selects that role's tool allowlist *and* its system prompt, which is how one run simulates one agent of the hierarchical topology |
 | `GLADIUS_AGENT_BENCH_SCOPE_NODE` | unset | design node to scope the live context to (subtree + inherited interface contract only; requirements, todos and sibling branches are withheld). Empty = whole graph, the orchestrator view |
 | `GLADIUS_AGENT_BENCH_DOCUMENT_SEED` | `template` | `template` seeds `examples/template.3mf` (the same seed a UI "new model" run gets); `blank` starts from `Document::newModel()`, which has no level set or build item, so the renderability gate and `ensure_output_chain` repair path are what decide the outcome |
+| `GLADIUS_AGENT_BENCH_CONVERSATION_REUSE` | `none` | prompt-cache experiment for the hierarchical topology: `none`/`fresh` gives every agent run its own conversation (baseline), `leaves` shares one append-only conversation between component leaves so later leaves reuse the earlier history as a cached prefix, `all` also extends that conversation to role phases, product-owner reviews and the integrator run |
 | `GLADIUS_AGENT_BENCH_AUTO_FINISH_GRAPH` | `1` | `finish_design` derives the design-graph node, variant and active configuration itself instead of expecting four hand-written tool calls |
 | `GLADIUS_AGENT_BENCH_MAX_VIEWPORT_REVIEWS` | `2` | screenshots a task may request; further calls fail with an error that points at `finish_design`. `0` is unlimited |
 | `GLADIUS_AGENT_BENCH_RENDER_SIZE` | `512` | square render resolution |
@@ -152,7 +153,10 @@ Per run ([`results.json`](../tests/unittests/agentBench/AgentBenchReport.h)):
   rework the wiring; also emitted on the `topology_execution` trace note). A failed integration
   never aborts the run or the session: it is recorded as an orchestrator note and a document
   warning, and the next freeze retries with the full frozen set
-* `usage` — prompt/completion/cache tokens summed over all turns, plus `usageWithJudge`
+* `usage` — prompt/completion/cache tokens summed over all turns, plus `cacheHitRate`
+  (`cacheReadTokens / totalPromptTokens`) and `usageWithJudge`. Per role, `perRoleUsage` carries
+  the same cache numbers so a `GLADIUS_AGENT_BENCH_CONVERSATION_REUSE` A/B can be read straight
+  out of `results.json`
 * `wallMs`, `agentCompleted`, `agentError`, `failureDetails`
 * `geometry`, `geometryChecks`, `judge`, `verdict`, `artifacts`
 * `trace.profile` — the per-step aggregate described under
@@ -395,6 +399,23 @@ this reason — `systemPromptMutations` is the aggregate that would otherwise mo
 On the local endpoint the read-back rate stays 0 % for this task because the whole prefix is near its
 cache minimum (see [Known limitations](#known-limitations)); the evidence above is therefore
 structural — the dumps show what would be readable — not a token-count delta.
+
+### Conversation reuse A/B
+
+`GLADIUS_AGENT_BENCH_CONVERSATION_REUSE` was A/B'd on `sphere_r5` with `GLADIUS_AGENT_BENCH_TOPOLOGY=hierarchical`
+(same model and endpoint for all three arms, fresh output dirs):
+
+| arm | wall | turns | prompt tokens | `cacheHitRate` | history prunes |
+| --- | --- | --- | --- | --- | --- |
+| `none` (default) | 160 s | 50 | 393 k | **37.7 %** | 7 (105 msgs) |
+| `leaves` | 180 s | 48 | 515 k | 28.2 % | 21 (462 msgs) |
+| `all` | 127 s | 43 | 406 k | 31.8 % | 0 |
+
+`leaves` lost on cache despite the shared append-only timeline: one conversation per leaf accumulates
+more history, hits the pruning threshold far sooner, and every prune rewrites the prefix the cache was
+built on. `all` ran the fewest turns and had the lowest token tax but ended in a review stall and did
+not beat `none` on `cacheHitRate`. The default therefore stays `FreshPerRun`; the shared modes remain
+available for future experiments once history growth stops colliding with pruning.
 
 ### Tuning the LEGO task to a 100-turn budget
 

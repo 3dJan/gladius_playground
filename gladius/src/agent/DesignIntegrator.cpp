@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <utility>
 
 namespace gladius::agent
@@ -316,7 +317,8 @@ namespace gladius::agent
       std::string const & gateFeedback,
       AgentLimits const & limits,
       io::CancellationToken const & cancellation,
-      trace::AgentTraceRecorder * trace)
+      trace::AgentTraceRecorder * trace,
+      ConversationReuse reuseMode)
     {
         IntegratorRunOutcome outcome;
         auto const * factory =
@@ -366,7 +368,10 @@ namespace gladius::agent
         ContextBuilder contextBuilder;
         contextBuilder.setRole(AgentRole::Integrator);
 
-        Conversation conversation;
+        // Integration reuses the shared run conversation only in the all-runs mode.
+        Conversation localConversation;
+        Conversation & conversation =
+          reuseMode == ConversationReuse::SharedAcrossAllRuns ? m_sharedConversation : localConversation;
         conversation.appendUserText(buildIntegrationPrompt(request, gateFeedback));
 
         AgentEventQueue localEvents;
@@ -502,7 +507,12 @@ namespace gladius::agent
         for (std::size_t attempt = 0; attempt < maxAttempts; ++attempt)
         {
             auto run =
-              runIntegratorAgent(request, gateFeedback, config.integratorLimits, cancellation, trace);
+              runIntegratorAgent(request,
+                                 gateFeedback,
+                                 config.integratorLimits,
+                                 cancellation,
+                                 trace,
+                                 config.conversationReuse);
             outcome.steps += 1;
             if (attempt > 0)
             {

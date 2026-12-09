@@ -250,6 +250,8 @@ namespace gladius::agent::bench
         config.topology = envOr("GLADIUS_AGENT_BENCH_TOPOLOGY", std::string{"single"});
         config.promptDump = envOr("GLADIUS_AGENT_BENCH_PROMPT_DUMP", std::string{"0"}) != "0";
         config.taskFilter = envIdList("GLADIUS_AGENT_BENCH_TASKS");
+        config.conversationReuse =
+          envOr("GLADIUS_AGENT_BENCH_CONVERSATION_REUSE", config.conversationReuse);
         return config;
     }
 
@@ -754,6 +756,7 @@ namespace gladius::agent::bench
         config.orchestrator.componentLimits.maxViewportReviews =
           static_cast<std::size_t>(std::max(0, m_config.maxViewportReviews));
         config.orchestrator.componentMaxContextTokens = m_config.leafContextTokens;
+        config.orchestrator.conversationReuse = agent::conversationReuseFromString(m_config.conversationReuse);
         config.orchestrator.maxTotalModelTurns =
           limits.maxModelTurns > 0 ? static_cast<std::size_t>(limits.maxModelTurns) : 0;
         config.orchestrator.maxTotalToolCalls = limits.maxToolCalls;
