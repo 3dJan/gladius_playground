@@ -1776,7 +1776,7 @@ namespace gladius::agent::tests
         EXPECT_EQ(conversationReuseFromString(""), ConversationReuse::FreshPerRun);
         EXPECT_EQ(conversationReuseFromString("leaves"), ConversationReuse::SharedAcrossLeaves);
         EXPECT_EQ(conversationReuseFromString("all"), ConversationReuse::SharedAcrossAllRuns);
-        EXPECT_THROW(conversationReuseFromString("bogus"), std::invalid_argument);
+        EXPECT_THROW((void) conversationReuseFromString("bogus"), std::invalid_argument);
     }
 
     TEST(DesignOrchestrator_ConversationReuse, SharedAcrossLeaves_SecondLeafSeesFirstLeafHistory)
