@@ -1,6 +1,7 @@
 #include "DesignToolsInternal.h"
 
 #include "AgentToolOutput.h"
+#include "DesignDomain.h"
 #include "MainComposition.h"
 #include "Renderability.h"
 #include "../Document.h"
@@ -1335,5 +1336,45 @@ namespace gladius::design::detail
             return DomainRelation::Outside;
         }
         return crossing ? DomainRelation::Crossing : DomainRelation::Inside;
+    }
+
+    nlohmann::json spatialContext(Document const & document)
+    {
+        auto const matrixToJson = [](nodes::Matrix4x4 const & matrix)
+        {
+            nlohmann::json rows = nlohmann::json::array();
+            for (auto const & row : matrix)
+            {
+                rows.push_back({row[0], row[1], row[2], row[3]});
+            }
+            return rows;
+        };
+
+        nlohmann::json buildItems = nlohmann::json::array();
+        for (auto const & item : document.getBuildItems())
+        {
+            nlohmann::json components = nlohmann::json::array();
+            for (auto const & component : item.getComponents())
+            {
+                components.push_back(
+                  {{"objectId", component.id}, {"transform", matrixToJson(component.transform)}});
+            }
+            buildItems.push_back({{"objectId", item.getId()},
+                                  {"name", item.getName()},
+                                  {"transform", matrixToJson(item.getTransform())},
+                                  {"components", std::move(components)}});
+        }
+
+        std::array<double, 3> const objectOrigin = designOriginMm(document);
+        return {
+          {"coordinateSystem",
+           "World/build-plate coordinates in millimetres. A 3MF transform is row-vector "
+           "(p_world = p_local * transform), so the translation is the last row. main(pos) runs "
+           "in the local space of the object that calls it; the build item transform places that "
+           "object on the plate. Geometry written at the local origin therefore appears at "
+           "objectOriginMm, not at the build-plate origin."},
+          {"buildPlateOriginMm", {0.0, 0.0, 0.0}},
+          {"objectOriginMm", {objectOrigin[0], objectOrigin[1], objectOrigin[2]}},
+          {"buildItems", std::move(buildItems)}};
     }
 } // namespace gladius::design::detail

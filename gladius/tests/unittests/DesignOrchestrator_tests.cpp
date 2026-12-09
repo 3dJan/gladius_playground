@@ -285,7 +285,7 @@ namespace gladius::agent::tests
         EXPECT_FALSE(graph.isNodeFrozen(tyreId));
     }
 
-    TEST(DesignOrchestrator_StalledLeaf, StopsRetryingAndReportsTheBlock)
+    TEST(DesignOrchestrator_StalledLeaf, EscalatesToTheOrchestratorInsteadOfAborting)
     {
         design::DesignGraph graph;
         design::TodoStore todos;
@@ -293,15 +293,17 @@ namespace gladius::agent::tests
 
         DesignOrchestrator orchestrator(graph, todos, nullptr);
         std::size_t leafRuns = 0;
+        std::vector<std::string> feedback;
         orchestrator.setLeafRunner(
-          [&leafRuns](ComponentTask const &,
-                      std::size_t,
-                      std::string const &,
-                      design::DesignGraph &,
-                      design::TodoStore &,
-                      io::CancellationToken const &)
+          [&leafRuns, &feedback](ComponentTask const &,
+                                 std::size_t,
+                                 std::string const & retryFeedback,
+                                 design::DesignGraph &,
+                                 design::TodoStore &,
+                                 io::CancellationToken const &)
           {
               ++leafRuns;
+              feedback.push_back(retryFeedback);
               LeafExecutionOutcome outcome;
               outcome.loopCompleted = true;
               outcome.stallBlocked = true; // The leaf's detector blocked its todo
@@ -318,10 +320,12 @@ namespace gladius::agent::tests
           orchestrator.run({ComponentTask{.nodeId = tyreId}}, cfg, cancellation);
 
         EXPECT_FALSE(result.completed);
-        EXPECT_NE(result.error.find("repeated observations without progress"), std::string::npos)
-          << result.error;
-        // The stall stops the node immediately instead of spending the redesign budget.
-        EXPECT_EQ(leafRuns, 1u);
+        EXPECT_EQ(result.error.rfind("Design stalled:", 0), 0u) << result.error;
+        // The stall is a failed attempt, not an abort: the node is retried through the
+        // redesign budget like any other review failure.
+        EXPECT_EQ(leafRuns, 4u);
+        ASSERT_GE(feedback.size(), 2u);
+        EXPECT_NE(feedback[1].find("stall detector"), std::string::npos) << feedback[1];
         EXPECT_FALSE(graph.isNodeFrozen(tyreId));
     }
 

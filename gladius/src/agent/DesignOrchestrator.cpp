@@ -1603,17 +1603,29 @@ namespace gladius::agent
                 lastFailureIteration.erase(nodeId);
                 bestGatesPassed[nodeId] = 0;
             }
-            // A leaf that looped without changing the model gained nothing from its retries:
-            // its todos are already blocked by the leaf's stall hook, so stop spending the
-            // remaining redesign budget on the same loop.
+            // A looping leaf is a signal for the orchestrator, not a reason to end the run: the
+            // node goes back into the queue with the stall reason as feedback and the redesign
+            // budget decides when to stop. Its blocked todos are reopened so the retry can still
+            // report a component.
             if (outcome.stallBlocked)
             {
-                lastFailureIteration[nodeId] = iteration;
-                result.error = "Design stalled: " + nodeId
-                               + " repeated observations without progress and was blocked: "
-                               + verdict.reason;
-                pending.clear();
-                break;
+                for (auto const & item : m_todos.items())
+                {
+                    bool const scoped =
+                      std::any_of(item.checklist.begin(),
+                                  item.checklist.end(),
+                                  [&](auto const & entry) { return entry.scopeNodeId == nodeId; });
+                    if (item.status == design::TodoStatus::Blocked &&
+                        (scoped || item.description.find(nodeId) != std::string::npos))
+                    {
+                        (void) m_todos.updateItem(item.id, design::TodoStatus::Pending);
+                    }
+                }
+                retryFeedback[nodeId] =
+                  "The previous attempt repeated observations without changing the model and "
+                  "was blocked by the stall detector. Change the approach instead of repeating "
+                  "the same calls. Review said: " +
+                  verdict.reason;
             }
             bool const budgetExhausted =
               attempt >= config.maxRedesignsPerNode
@@ -1621,8 +1633,11 @@ namespace gladius::agent
             if (budgetExhausted)
             {
                 lastFailureIteration[nodeId] = iteration;
-                result.error = "Design stalled: " + nodeId + " failed review after "
-                               + std::to_string(attempt + 1) + " attempts: " + verdict.reason;
+                result.error =
+                  "Design stalled: " + nodeId + " failed review after " +
+                  std::to_string(attempt + 1) + " attempts: " + verdict.reason +
+                  (outcome.stallBlocked ? " (the last attempt was stopped by the stall detector)"
+                                        : "");
                 pending.clear();
                 break;
             }
@@ -1630,7 +1645,10 @@ namespace gladius::agent
             lastFailureIteration.erase(nodeId);
 
             ++result.redesigns;
-            retryFeedback[nodeId] = verdict.reason;
+            if (!outcome.stallBlocked)
+            {
+                retryFeedback[nodeId] = verdict.reason;
+            }
             pending.push_back(nodeId);
         }
 

@@ -563,10 +563,19 @@ namespace gladius::ui
                       // The orchestrator can end a run without its own AgentLoop failing
                       // (global budget, dependency deadlock, product owner stop). Nothing else
                       // reports that to the panel, so the run would silently fall back to Ready.
+                      agent::ProviderError errorInfo =
+                        agent::classifyErrorText(sessionResult.error, false);
+                      if (errorInfo.kind == agent::ProviderErrorKind::Unknown)
+                      {
+                          // A design-level stop (stall, budget, stalemate) is not a provider
+                          // failure; the provider card said "The provider call failed", which
+                          // sent the user looking for an API problem that does not exist.
+                          errorInfo = {};
+                      }
                       m_eventQueue.push(agent::AgentFailedEvent{
                         sessionResult.error.empty() ? "Design session did not complete"
                                                     : sessionResult.error,
-                        agent::classifyErrorText(sessionResult.error, false)});
+                        errorInfo});
                   }
               }
               else

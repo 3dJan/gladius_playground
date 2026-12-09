@@ -241,6 +241,15 @@ namespace gladius::design::detail
     bool attachProgramValidationIfInvalid(Document * document, nlohmann::json & response);
 
     /**
+     * @brief Where the document's geometry sits in world space, for tool results.
+     * @details The assembly is a hierarchy of objects placed by 3MF transforms. A model that
+     *          reasons only about main()'s local coordinates draws correct conclusions about
+     *          the wrong position, so every spatial tool result carries the build items and
+     *          the resulting object origin.
+     */
+    [[nodiscard]] nlohmann::json spatialContext(Document const & document);
+
+    /**
      * @brief Appends a structured validation summary for an issue list to a response.
      * @details Shared by the document-based check above and by dry-run validation, which has a
      *          candidate issue list but must not touch the live document.

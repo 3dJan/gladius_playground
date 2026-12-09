@@ -641,6 +641,7 @@ namespace gladius::design::detail
                                         {"plane", resolved.toMetadataJson()},
                                         {"metrics", metrics.toJson()}};
                   res.update(framing.toJson());
+                  res["spatialContext"] = spatialContext(*ctx.document);
                   if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
                   {
                       res["boundsWarning"] = failure->toText();
@@ -1150,18 +1151,26 @@ namespace gladius::design::detail
               res["evaluationDomainHalfExtentMm"] = halfExtent;
               res["reachesDomain"] = entirelyOutside || crossesDomain;
               res["outsideEvaluationDomain"] = entirelyOutside;
+              std::array<double, 3> const objectOrigin = designOriginMm(*ctx.document);
+              res["objectOriginMm"] = {objectOrigin[0], objectOrigin[1], objectOrigin[2]};
               std::string domainInterpretation;
               if (entirelyOutside)
               {
                   // The old |coordinate| >= halfExtent test called this "clipped", which sent the
                   // agent looking for a geometry bug when the model is simply placed elsewhere.
+                  std::string const originText =
+                    std::to_string(objectOrigin[0]) + ", " + std::to_string(objectOrigin[1]) +
+                    ", " + std::to_string(objectOrigin[2]);
                   domainInterpretation =
-                    "The model lies entirely outside the evaluation domain of +/-"
-                    + std::to_string(halfExtent)
-                    + " mm on at least one axis, so it is not evaluated or rendered at all. "
-                      "Move the geometry toward the origin (or wire the output chain's "
-                      "minPoint/maxPoint to cover it); bounds are world coordinates measured "
-                      "against the origin.";
+                    "The model is placed at (" + std::to_string(centerX) + ", " +
+                    std::to_string(centerY) + ", " + std::to_string(centerZ) +
+                    ") by the document's 3MF transform (object origin (" + originText +
+                    ")), so it lies outside the default +/-" + std::to_string(halfExtent) +
+                    " mm evaluation domain, which is centred on the world origin. This is a "
+                    "placement fact, not a geometry bug: do NOT move the geometry to the "
+                    "origin. Pass an explicit minPoint/maxPoint around the model (or let the "
+                    "tool default to the model bounds) when the domain matters. Bounds are "
+                    "world coordinates measured against the origin.";
               }
               else if (crossesDomain)
               {

@@ -497,6 +497,33 @@ namespace gladius::design::tests
         EXPECT_TRUE(found) << result.dump();
     }
 
+    TEST(GetModelSummary_SeededTemplate, ToolCall_ReportsSceneGraphAndObjectOrigin)
+    {
+        // Arrange: the template is placed by a build item away from the world origin
+        DocumentHarness harness;
+        harness.seedTemplate();
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "get_model_summary", nlohmann::json::object(), harness.cancellation);
+
+        // Assert: the model can see where its local coordinates land on the plate
+        ASSERT_TRUE(result.value("success", false));
+        ASSERT_TRUE(result.contains("scene")) << result.dump();
+        auto const & scene = result["scene"];
+        EXPECT_TRUE(scene.contains("coordinateSystem"));
+        ASSERT_TRUE(scene["buildItems"].is_array());
+        ASSERT_FALSE(scene["buildItems"].empty());
+        EXPECT_TRUE(scene["buildItems"][0].contains("transform"));
+        EXPECT_EQ(scene["buildItems"][0]["transform"].size(), 4u);
+        ASSERT_TRUE(scene.contains("objectOriginMm"));
+        EXPECT_EQ(scene["objectOriginMm"].size(), 3u);
+        if (scene["buildItems"].size() == 1)
+        {
+            EXPECT_TRUE(scene.contains("mainObjectTransform"));
+        }
+    }
+
     TEST(GetBoundingBox_UnmeasuredModel, ToolCall_MarksTheBoxAsNotMeasured)
     {
         // Arrange: a coreless document can only report the placeholder build volume

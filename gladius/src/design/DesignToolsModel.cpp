@@ -861,6 +861,16 @@ namespace gladius::design::detail
               {
                   res["notRenderedBecause"] = facts.blockersAsText();
               }
+              res["scene"] = spatialContext(*ctx.document);
+              if (res["scene"]["buildItems"].size() == 1)
+              {
+                  // One built object means its transform is unambiguously the one that places
+                  // main's geometry on the plate, which answers "why is my box not at the origin".
+                  res["scene"]["mainObjectTransform"] = res["scene"]["buildItems"][0]["transform"];
+                  res["scene"]["mainObjectTransformNote"] =
+                    "Only one 3MF object is built, so this transform (plus any component "
+                    "transforms above) places main's geometry on the build plate.";
+              }
               bool const hasValidationErrors =
                 attachProgramValidationIfInvalid(ctx.document, res);
               if (!withBounds && !hasValidationErrors)
@@ -1800,10 +1810,16 @@ namespace gladius::design::detail
                   return {{"success", false}, {"error", previewError}};
               }
               auto const facts = collectRenderabilityFacts(ctx.document);
+              nlohmann::json spatial = spatialContext(*ctx.document);
+              if (minPoint && maxPoint)
+              {
+                  spatial["previewDomainMm"] = {{"min", *minPoint}, {"max", *maxPoint}};
+              }
               return {{"success", true},
                       {"previewing", functionName},
                       {"rootFunctionId", facts.rootFunctionId},
-                      {"isRenderable", facts.isRenderable()}};
+                      {"isRenderable", facts.isRenderable()},
+                      {"spatialContext", std::move(spatial)}};
           });
 
         registry.registerSyncTool(
