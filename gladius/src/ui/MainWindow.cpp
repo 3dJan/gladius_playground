@@ -67,6 +67,8 @@
 #include "io/ImageStackExporter.h"
 #endif
 #include "render/RenderModeUpdatePolicy.h"
+#include <cmrc/cmrc.hpp>
+CMRC_DECLARE(gladius_resources);
 
 namespace gladius::ui
 {
@@ -458,6 +460,13 @@ namespace gladius::ui
                 m_mainView.setCurrentTheme(static_cast<ThemeId>(currentIdx));
             }
             renderLayoutModeSelector();
+
+            ImGui::Separator();
+            if (ImGui::Button("Reset Window Layout"))
+            {
+                resetWindowLayout();
+            }
+            ImGui::TextDisabled("Restores the default window layout (window positions and sizes).");
         }
 
         if (ImGui::CollapsingHeader("Keyboard Shortcuts"))
@@ -2157,6 +2166,33 @@ namespace gladius::ui
             m_configManager->setValue<std::string>(
               "ui", "layoutMode", ui::layoutModeOverrideToString(mode));
             m_configManager->save();
+        }
+    }
+
+    void MainWindow::resetWindowLayout()
+    {
+        // Loading the bundled default layout re-applies it to the live windows, so the reset
+        // takes effect immediately instead of only on the next start.
+        try
+        {
+            auto const resources = cmrc::gladius_resources::get_filesystem();
+            if (resources.exists("src/imgui.ini"))
+            {
+                auto const defaultLayout = resources.open("src/imgui.ini");
+                ImGui::LoadIniSettingsFromMemory(defaultLayout.begin(), defaultLayout.size());
+            }
+        }
+        catch (const std::exception & ex)
+        {
+            std::cerr << "Warning: Failed to load the default window layout: " << ex.what() << "\n";
+        }
+
+        // Write the reset layout to disk right away so a crash or browser close cannot lose it.
+        m_mainView.storeWindowSettings();
+
+        if (m_logger)
+        {
+            m_logger->addEvent({"Window layout reset to defaults", events::Severity::Info});
         }
     }
 

@@ -385,6 +385,9 @@ namespace gladius::ui
 
         /// @brief Layout mode selector inside the settings dialog
         void renderLayoutModeSelector();
+
+        /// @brief Restores the bundled default window layout and persists it immediately
+        void resetWindowLayout();
         bool m_showExportInProgressWarning{false};
         PendingFileOperation m_pendingFileOperation{PendingFileOperation::None};
         std::optional<std::filesystem::path> m_pendingOpenFilename;
