@@ -789,15 +789,17 @@ namespace gladius::agent::bench
         result.cancelled = m_cancellation.isCancelled();
         result.error = sessionResult.error;
         result.modelTurns = sessionResult.requirementsTurns + sessionResult.decompositionTurns
-                            + sessionResult.developTurns
+                            + sessionResult.conceptTurns + sessionResult.developTurns
                             + sessionResult.orchestration.totalModelTurns;
         result.toolCalls = sessionResult.requirementsToolCalls
                            + sessionResult.decompositionToolCalls
+                           + sessionResult.conceptToolCalls
                            + sessionResult.developToolCalls
                            + sessionResult.orchestration.totalToolCalls;
         result.usage = sessionResult.orchestration.totalUsage;
         result.usage.accumulate(sessionResult.requirementsUsage);
         result.usage.accumulate(sessionResult.decompositionUsage);
+        result.usage.accumulate(sessionResult.conceptUsage);
         result.usage.accumulate(sessionResult.developUsage);
         result.emptyTurns = sessionResult.orchestration.emptyTurns;
         result.truncatedTurns = sessionResult.orchestration.truncatedTurns;
@@ -815,6 +817,11 @@ namespace gladius::agent::bench
         if (sessionResult.decompositionTurns > 0)
         {
             result.perRoleTurns["decomposition"] = sessionResult.decompositionTurns;
+        }
+        if (sessionResult.conceptTurns > 0)
+        {
+            result.perRoleTurns["concept"] = sessionResult.conceptTurns;
+            result.perRoleUsage["concept"].accumulate(sessionResult.conceptUsage);
         }
         for (auto const & [role, turns] : sessionResult.orchestration.perRoleTurns)
         {

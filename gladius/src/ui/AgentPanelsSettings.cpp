@@ -85,6 +85,8 @@ namespace gladius::ui
           m_configManager->getValue<bool>("Agent", "hierarchicalSession", true);
         m_useContinuousDevelop =
           m_configManager->getValue<bool>("Agent", "continuousDevelopSession", true);
+        m_useDesignPlan =
+          m_configManager->getValue<bool>("Agent", "designPlanSession", true);
         m_simpleRequestFastPath =
           m_configManager->getValue<bool>("Agent", "simpleRequestFastPath", true);
         std::string const ep =
@@ -378,6 +380,8 @@ namespace gladius::ui
               "Agent", "hierarchicalSession", m_useHierarchicalSession);
             m_configManager->setValue<bool>(
               "Agent", "continuousDevelopSession", m_useContinuousDevelop);
+            m_configManager->setValue<bool>(
+              "Agent", "designPlanSession", m_useDesignPlan);
             m_configManager->setValue<bool>(
               "Agent", "simpleRequestFastPath", m_simpleRequestFastPath);
             m_configManager->setValue<std::string>("Agent", "endpoint", m_endpointBuf);

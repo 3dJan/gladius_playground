@@ -542,6 +542,8 @@ namespace gladius::ui
                   agent::DesignSessionConfig sessionConfig;
                   sessionConfig.autonomy = m_policy.autonomy();
                   sessionConfig.continuousDevelop = m_useContinuousDevelop;
+                  sessionConfig.designPlanMode = m_useDesignPlan ? agent::DesignPlanMode::Full
+                                                                 : agent::DesignPlanMode::Off;
                   sessionConfig.developLimits = runLimits;
                   bool const isAutonomous =
                     m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously;
@@ -588,20 +590,28 @@ namespace gladius::ui
                   runResult.error = sessionResult.error;
                   runResult.modelTurns = sessionResult.requirementsTurns
                                          + sessionResult.decompositionTurns
+                                         + sessionResult.conceptTurns
                                          + sessionResult.developTurns
                                          + sessionResult.orchestration.totalModelTurns;
                   runResult.toolCalls = sessionResult.requirementsToolCalls
                                          + sessionResult.decompositionToolCalls
+                                         + sessionResult.conceptToolCalls
                                          + sessionResult.developToolCalls
                                          + sessionResult.orchestration.totalToolCalls;
                   runResult.usage = sessionResult.orchestration.totalUsage;
                   runResult.usage.accumulate(sessionResult.requirementsUsage);
                   runResult.usage.accumulate(sessionResult.decompositionUsage);
+                  runResult.usage.accumulate(sessionResult.conceptUsage);
                   runResult.usage.accumulate(sessionResult.developUsage);
                   runResult.emptyTurns = sessionResult.orchestration.emptyTurns;
                   runResult.truncatedTurns = sessionResult.orchestration.truncatedTurns;
                   runResult.subAgentRuns = sessionResult.orchestration.subAgentRuns;
                   runResult.redesigns = sessionResult.orchestration.redesigns;
+                  if (sessionResult.conceptTurns > 0)
+                  {
+                      runResult.perRoleTurns["concept"] += sessionResult.conceptTurns;
+                      runResult.perRoleUsage["concept"].accumulate(sessionResult.conceptUsage);
+                  }
                   for (auto const & [role, turns] : sessionResult.orchestration.perRoleTurns)
                   {
                       runResult.perRoleTurns[role] += turns;

@@ -891,7 +891,9 @@ namespace gladius::agent
                   DesignContextSnapshot snap;
                   snap.autonomy = autonomy;
                   snap.supportsVision = m_ctx.supportsVision;
-                  snap.designPhase = design::toString(m_graph.phase());
+                  // A distinct label, not the graph phase: the statistics group turns by this
+                  // value, and the cost of planning must be visible as its own line.
+                  snap.designPhase = "Concept";
                   snap.goalSummary = m_graph.goal();
                   for (auto const & requirement : m_graph.requirements())
                   {

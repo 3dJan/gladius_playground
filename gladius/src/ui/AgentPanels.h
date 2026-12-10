@@ -528,6 +528,8 @@ namespace gladius::ui
         bool m_useHierarchicalSession = true;
         /// @brief Run Requirements + Checklist followed by one continuous Develop loop on main
         bool m_useContinuousDevelop = true;
+        /// @brief Concept plan (recall card, edit gate, stall re-anchor) in the continuous loop
+        bool m_useDesignPlan = true;
         /// @brief Route one-obvious-primitive requests to the monolithic agent
         bool m_simpleRequestFastPath = true;
         agent::AgentEventQueue m_eventQueue;

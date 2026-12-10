@@ -479,6 +479,19 @@ namespace gladius::ui
                                   "continuous Develop & Validate loop on the live main assembly "
                                   "(cache-friendly, no leaf isolation).");
             }
+            if (ImGui::Selectable("Concept plan (recall + re-anchor)",
+                                  m_useDesignPlan,
+                                  ImGuiSelectableFlags_DontClosePopups))
+            {
+                m_useDesignPlan = !m_useDesignPlan;
+                saveSettings();
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("A bounded concept loop writes a design plan first; the plan card "
+                                  "is re-surfaced every turn, geometry edits wait for it, and a "
+                                  "repetition stall re-anchors on the active milestone.");
+            }
             if (ImGui::Selectable("Fast path for simple requests",
                                   m_simpleRequestFastPath,
                                   ImGuiSelectableFlags_DontClosePopups))
