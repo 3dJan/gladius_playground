@@ -207,6 +207,15 @@ namespace gladius::compute
 
     nlohmann::json ResolvedPlaneIntersection::toMetadataJson() const
     {
+        float const halfW = 0.5f * widthMm;
+        float const halfH = 0.5f * heightMm;
+        auto const corner = [&](float const uSign, float const vSign) -> std::array<float, 3>
+        {
+            return {originMm[0] + uSign * halfW * right[0] + vSign * halfH * up[0],
+                    originMm[1] + uSign * halfW * right[1] + vSign * halfH * up[1],
+                    originMm[2] + uSign * halfW * right[2] + vSign * halfH * up[2]};
+        };
+
         return {{"originMm", originMm},
                 {"normal", normal},
                 {"right", right},
@@ -217,7 +226,12 @@ namespace gladius::compute
                 {"widthMm", widthMm},
                 {"heightMm", heightMm},
                 {"mmPerPixel", mmPerPixel},
-                {"gridSpacingMm", gridSpacingMm}};
+                {"gridSpacingMm", gridSpacingMm},
+                {"cornersWorldMm",
+                 {{"topLeft", corner(-1.0f, 1.0f)},
+                  {"topRight", corner(1.0f, 1.0f)},
+                  {"bottomLeft", corner(-1.0f, -1.0f)},
+                  {"bottomRight", corner(1.0f, -1.0f)}}}};
     }
 
     nlohmann::json PlaneIntersectionMetrics::toJson() const

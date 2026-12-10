@@ -549,8 +549,29 @@ namespace gladius::design::tests
 
         // Assert: the image itself still comes back, but the reason for the blank scene rides along
         ASSERT_TRUE(result.value("success", false));
+        EXPECT_TRUE(result.value("emptyBuildVolume", false)) << result.dump();
         EXPECT_NE(result.value("emptySceneNote", "").find("no_levelset"), std::string::npos)
           << result.dump();
+    }
+
+    TEST(InspectPlaneIntersection_BlankDocument, ToolCall_HintsEmptyBuildVolumeAndIncludesCorners)
+    {
+        DocumentHarness harness;
+
+        auto const result = harness.executor.executeSync(
+          "inspect_plane_intersection",
+          {{"preset", "xy"}, {"offsetMm", 250.0}, {"width", 64}, {"height", 64}},
+          harness.cancellation);
+
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_TRUE(result.value("emptyBuildVolume", false)) << result.dump();
+        EXPECT_FALSE(result.value("planeMissesModel", false)) << result.dump();
+        EXPECT_NE(result.value("planeHint", "").find("empty"), std::string::npos)
+          << result.dump();
+        EXPECT_NE(result.value("emptySceneNote", "").find("no_levelset"), std::string::npos)
+          << result.dump();
+        ASSERT_TRUE(result.contains("plane")) << result.dump();
+        EXPECT_TRUE(result["plane"].contains("cornersWorldMm")) << result["plane"].dump();
     }
 
     TEST(SetProgramSnippet_OutOfScopeWithParseError, ToolCall_SurfacesParseErrorInsteadOfHidingIt)

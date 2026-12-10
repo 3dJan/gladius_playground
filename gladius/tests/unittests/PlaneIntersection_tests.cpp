@@ -76,6 +76,21 @@ namespace gladius::compute::tests
         auto const meta = resolved.toMetadataJson();
         EXPECT_EQ(meta["mode"], "distance_field");
         EXPECT_NEAR(meta["mmPerPixel"].get<float>(), resolved.widthMm / 512.0f, 1.0e-5f);
+
+        ASSERT_TRUE(meta.contains("cornersWorldMm"));
+        auto const & corners = meta["cornersWorldMm"];
+        ASSERT_TRUE(corners.contains("topLeft"));
+        ASSERT_TRUE(corners.contains("topRight"));
+        ASSERT_TRUE(corners.contains("bottomLeft"));
+        ASSERT_TRUE(corners.contains("bottomRight"));
+        float const halfW = 0.5f * resolved.widthMm;
+        float const halfH = 0.5f * resolved.heightMm;
+        EXPECT_NEAR(corners["topLeft"][0].get<float>(), resolved.originMm[0] - halfW, 1.0e-4f);
+        EXPECT_NEAR(corners["topLeft"][1].get<float>(), 5.0f, 1.0e-4f);
+        EXPECT_NEAR(corners["topLeft"][2].get<float>(), resolved.originMm[2] + halfH, 1.0e-4f);
+        EXPECT_NEAR(corners["bottomRight"][0].get<float>(), resolved.originMm[0] + halfW, 1.0e-4f);
+        EXPECT_NEAR(corners["bottomRight"][1].get<float>(), 5.0f, 1.0e-4f);
+        EXPECT_NEAR(corners["bottomRight"][2].get<float>(), resolved.originMm[2] - halfH, 1.0e-4f);
     }
 
     TEST(PlaneIntersectionTests, ResolvePlaneIntersection_ArbitraryPlane_NormalizesBasisAndFitsBounds)

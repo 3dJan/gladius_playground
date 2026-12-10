@@ -510,10 +510,21 @@ namespace gladius::design::detail
               if (ctx.document != nullptr)
               {
                   auto const facts = collectRenderabilityFacts(ctx.document);
+                  bool const noSurface =
+                    capture.framing.value("boundsErrorCode", std::string{}) == "no_surface";
                   if (!facts.isRenderable())
                   {
+                      res["emptyBuildVolume"] = true;
                       res["emptySceneNote"] =
                         "The image shows no geometry: " + facts.blockersAsText();
+                  }
+                  else if (noSurface)
+                  {
+                      res["emptyBuildVolume"] = true;
+                      res["emptySceneNote"] =
+                        "The build volume is empty (no surface found). Check that the root shape "
+                        "output is connected, the SDF is negative inside the part, and the "
+                        "geometry lies within the build volume.";
                   }
                   // The capture succeeded even though the extent is not trusted, so say what the
                   // image actually shows: geometry cut off where it leaves the design domain.
@@ -528,7 +539,7 @@ namespace gladius::design::detail
 
         design::registerCoroutineTool(registry,
           {"inspect_plane_intersection",
-           "Render an orthographic plane intersection view of the model (axis-aligned preset 'xy'/'xz'/'yz' with optional offsetMm, or arbitrary originMm + normal) as either a 2D SDF distance field or a shaded cross-section, with mm scale bar, coordinate grid, and scale metadata.",
+           "Render an orthographic plane intersection view of the model (axis-aligned preset 'xy'/'xz'/'yz' with optional offsetMm, or arbitrary originMm + normal) as either a 2D SDF distance field or a shaded cross-section, with mm scale bar, coordinate grid, scale metadata, and world-space image corner coordinates (plane.cornersWorldMm).",
            {{"type", "object"},
             {"properties",
              {{"preset",
@@ -623,6 +634,28 @@ namespace gladius::design::detail
                   auto const renderBounds = framing.bounds;
 
                   auto const resolved = compute::resolvePlaneIntersection(spec, renderBounds);
+                  auto const facts = collectRenderabilityFacts(ctx.document);
+                  if (!facts.isRenderable())
+                  {
+                      std::string const note =
+                        "The build volume is empty (no renderable geometry: "
+                        + facts.blockersAsText()
+                        + "). Do not scan other plane offsets or directions looking for the part; "
+                          "fix the model geometry, root shape connection, or placement first.";
+                      nlohmann::json res = {{"success", true},
+                                            {"plane", resolved.toMetadataJson()},
+                                            {"emptyBuildVolume", true},
+                                            {"emptySceneNote", note},
+                                            {"planeHint", note}};
+                      res.update(framing.toJson());
+                      res["spatialContext"] = spatialContext(*ctx.document);
+                      if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
+                      {
+                          res["boundsWarning"] = failure->toText();
+                      }
+                      (void) attachProgramValidationIfInvalid(ctx.document, res);
+                      co_return res;
+                  }
 #if defined(GLADIUS_ENABLE_WEBGPU)
                   auto image = co_await compute::driveAsyncTask(
                     ctx.document->createThumbnailPngAsync(
@@ -664,6 +697,19 @@ namespace gladius::design::detail
                   {
                       res["boundsWarning"] = failure->toText();
                   }
+                  bool const noSurface =
+                    framing.failure.has_value() && framing.failure->errorCode == "no_surface";
+                  if (noSurface)
+                  {
+                      std::string const note =
+                        "The build volume is empty (no surface found inside the sampled region). "
+                        "Do not scan other plane offsets or directions looking for the part; "
+                        "fix the model geometry, root shape connection, or placement first.";
+                      res["emptyBuildVolume"] = true;
+                      res["emptySceneNote"] = note;
+                      res["planeHint"] = note;
+                  }
+                  else
                   {
                       // A preset with an explicit offset can resolve to a plane that misses the
                       // model entirely; the empty slice then reads as "the model is broken".
