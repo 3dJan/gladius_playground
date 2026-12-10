@@ -1173,10 +1173,8 @@ namespace gladius::design::detail
         return nlohmann::json{
           {"success", false},
           {"error",
-           "No design plan exists yet. Call create_design_plan before editing geometry: state the "
-           "intent, 3-6 milestones with an observable done-when each, at least one invariant, and "
-           "the approaches you reject. Then activate the first milestone with "
-           "update_design_plan."}};
+           "No design plan exists yet. Call create_design_plan first with your intent and 1-6 "
+           "short steps (title + doneWhen). Step 1 activates automatically."}};
     }
 
     void notifyDesignStateChanged(DesignToolContext & ctx,

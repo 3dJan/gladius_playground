@@ -14,25 +14,16 @@ namespace gladius::design::detail
         {
         registry.registerSyncTool(
           {"create_design_plan",
-           "Create the structured concept plan you work through: intent, 3-6 ordered milestones "
-           "with an observable done-when, invariants and rejected approaches. Required before the "
-           "first geometry edit. Example milestone: {\"title\": \"body shell\", \"doneWhen\": "
-           "\"x/y/z spans 20-28/7-14/28-36 mm and the underside cavity passes fill_fraction\", "
-           "\"addressesRequirements\": [\"req1\"], \"verification\": [\"check_printability\", "
-           "\"wall thickness >= 1.2 mm\"]}.",
+           "Create a short design plan before the first geometry edit: intent and 1-6 ordered "
+           "steps (title + measurable doneWhen). Step 1 activates automatically.",
            {{"type", "object"},
             {"required", {"intent", "milestones"}},
             {"properties",
-             {{"intent", {{"type", "string"}, {"description", "Restated goal and user-visible result."}}},
+             {{"intent", {{"type", "string"}, {"description", "Short statement of the goal."}}},
               {"invariants",
                {{"type", "array"},
                 {"items", {{"type", "string"}}},
-                {"description", "What must stay true: bounds, symmetry, mating dimensions, wall thickness."}}},
-              {"architectureNotes",
-               {{"type", "array"},
-                {"items", {{"type", "string"}}},
-                {"description", "Parts, rough placement, interfaces, one-function-vs-many decisions."}}},
-              {"openQuestions", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                {"description", "Optional constraints to preserve (bounds, symmetry, wall thickness)."}}},
               {"milestones",
                {{"type", "array"},
                 {"minItems", 1},
@@ -45,18 +36,7 @@ namespace gladius::design::detail
                     {"doneWhen",
                      {{"type", "string"},
                       {"description",
-                       "Observable proof, not an intention: a measured span, a gate verdict, a "
-                       "visible feature in the viewport."}}},
-                    {"addressesRequirements",
-                     {{"type", "array"}, {"items", {{"type", "string"}}}}},
-                    {"verification",
-                     {{"type", "array"},
-                      {"items", {{"type", "string"}}},
-                      {"description",
-                       "Checklist entry labels or kinds (geometry, manufacturing, renderability, "
-                       "interface, dimensions, domain_bounds, visual) or deterministic tool names "
-                       "that can verify it, e.g. check_printability, get_bounding_box, "
-                       "inspect_plane_intersection, measure_thickness, validate_program_snippet."}}}}}}}}},
+                       "Observable proof (e.g. a measured span, gate verdict, or visible feature)."}}}}}}}}},
               {"rejectedApproaches",
                {{"type", "array"},
                 {"items",
@@ -119,8 +99,8 @@ namespace gladius::design::detail
               return {{"success", true},
                       {"milestoneIds", std::move(ids)},
                       {"next",
-                       "Activate the first milestone with update_design_plan "
-                       "(action activate_milestone), then work on it."},
+                       "Step m1 is active. Work on it, then call update_design_plan "
+                       "(action complete_milestone) with what you observed."},
                       {"card", plan.summarizeCard()}};
           });
 
@@ -144,10 +124,9 @@ namespace gladius::design::detail
 
         registry.registerSyncTool(
           {"update_design_plan",
-           "Amend the design plan. activate_milestone starts one step (the previous active one "
-           "returns to pending). complete_milestone needs evidence. block_milestone needs a reason. "
-           "add_rejected_approach records a path that must not be retried. revise logs a plan change "
-           "with its reason.",
+           "Update the design plan. complete_milestone records evidence and automatically activates "
+           "the next pending step. activate_milestone switches steps. block_milestone needs a "
+           "reason. add_rejected_approach records a failed path. revise logs a plan change.",
            {{"type", "object"},
             {"required", {"action"}},
             {"properties",

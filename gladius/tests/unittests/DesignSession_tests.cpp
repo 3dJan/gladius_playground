@@ -955,9 +955,9 @@ namespace gladius::agent::tests
         EXPECT_EQ(harness.graph.phase(), design::DesignPhase::Complete);
     }
 
-    TEST(DesignSession_ContinuousDevelop, ConceptPhase_CreatesPlanBeforeDevelop)
+    TEST(DesignSession_ContinuousDevelop, PlanCreatedInSingleLoop_ActivatesFirstStepAndSurfacesCard)
     {
-        // Arrange: requirements are pre-seeded, so the run is concept then develop only
+        // Arrange: single-loop continuous develop with lightweight create_design_plan
         auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
         Document targetDoc(logger);
         ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
@@ -965,40 +965,26 @@ namespace gladius::agent::tests
         design::DesignToolContext ctx{
           harness.graph, harness.catalogue, harness.transactions, harness.checkpoints, &targetDoc};
         ctx.todos = &harness.todos;
-        auto const requirementId =
-          harness.graph.addRequirement("Radius 5 mm sphere", "functional", true);
-        harness.todos.addItem(
-          "Verify",
-          "Check geometry",
-          {design::ChecklistEntry{.label = "Model is renderable",
-                                  .kind = design::ChecklistKind::Renderability}});
 
-        struct ConceptProvider final : IAiProvider
+        struct PlanProvider final : IAiProvider
         {
-            design::DesignGraph & graph;
-            std::string requirementId;
             bool & sawPlanCard;
-            int conceptStep = 0;
+            int step = 0;
 
-            ConceptProvider(design::DesignGraph & graphArg,
-                            std::string requirementIdArg,
-                            bool & sawPlanCardArg)
-              : graph(graphArg)
-              , requirementId(std::move(requirementIdArg))
-              , sawPlanCard(sawPlanCardArg)
+            explicit PlanProvider(bool & sawPlanCardArg)
+              : sawPlanCard(sawPlanCardArg)
             {
             }
 
             std::string name() const override
             {
-                return "concept-mock";
+                return "simple-plan-mock";
             }
 
             coro::task<CompletionResponse> complete(CompletionRequest const & req,
                                                     TextDeltaCallback,
                                                     io::CancellationToken const &) override
             {
-                bool developSeen = false;
                 std::string allText;
                 for (auto const & message : req.messages)
                 {
@@ -1011,47 +997,26 @@ namespace gladius::agent::tests
                         }
                     }
                 }
-                developSeen = allText.find("PHASE: DEVELOP & VALIDATE") != std::string::npos;
-                if (developSeen)
+                if (step == 0)
                 {
-                    sawPlanCard = allText.find("DESIGN PLAN") != std::string::npos;
-                    co_return CompletionResponse{
-                      "Finish",
-                      {ToolCall{"f1", "finish_design", nlohmann::json::object()}},
-                      "tool_calls",
-                      true,
-                      ""};
-                }
-                if (conceptStep == 0)
-                {
-                    ++conceptStep;
-                    nlohmann::json milestones = nlohmann::json::array();
-                    for (int i = 1; i <= 3; ++i)
-                    {
-                        milestones.push_back(
-                          {{"title", "Step " + std::to_string(i)},
-                           {"doneWhen", "observable check " + std::to_string(i)},
-                           {"addressesRequirements", i == 1 ? nlohmann::json::array({requirementId})
-                                                           : nlohmann::json::array()},
-                           {"verification", nlohmann::json::array({"Model is renderable"})}});
-                    }
+                    ++step;
+                    nlohmann::json milestones = nlohmann::json::array({
+                      {{"title", "Sphere body"}, {"doneWhen", "radius 5 mm in bounds"}}});
                     co_return CompletionResponse{
                       "Plan",
                       {ToolCall{"p1",
                                 "create_design_plan",
                                 {{"intent", "A 5 mm sphere."},
-                                 {"invariants", nlohmann::json::array({"stays in bounds"})},
                                  {"milestones", std::move(milestones)}}}},
                       "tool_calls",
                       true,
                       ""};
                 }
-                ++conceptStep;
+                sawPlanCard = allText.find("DESIGN PLAN (active step 1/1") != std::string::npos
+                              || allText.find("DESIGN PLAN") != std::string::npos;
                 co_return CompletionResponse{
-                  "Activate",
-                  {ToolCall{"p2", "update_design_plan",
-                            {{"action", "activate_milestone"}, {"milestoneId", "m1"}}},
-                   ToolCall{"p3", "report_subtask", {{"summary", "Plan ready"}}}},
+                  "Finish",
+                  {ToolCall{"f1", "finish_design", nlohmann::json::object()}},
                   "tool_calls",
                   true,
                   ""};
@@ -1060,11 +1025,8 @@ namespace gladius::agent::tests
 
         bool sawPlanCard = false;
         DesignSession session(ctx, harness.graph, harness.todos, &targetDoc);
-        session.setProviderFactory(
-          [&]() -> std::unique_ptr<IAiProvider> {
-              return std::make_unique<ConceptProvider>(
-                harness.graph, requirementId, sawPlanCard);
-          });
+        session.setProviderFactory([&]() -> std::unique_ptr<IAiProvider>
+                                   { return std::make_unique<PlanProvider>(sawPlanCard); });
 
         DesignSessionConfig config;
         config.runRequirements = false;
@@ -1072,112 +1034,16 @@ namespace gladius::agent::tests
         config.developLimits.maxModelTurns = 4;
 
         // Act
-        trace::AgentTraceRecorder traceRecorder;
-        auto const result =
-          session.run("Design a 5mm sphere", config, io::CancellationToken{}, &traceRecorder);
+        auto const result = session.run("Design a 5mm sphere", config, io::CancellationToken{});
 
-        // Assert: the plan was written by the concept loop, not derived, and develop saw it
+        // Assert: plan was created in 1 call with step 1 auto-activated and surfaced in develop
         EXPECT_TRUE(result.completed) << result.error;
         EXPECT_TRUE(result.planCreated);
         EXPECT_FALSE(result.planDerivedByHarness);
-        EXPECT_EQ(result.conceptTurns, 2u);
-        EXPECT_EQ(harness.graph.plan().milestones().size(), 3u);
+        EXPECT_EQ(result.conceptTurns, 0u);
+        ASSERT_EQ(harness.graph.plan().milestones().size(), 1u);
+        ASSERT_NE(harness.graph.plan().activeMilestone(), nullptr);
+        EXPECT_EQ(harness.graph.plan().activeMilestone()->id, "m1");
         EXPECT_TRUE(sawPlanCard);
-
-        // Assert: the trace carries a concept phase and the full plan, with no failure notes
-        auto const & records = traceRecorder.records();
-        EXPECT_EQ(findTraceRecord(records, "phase").value("name", std::string{}), "concept");
-        EXPECT_FALSE(findTraceRecord(records, "concept_phase_incomplete").is_object());
-        auto const planNote = findTraceRecord(records, "design_plan");
-        ASSERT_FALSE(planNote.is_object());
-        EXPECT_FALSE(planNote.value("derivedByHarness", true));
-        EXPECT_TRUE(planNote.value("planCreated", false));
-        EXPECT_EQ(planNote["plan"]["intent"], "A 5 mm sphere.");
-        EXPECT_EQ(planNote["plan"]["milestones"].size(), 3u);
-        EXPECT_FALSE(findTraceRecord(records, "concept_plan_gate_failed").is_object());
-    }
-
-    TEST(DesignSession_ContinuousDevelop, ConceptPhaseFails_DerivesPlanAndContinues)
-    {
-        // Arrange: a concept loop that never writes a plan
-        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
-        Document targetDoc(logger);
-        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
-        SessionHarness harness;
-        design::DesignToolContext ctx{
-          harness.graph, harness.catalogue, harness.transactions, harness.checkpoints, &targetDoc};
-        ctx.todos = &harness.todos;
-
-        struct StuckConceptProvider final : IAiProvider
-        {
-            std::string name() const override
-            {
-                return "stuck-concept-mock";
-            }
-
-            coro::task<CompletionResponse> complete(CompletionRequest const & req,
-                                                    TextDeltaCallback,
-                                                    io::CancellationToken const &) override
-            {
-                std::string allText;
-                for (auto const & message : req.messages)
-                {
-                    for (auto const & part : message.parts)
-                    {
-                        if (auto const * text = std::get_if<TextContent>(&part))
-                        {
-                            allText += text->text;
-                        }
-                    }
-                }
-                if (allText.find("PHASE: DEVELOP & VALIDATE") != std::string::npos)
-                {
-                    co_return CompletionResponse{
-                      "Finish",
-                      {ToolCall{"f1", "finish_design", nlohmann::json::object()}},
-                      "tool_calls",
-                      true,
-                      ""};
-                }
-                co_return CompletionResponse{
-                  "Look",
-                  {ToolCall{"s1", "get_model_summary", nlohmann::json::object()}},
-                  "tool_calls",
-                  true,
-                  ""};
-            }
-        };
-
-        DesignSession session(ctx, harness.graph, harness.todos, &targetDoc);
-        session.setProviderFactory([]() -> std::unique_ptr<IAiProvider>
-                                   { return std::make_unique<StuckConceptProvider>(); });
-
-        DesignSessionConfig config;
-        config.runRequirements = false;
-        config.continuousDevelop = true;
-        config.conceptLimits.maxModelTurns = 1;
-        config.developLimits.maxModelTurns = 4;
-
-        // Act
-        trace::AgentTraceRecorder traceRecorder;
-        auto const result =
-          session.run("Design a 5mm sphere", config, io::CancellationToken{}, &traceRecorder);
-
-        // Assert: planning never fails the run; the derived plan still anchors develop
-        EXPECT_TRUE(result.completed) << result.error;
-        EXPECT_FALSE(result.planCreated);
-        EXPECT_TRUE(result.planDerivedByHarness);
-        EXPECT_GE(harness.graph.plan().milestones().size(), 3u);
-
-        // Assert: the trace explains the failure: an incomplete concept note, the gate gap,
-        // and the harness-derived plan with its milestones
-        auto const & records = traceRecorder.records();
-        EXPECT_EQ(findTraceRecord(records, "phase").value("name", std::string{}), "concept");
-        EXPECT_FALSE(findTraceRecord(records, "concept_phase_incomplete").is_null());
-        auto const gateNote = findTraceRecord(records, "concept_plan_gate_failed");
-        ASSERT_FALSE(gateNote.is_null());
-        EXPECT_FALSE(gateNote.value("gate", std::string{}).empty());
-        EXPECT_TRUE(findTraceRecord(records, "design_plan").value("derivedByHarness", false));
-        EXPECT_GT(findTraceRecord(records, "design_plan")["plan"]["milestones"].size(), 0u);
     }
 } // namespace gladius::agent::tests

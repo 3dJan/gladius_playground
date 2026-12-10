@@ -1086,7 +1086,6 @@ namespace gladius::agent
             Conversation & conversation =
               m_sharedRunConversation != nullptr ? *m_sharedRunConversation : localConversation;
             bool const planEnabled = config.designPlanMode != DesignPlanMode::Off;
-
             struct PlanSurfaceGuard
             {
                 design::DesignToolContext & ctx;
@@ -1097,32 +1096,6 @@ namespace gladius::agent
                 }
             } const planSurfaceGuard{m_ctx, m_ctx.designPlanEnabled};
             m_ctx.designPlanEnabled = planEnabled;
-
-            if (planEnabled)
-            {
-                m_graph.setPhase(design::DesignPhase::BuildSystemConcepts);
-                std::int64_t const conceptMark = trace != nullptr ? trace->mark() : 0;
-                auto const conceptOutcome = runConceptPhase(userRequest,
-                                                            conversation,
-                                                            config.conceptLimits,
-                                                            config.autonomy,
-                                                            cancellation,
-                                                            trace);
-                session.conceptTurns = conceptOutcome.modelTurns;
-                session.conceptToolCalls = conceptOutcome.toolCalls;
-                session.conceptUsage = conceptOutcome.usage;
-                session.planCreated = !m_graph.plan().empty();
-                auto const conceptGateError = designPlanGate(m_graph, m_todos);
-                if (!conceptGateError.empty())
-                {
-                    // The run never fails because of planning: a derived plan still anchors the
-                    // loop, it is just marked as harness-made so the trace explains its shape.
-                    derivePlanFromRequirements(m_graph, m_todos);
-                    session.planDerivedByHarness = m_graph.plan().derivedByHarness();
-                }
-                recordConceptTrace(trace, conceptMark, conceptOutcome, session, conceptGateError,
-                                   m_graph);
-            }
 
             m_graph.setPhase(design::DesignPhase::DevelopComponents);
             auto provider = m_providerFactory ? m_providerFactory() : nullptr;
@@ -1166,11 +1139,12 @@ namespace gladius::agent
                       "checklist match the request.";
             if (planEnabled)
             {
-                prompt << "\nA DESIGN PLAN is active (see CURRENT STATE). Work one active milestone "
-                          "at a time: make the change, verify it with the milestone's verification "
-                          "anchor, record the evidence with update_design_plan (complete_milestone), "
-                          "then activate the next milestone. If a path fails, record it with "
-                          "add_rejected_approach and revise the plan instead of retrying it.";
+                prompt << "\nBefore your first geometry edit, call `create_design_plan` with your "
+                          "goal and 1-6 short steps (each with title and measurable doneWhen). "
+                          "Step 1 activates automatically; as you finish each step, call "
+                          "`update_design_plan` (complete_milestone) with what you observed. If an "
+                          "approach fails, record it with add_rejected_approach instead of retrying "
+                          "it.";
             }
             conversation.appendUserText(prompt.str());
 
@@ -1271,6 +1245,8 @@ namespace gladius::agent
                 (void) m_ctx.transactions.commitEdit(*m_targetDocument->getAssembly());
             }
 
+            session.planCreated = !m_graph.plan().empty();
+            session.planDerivedByHarness = m_graph.plan().derivedByHarness();
             session.developTurns = devResult.modelTurns;
             session.developToolCalls = devResult.toolCalls;
             session.developUsage = devResult.usage;

@@ -199,6 +199,10 @@ namespace gladius::design
         {
             candidate.m_milestones[i].id = "m" + std::to_string(i + 1);
         }
+        if (candidate.activeMilestone() == nullptr && !candidate.m_milestones.empty())
+        {
+            candidate.m_milestones[0].status = MilestoneStatus::Active;
+        }
 
         std::string const error = candidate.validate();
         if (!error.empty())
@@ -282,6 +286,24 @@ namespace gladius::design
         }
         it->status = MilestoneStatus::Done;
         it->evidence = trim(std::move(evidence));
+        if (activeMilestone() == nullptr)
+        {
+            auto nextIt = std::find_if(std::next(it),
+                                       m_milestones.end(),
+                                       [](PlanMilestone const & milestone)
+                                       { return milestone.status == MilestoneStatus::Pending; });
+            if (nextIt == m_milestones.end())
+            {
+                nextIt = std::find_if(m_milestones.begin(),
+                                      it,
+                                      [](PlanMilestone const & milestone)
+                                      { return milestone.status == MilestoneStatus::Pending; });
+            }
+            if (nextIt != it && nextIt != m_milestones.end())
+            {
+                nextIt->status = MilestoneStatus::Active;
+            }
+        }
         return true;
     }
 

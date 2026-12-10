@@ -68,6 +68,8 @@ namespace gladius::design::tests
         EXPECT_EQ(plan.milestones()[0].id, "m1");
         EXPECT_EQ(plan.milestones()[1].id, "m2");
         EXPECT_EQ(plan.milestones()[2].id, "m3");
+        ASSERT_NE(plan.activeMilestone(), nullptr);
+        EXPECT_EQ(plan.activeMilestone()->id, "m1");
         EXPECT_TRUE(plan.validate().empty());
     }
 
@@ -106,7 +108,6 @@ namespace gladius::design::tests
     {
         // Arrange
         auto plan = makePlan();
-        ASSERT_TRUE(plan.activateMilestone("m1"));
 
         // Act
         ASSERT_TRUE(plan.completeMilestone("m1", "measured 24/10/32 mm"));
@@ -115,7 +116,8 @@ namespace gladius::design::tests
         EXPECT_EQ(plan.findMilestone("m1")->status, MilestoneStatus::Done);
         EXPECT_EQ(plan.findMilestone("m1")->evidence, "measured 24/10/32 mm");
         EXPECT_EQ(plan.doneCount(), 1u);
-        EXPECT_EQ(plan.activeMilestone(), nullptr);
+        ASSERT_NE(plan.activeMilestone(), nullptr);
+        EXPECT_EQ(plan.activeMilestone()->id, "m2");
     }
 
     TEST(DesignPlan, AddRejectedApproach_SameApproachTwice_Rejects)
@@ -220,7 +222,8 @@ namespace gladius::design::tests
     TEST(DesignPlan, SummarizeReanchor_WithoutActiveMilestone_AsksToActivateOne)
     {
         // Arrange
-        auto const plan = makePlan();
+        auto plan = makePlan();
+        ASSERT_TRUE(plan.blockMilestone("m1", "waiting on constraint"));
 
         // Act
         auto const reanchor = plan.summarizeReanchor();
