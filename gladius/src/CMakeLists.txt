@@ -349,6 +349,21 @@ target_precompile_headers(${BINARY}_lib_mcp PRIVATE ${GLADIUS_CORE_PCH_HEADERS})
 # is compiled with its own /Fd path.
 target_precompile_headers(${BINARY} PRIVATE ${GLADIUS_CORE_PCH_HEADERS})
 
+# A PCH is only valid while its input headers are unchanged. vcpkg rewrites its
+# headers on every reinstall, which bumps their mtime without changing bytes, so
+# Clang's default mtime-based validation rejects an otherwise good PCH (and a
+# compile launcher such as buildcache can hand back a PCH built before that
+# reinstall). Comparing content instead of mtime keeps the PCH usable in both
+# cases and lets every Clang-based platform share one cache.
+if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(GLADIUS_PCH_COMPILE_OPTIONS -fpch-validate-input-files-content)
+else()
+    set(GLADIUS_PCH_COMPILE_OPTIONS)
+endif()
+foreach(target ${BINARY}_lib ${BINARY}_lib_mcp ${BINARY})
+    target_compile_options(${target} PRIVATE ${GLADIUS_PCH_COMPILE_OPTIONS})
+endforeach()
+
 # Enable AVX2 SIMD instructions only for x86 targets.
 # PUBLIC so consumers (tests, etc.) see the same Eigen alignment as the library,
 # avoiding ODR violations from mismatched struct layouts.
@@ -415,6 +430,7 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(gladiusmcp PUBLIC ${BINARY}_lib_mcp ${DEPENDENCIES_MCP})
     add_dependencies(gladiusmcp ${BINARY}_lib_mcp)
     target_precompile_headers(gladiusmcp PRIVATE ${GLADIUS_MCP_PCH_HEADERS})
+    target_compile_options(gladiusmcp PRIVATE ${GLADIUS_PCH_COMPILE_OPTIONS})
     if (NOT WIN32 AND GLADIUS_TARGET_IS_X86)
         target_compile_options(gladiusmcp PRIVATE -mavx2 -mfma)
     endif()
