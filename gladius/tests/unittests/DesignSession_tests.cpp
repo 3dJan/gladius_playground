@@ -43,6 +43,20 @@ namespace gladius::agent::tests
             }
         };
 
+        /// @brief First trace record of the given type, empty object when none exists
+        nlohmann::json findTraceRecord(std::vector<nlohmann::json> const & records,
+                                       std::string const & type)
+        {
+            for (auto const & record : records)
+            {
+                if (record.value("type", std::string{}) == type)
+                {
+                    return record;
+                }
+            }
+            return {};
+        }
+
         /// @brief Adds a requirement and one acceptance checklist entry
         void addRequirementsWithChecklist(SessionHarness & harness)
         {
@@ -1058,7 +1072,9 @@ namespace gladius::agent::tests
         config.developLimits.maxModelTurns = 4;
 
         // Act
-        auto const result = session.run("Design a 5mm sphere", config, io::CancellationToken{});
+        trace::AgentTraceRecorder traceRecorder;
+        auto const result =
+          session.run("Design a 5mm sphere", config, io::CancellationToken{}, &traceRecorder);
 
         // Assert: the plan was written by the concept loop, not derived, and develop saw it
         EXPECT_TRUE(result.completed) << result.error;
@@ -1067,6 +1083,18 @@ namespace gladius::agent::tests
         EXPECT_EQ(result.conceptTurns, 2u);
         EXPECT_EQ(harness.graph.plan().milestones().size(), 3u);
         EXPECT_TRUE(sawPlanCard);
+
+        // Assert: the trace carries a concept phase and the full plan, with no failure notes
+        auto const & records = traceRecorder.records();
+        EXPECT_EQ(findTraceRecord(records, "phase").value("name", std::string{}), "concept");
+        EXPECT_FALSE(findTraceRecord(records, "concept_phase_incomplete").is_object());
+        auto const planNote = findTraceRecord(records, "design_plan");
+        ASSERT_FALSE(planNote.is_object());
+        EXPECT_FALSE(planNote.value("derivedByHarness", true));
+        EXPECT_TRUE(planNote.value("planCreated", false));
+        EXPECT_EQ(planNote["plan"]["intent"], "A 5 mm sphere.");
+        EXPECT_EQ(planNote["plan"]["milestones"].size(), 3u);
+        EXPECT_FALSE(findTraceRecord(records, "concept_plan_gate_failed").is_object());
     }
 
     TEST(DesignSession_ContinuousDevelop, ConceptPhaseFails_DerivesPlanAndContinues)
@@ -1131,12 +1159,25 @@ namespace gladius::agent::tests
         config.developLimits.maxModelTurns = 4;
 
         // Act
-        auto const result = session.run("Design a 5mm sphere", config, io::CancellationToken{});
+        trace::AgentTraceRecorder traceRecorder;
+        auto const result =
+          session.run("Design a 5mm sphere", config, io::CancellationToken{}, &traceRecorder);
 
         // Assert: planning never fails the run; the derived plan still anchors develop
         EXPECT_TRUE(result.completed) << result.error;
         EXPECT_FALSE(result.planCreated);
         EXPECT_TRUE(result.planDerivedByHarness);
         EXPECT_GE(harness.graph.plan().milestones().size(), 3u);
+
+        // Assert: the trace explains the failure: an incomplete concept note, the gate gap,
+        // and the harness-derived plan with its milestones
+        auto const & records = traceRecorder.records();
+        EXPECT_EQ(findTraceRecord(records, "phase").value("name", std::string{}), "concept");
+        EXPECT_FALSE(findTraceRecord(records, "concept_phase_incomplete").is_null());
+        auto const gateNote = findTraceRecord(records, "concept_plan_gate_failed");
+        ASSERT_FALSE(gateNote.is_null());
+        EXPECT_FALSE(gateNote.value("gate", std::string{}).empty());
+        EXPECT_TRUE(findTraceRecord(records, "design_plan").value("derivedByHarness", false));
+        EXPECT_GT(findTraceRecord(records, "design_plan")["plan"]["milestones"].size(), 0u);
     }
 } // namespace gladius::agent::tests
