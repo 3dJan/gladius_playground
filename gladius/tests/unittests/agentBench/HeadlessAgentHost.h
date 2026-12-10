@@ -114,6 +114,8 @@ namespace gladius::agent::bench
         int maxViewportReviews = 0;
         /// @brief Execution topology: "single", "fastpath", "continuous", "hierarchical", or "auto"
         std::string topology = "single";
+        /// @brief Concept plan arm for the continuous topology: "off", "card" or "full"
+        std::string designPlan = "full";
         /// @brief Write the full request payload of every turn into the trace
         /// @details Without it, prompt-prefix changes are invisible: the cache counters say only
         ///          whether the endpoint hit, not which byte of the request moved.

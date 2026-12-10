@@ -59,6 +59,16 @@ namespace gladius::agent::bench
         std::size_t integrationGateFailures = 0;
         /// @brief Topology that the host actually executed
         std::string effectiveTopology = "single";
+        /// @brief Repetition stalls escalated to the stronger model, and whether one survived
+        std::size_t stallEscalations = 0;
+        bool stallBlocked = false;
+        /// @brief Concept plan shape at the end of the run
+        bool planCreated = false;
+        bool planDerivedByHarness = false;
+        std::size_t planMilestonesDone = 0;
+        std::size_t planMilestonesTotal = 0;
+        std::size_t planRevisions = 0;
+        std::size_t planRejectedApproaches = 0;
         std::map<std::string, std::size_t> perRoleTurns;
         std::map<std::string, TokenUsage> perRoleUsage;
         std::size_t checklistEntriesTotal = 0;

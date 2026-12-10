@@ -21,7 +21,11 @@ namespace gladius::agent
         std::string renderabilitySummary;
         /// @brief One line on bounds that are not authoritative, empty when the extent is trusted
         std::string renderWarningSummary;
+        /// @brief Warning when a configured execution budget is nearly exhausted; empty when unlimited or plenty remains
+        std::string budgetWarningSummary;
         std::string requirementsSummary;
+        /// @brief Active milestone, done-when, invariants and rejected approaches; empty without a plan
+        std::string designPlanSummary;
         std::string requirementChangesSummary;
         std::string existingModelSummary;
         std::string designGraphSummary;
@@ -70,6 +74,7 @@ namespace gladius::agent
         ProductOwner,  ///< Scrum owner: reviews an iteration and decides what happens next
         Librarian,     ///< Library scout: selects and imports reusable items before components run
         Integrator,    ///< Integration agent: wires frozen component functions into the root main
+        Concept,       ///< Concept planner: grounds the request and writes the design plan
     };
 
     /// @brief Stable lowercase name of an agent role (trace/event field)

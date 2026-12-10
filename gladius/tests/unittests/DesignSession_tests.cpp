@@ -53,6 +53,33 @@ namespace gladius::agent::tests
             (void) harness.todos.addItem("Acceptance", "checklist", {entry});
         }
 
+        /// @brief Writes a three-milestone plan; returns why it failed, empty on success
+        std::string addPlan(SessionHarness & harness,
+                            std::vector<std::string> const & requirementIds,
+                            std::vector<std::string> const & verification = {"check_printability"})
+        {
+            std::vector<design::PlanMilestone> milestones(3);
+            for (std::size_t i = 0; i < milestones.size(); ++i)
+            {
+                milestones[i].title = "Step " + std::to_string(i + 1);
+                milestones[i].doneWhen = "observable check " + std::to_string(i + 1);
+                milestones[i].verification = verification;
+            }
+            for (std::size_t i = 0; i < requirementIds.size(); ++i)
+            {
+                milestones[i % milestones.size()].addressesRequirements.push_back(
+                  requirementIds[i]);
+            }
+            std::string reason;
+            if (!harness.graph.plan().create(
+                  "Build the requested part.", {"stays in bounds"}, {}, milestones, {}, {}, &reason))
+            {
+                return reason;
+            }
+            (void) harness.graph.plan().activateMilestone("m1");
+            return {};
+        }
+
         /// @brief Adds one leaf that satisfies the decomposition gate
         std::string addReadyLeaf(SessionHarness & harness)
         {
@@ -123,6 +150,95 @@ namespace gladius::agent::tests
 
         // Assert
         EXPECT_NE(error.find("checklist"), std::string::npos);
+    }
+
+    TEST(DesignSession_DesignPlanGate, EmptyPlan_IsRejected)
+    {
+        // Arrange
+        SessionHarness harness;
+
+        // Act
+        auto const error = designPlanGate(harness.graph, harness.todos);
+
+        // Assert
+        EXPECT_NE(error.find("create_design_plan"), std::string::npos) << error;
+    }
+
+    TEST(DesignSession_DesignPlanGate, CompletePlan_IsAccepted)
+    {
+        // Arrange
+        SessionHarness harness;
+        auto const requirementId =
+          harness.graph.addRequirement("Envelope <= 100 mm", "geometry", true);
+        ASSERT_TRUE(addPlan(harness, {requirementId}).empty());
+
+        // Act
+        auto const error = designPlanGate(harness.graph, harness.todos);
+
+        // Assert
+        EXPECT_TRUE(error.empty()) << error;
+    }
+
+    TEST(DesignSession_DesignPlanGate, MandatoryRequirementNotAddressed_IsRejected)
+    {
+        // Arrange
+        SessionHarness harness;
+        auto const requirementId =
+          harness.graph.addRequirement("Envelope <= 100 mm", "geometry", true);
+        ASSERT_TRUE(addPlan(harness, {}).empty());
+
+        // Act
+        auto const error = designPlanGate(harness.graph, harness.todos);
+
+        // Assert
+        EXPECT_NE(error.find(requirementId), std::string::npos) << error;
+        EXPECT_NE(error.find("addressesRequirements"), std::string::npos) << error;
+    }
+
+    TEST(DesignSession_DesignPlanGate, UnresolvableVerificationAnchor_IsRejected)
+    {
+        // Arrange
+        SessionHarness harness;
+        auto const requirementId =
+          harness.graph.addRequirement("Envelope <= 100 mm", "geometry", true);
+        ASSERT_TRUE(addPlan(harness, {requirementId}, {"looks about right"}).empty());
+
+        // Act
+        auto const error = designPlanGate(harness.graph, harness.todos);
+
+        // Assert
+        EXPECT_NE(error.find("looks about right"), std::string::npos) << error;
+        EXPECT_NE(error.find("check_printability"), std::string::npos) << error;
+    }
+
+    TEST(DesignSession_DesignPlanGate, ChecklistLabel_ResolvesAsVerificationAnchor)
+    {
+        // Arrange
+        SessionHarness harness;
+        addRequirementsWithChecklist(harness);
+        auto const requirementId = harness.graph.requirements().front().id;
+        ASSERT_TRUE(addPlan(harness, {requirementId}, {"bounding box within 100 mm"}).empty());
+
+        // Act
+        auto const error = designPlanGate(harness.graph, harness.todos);
+
+        // Assert
+        EXPECT_TRUE(error.empty()) << error;
+    }
+
+    TEST(DesignSession_DesignPlanGate, ChecklistKind_ResolvesAsVerificationAnchor)
+    {
+        // Arrange: "geometry" is the kind of the checklist entry, a natural anchor to write
+        SessionHarness harness;
+        addRequirementsWithChecklist(harness);
+        auto const requirementId = harness.graph.requirements().front().id;
+        ASSERT_TRUE(addPlan(harness, {requirementId}, {"geometry"}).empty());
+
+        // Act
+        auto const error = designPlanGate(harness.graph, harness.todos);
+
+        // Assert
+        EXPECT_TRUE(error.empty()) << error;
     }
 
     TEST(DesignSession_DecompositionGate, LeafWithoutContract_ReportsEveryGap)
@@ -413,6 +529,7 @@ namespace gladius::agent::tests
           []() -> std::unique_ptr<IAiProvider> { return std::make_unique<CyclingProvider>(); });
 
         DesignSessionConfig config;
+        config.autonomy = AutonomyLevel::AskAtMajorDecisions;
         config.requirementsLimits.maxToolCalls = 2;
         config.runDecomposition = false;
         config.runComponents = false;
@@ -754,6 +871,7 @@ namespace gladius::agent::tests
 
         DesignSessionConfig config;
         config.continuousDevelop = true;
+        config.designPlanMode = DesignPlanMode::Off;
         config.developLimits.maxModelTurns = 8;
 
         // Act
@@ -809,15 +927,216 @@ namespace gladius::agent::tests
         DesignSessionConfig config;
         config.runRequirements = false;
         config.continuousDevelop = true;
+        config.designPlanMode = DesignPlanMode::Off;
         config.finishAtEnd = true;
         config.developLimits.maxModelTurns = 1;
 
         // Act
         auto const result = session.run("Design a 5mm sphere", config, io::CancellationToken{});
 
-        // Assert: finishAtEnd ran finish_design and succeeded
+        // Assert: finishAtEnd ran finish_design and succeeded. The exact turn count is a budget
+        // detail (the autonomous grace extends a spent cap), not the contract under test.
         EXPECT_TRUE(result.completed) << result.error;
-        EXPECT_EQ(result.developTurns, 1u);
+        EXPECT_GE(result.developTurns, 1u);
         EXPECT_EQ(harness.graph.phase(), design::DesignPhase::Complete);
+    }
+
+    TEST(DesignSession_ContinuousDevelop, ConceptPhase_CreatesPlanBeforeDevelop)
+    {
+        // Arrange: requirements are pre-seeded, so the run is concept then develop only
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        SessionHarness harness;
+        design::DesignToolContext ctx{
+          harness.graph, harness.catalogue, harness.transactions, harness.checkpoints, &targetDoc};
+        ctx.todos = &harness.todos;
+        auto const requirementId =
+          harness.graph.addRequirement("Radius 5 mm sphere", "functional", true);
+        harness.todos.addItem(
+          "Verify",
+          "Check geometry",
+          {design::ChecklistEntry{.label = "Model is renderable",
+                                  .kind = design::ChecklistKind::Renderability}});
+
+        struct ConceptProvider final : IAiProvider
+        {
+            design::DesignGraph & graph;
+            std::string requirementId;
+            bool & sawPlanCard;
+            int conceptStep = 0;
+
+            ConceptProvider(design::DesignGraph & graphArg,
+                            std::string requirementIdArg,
+                            bool & sawPlanCardArg)
+              : graph(graphArg)
+              , requirementId(std::move(requirementIdArg))
+              , sawPlanCard(sawPlanCardArg)
+            {
+            }
+
+            std::string name() const override
+            {
+                return "concept-mock";
+            }
+
+            coro::task<CompletionResponse> complete(CompletionRequest const & req,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                bool developSeen = false;
+                std::string allText;
+                for (auto const & message : req.messages)
+                {
+                    for (auto const & part : message.parts)
+                    {
+                        if (auto const * text = std::get_if<TextContent>(&part))
+                        {
+                            allText += text->text;
+                            allText += "\n";
+                        }
+                    }
+                }
+                developSeen = allText.find("PHASE: DEVELOP & VALIDATE") != std::string::npos;
+                if (developSeen)
+                {
+                    sawPlanCard = allText.find("DESIGN PLAN") != std::string::npos;
+                    co_return CompletionResponse{
+                      "Finish",
+                      {ToolCall{"f1", "finish_design", nlohmann::json::object()}},
+                      "tool_calls",
+                      true,
+                      ""};
+                }
+                if (conceptStep == 0)
+                {
+                    ++conceptStep;
+                    nlohmann::json milestones = nlohmann::json::array();
+                    for (int i = 1; i <= 3; ++i)
+                    {
+                        milestones.push_back(
+                          {{"title", "Step " + std::to_string(i)},
+                           {"doneWhen", "observable check " + std::to_string(i)},
+                           {"addressesRequirements", i == 1 ? nlohmann::json::array({requirementId})
+                                                           : nlohmann::json::array()},
+                           {"verification", nlohmann::json::array({"Model is renderable"})}});
+                    }
+                    co_return CompletionResponse{
+                      "Plan",
+                      {ToolCall{"p1",
+                                "create_design_plan",
+                                {{"intent", "A 5 mm sphere."},
+                                 {"invariants", nlohmann::json::array({"stays in bounds"})},
+                                 {"milestones", std::move(milestones)}}}},
+                      "tool_calls",
+                      true,
+                      ""};
+                }
+                ++conceptStep;
+                co_return CompletionResponse{
+                  "Activate",
+                  {ToolCall{"p2", "update_design_plan",
+                            {{"action", "activate_milestone"}, {"milestoneId", "m1"}}},
+                   ToolCall{"p3", "report_subtask", {{"summary", "Plan ready"}}}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+        };
+
+        bool sawPlanCard = false;
+        DesignSession session(ctx, harness.graph, harness.todos, &targetDoc);
+        session.setProviderFactory(
+          [&]() -> std::unique_ptr<IAiProvider> {
+              return std::make_unique<ConceptProvider>(
+                harness.graph, requirementId, sawPlanCard);
+          });
+
+        DesignSessionConfig config;
+        config.runRequirements = false;
+        config.continuousDevelop = true;
+        config.developLimits.maxModelTurns = 4;
+
+        // Act
+        auto const result = session.run("Design a 5mm sphere", config, io::CancellationToken{});
+
+        // Assert: the plan was written by the concept loop, not derived, and develop saw it
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_TRUE(result.planCreated);
+        EXPECT_FALSE(result.planDerivedByHarness);
+        EXPECT_EQ(result.conceptTurns, 2u);
+        EXPECT_EQ(harness.graph.plan().milestones().size(), 3u);
+        EXPECT_TRUE(sawPlanCard);
+    }
+
+    TEST(DesignSession_ContinuousDevelop, ConceptPhaseFails_DerivesPlanAndContinues)
+    {
+        // Arrange: a concept loop that never writes a plan
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        SessionHarness harness;
+        design::DesignToolContext ctx{
+          harness.graph, harness.catalogue, harness.transactions, harness.checkpoints, &targetDoc};
+        ctx.todos = &harness.todos;
+
+        struct StuckConceptProvider final : IAiProvider
+        {
+            std::string name() const override
+            {
+                return "stuck-concept-mock";
+            }
+
+            coro::task<CompletionResponse> complete(CompletionRequest const & req,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                std::string allText;
+                for (auto const & message : req.messages)
+                {
+                    for (auto const & part : message.parts)
+                    {
+                        if (auto const * text = std::get_if<TextContent>(&part))
+                        {
+                            allText += text->text;
+                        }
+                    }
+                }
+                if (allText.find("PHASE: DEVELOP & VALIDATE") != std::string::npos)
+                {
+                    co_return CompletionResponse{
+                      "Finish",
+                      {ToolCall{"f1", "finish_design", nlohmann::json::object()}},
+                      "tool_calls",
+                      true,
+                      ""};
+                }
+                co_return CompletionResponse{
+                  "Look",
+                  {ToolCall{"s1", "get_model_summary", nlohmann::json::object()}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+        };
+
+        DesignSession session(ctx, harness.graph, harness.todos, &targetDoc);
+        session.setProviderFactory([]() -> std::unique_ptr<IAiProvider>
+                                   { return std::make_unique<StuckConceptProvider>(); });
+
+        DesignSessionConfig config;
+        config.runRequirements = false;
+        config.continuousDevelop = true;
+        config.conceptLimits.maxModelTurns = 1;
+        config.developLimits.maxModelTurns = 4;
+
+        // Act
+        auto const result = session.run("Design a 5mm sphere", config, io::CancellationToken{});
+
+        // Assert: planning never fails the run; the derived plan still anchors develop
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_FALSE(result.planCreated);
+        EXPECT_TRUE(result.planDerivedByHarness);
+        EXPECT_GE(harness.graph.plan().milestones().size(), 3u);
     }
 } // namespace gladius::agent::tests

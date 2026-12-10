@@ -42,6 +42,10 @@ namespace gladius::agent
         ///        whole shrinking ladder instead of stopping at the supervised retry count.
         constexpr std::size_t MAX_AUTONOMOUS_CONTEXT_OVERFLOW_RETRIES = 10;
 
+        constexpr int kAutonomousGraceModelTurns = 4;
+        constexpr std::size_t kAutonomousGraceToolCalls = 16;
+        constexpr auto kAutonomousGraceWallTime = std::chrono::minutes(2);
+
         /// @brief Guidance injected when the model repeats the same observation without progress
         constexpr char const * STALL_NUDGE =
           "You are repeating the same tool call or reasoning without changing the model. Stop "
@@ -259,6 +263,71 @@ namespace gladius::agent
             return std::chrono::steady_clock::now() - m_segmentStart - m_pausedInSegment;
         }
 
+        std::string RunSession::buildBudgetWarning() const
+        {
+            std::vector<std::string> parts;
+            if (m_turnCap > 0)
+            {
+                std::size_t const used = m_result.modelTurns - m_turnSegmentBase;
+                std::size_t const cap = static_cast<std::size_t>(m_turnCap);
+                std::size_t const remaining = cap > used ? cap - used : 0;
+                if (remaining <= 2 || used * 4 >= cap * 3)
+                {
+                    parts.push_back("model turns " + std::to_string(used) + "/"
+                                    + std::to_string(cap) + " (" + std::to_string(remaining)
+                                    + " remaining)");
+                }
+            }
+            if (m_toolCap > 0)
+            {
+                std::size_t const used = m_result.toolCalls - m_toolSegmentBase;
+                std::size_t const remaining = m_toolCap > used ? m_toolCap - used : 0;
+                if (remaining <= 4 || used * 4 >= m_toolCap * 3)
+                {
+                    parts.push_back("tool calls " + std::to_string(used) + "/"
+                                    + std::to_string(m_toolCap) + " (" + std::to_string(remaining)
+                                    + " remaining)");
+                }
+            }
+            if (m_wallCap.count() > 0)
+            {
+                auto const elapsed =
+                  std::chrono::duration_cast<std::chrono::seconds>(segmentElapsed());
+                auto const cap = std::chrono::duration_cast<std::chrono::seconds>(m_wallCap);
+                if (elapsed.count() * 4 >= cap.count() * 3)
+                {
+                    parts.push_back("wall time " + std::to_string(elapsed.count()) + "s/"
+                                    + std::to_string(cap.count()) + "s");
+                }
+            }
+            if (parts.empty())
+            {
+                return {};
+            }
+            std::string warning = "Approaching execution budget (";
+            for (std::size_t i = 0; i < parts.size(); ++i)
+            {
+                if (i > 0)
+                {
+                    warning += ", ";
+                }
+                warning += parts[i];
+            }
+            warning +=
+              "). Wrap up your current work, validate, and call the completion tool soon.";
+            return warning;
+        }
+
+        void RunSession::injectPendingLimitWarning()
+        {
+            if (m_pendingLimitWarning.empty())
+            {
+                return;
+            }
+            m_conversation.appendUserText(m_pendingLimitWarning);
+            m_pendingLimitWarning.clear();
+        }
+
         void RunSession::applyContinue() noexcept
         {
             if (m_runControl != nullptr && m_runControl->consumeContinueUnlimited())
@@ -278,6 +347,59 @@ namespace gladius::agent
                                              std::size_t used)
         {
             m_result.error = std::move(error);
+            if (m_policy.autonomy() == AutonomyLevel::WorkAutonomously)
+            {
+                if (m_autonomousGraceUsed.insert(kind).second)
+                {
+                    switch (kind)
+                    {
+                        case AgentLimitKind::ModelTurns:
+                            m_turnSegmentBase = m_result.modelTurns;
+                            m_turnCap =
+                              std::max(2, std::min(m_turnCap, kAutonomousGraceModelTurns));
+                            break;
+                        case AgentLimitKind::ToolCalls:
+                            m_toolSegmentBase = m_result.toolCalls;
+                            m_toolCap = std::max<std::size_t>(
+                              4, std::min<std::size_t>(m_toolCap, kAutonomousGraceToolCalls));
+                            break;
+                        case AgentLimitKind::WallTime:
+                            m_segmentStart = std::chrono::steady_clock::now();
+                            m_pausedInSegment = std::chrono::milliseconds::zero();
+                            m_wallCap = std::max(
+                              std::chrono::milliseconds(std::chrono::seconds(30)),
+                              std::min(m_wallCap,
+                                       std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         kAutonomousGraceWallTime)));
+                            break;
+                        case AgentLimitKind::ViewportReviews:
+                            m_secondaryLimitSuppressed = true;
+                            if (m_turnCap <= 0
+                                || static_cast<std::size_t>(m_turnCap)
+                                       - (m_result.modelTurns - m_turnSegmentBase)
+                                     > static_cast<std::size_t>(kAutonomousGraceModelTurns))
+                            {
+                                m_turnSegmentBase = m_result.modelTurns;
+                                m_turnCap = kAutonomousGraceModelTurns;
+                            }
+                            break;
+                    }
+                    recordNote("autonomous_limit_grace_warning",
+                               {{"kind", agentLimitLabel(kind)}, {"used", used}});
+                    m_pendingLimitWarning =
+                      "WARNING: You have reached the " + std::string(agentLimitLabel(kind))
+                      + " limit (" + std::to_string(used)
+                      + " used). You are in autonomous mode and have been granted a brief final "
+                        "grace budget. Do NOT start new explorations or large refactors. "
+                        "Immediately finalize your current work, run validation if needed, and "
+                        "call the completion tool (finish_design, report_component, or "
+                        "report_subtask).";
+                    m_result.error.clear();
+                    co_return false;
+                }
+                pushFailure(m_result.error);
+                co_return true;
+            }
             if (m_runControl == nullptr)
             {
                 pushFailure(m_result.error);
@@ -347,7 +469,7 @@ namespace gladius::agent
                 }
             }
 
-            if (m_options.secondaryLimitProbe)
+            if (!m_secondaryLimitSuppressed && m_options.secondaryLimitProbe)
             {
                 if (auto const hit = m_options.secondaryLimitProbe(); hit.has_value())
                 {
@@ -361,6 +483,7 @@ namespace gladius::agent
                 }
             }
 
+            injectPendingLimitWarning();
             injectSteering();
             co_return false;
         }
@@ -585,7 +708,17 @@ namespace gladius::agent
                        {{"turnIndex", m_result.modelTurns},
                         {"repeats", m_stallDetector.worstRepeatCount()},
                         {"reason", ObservationStallDetector::toString(stallReason)}});
-            m_conversation.appendUserText(STALL_NUDGE);
+            std::string nudge = STALL_NUDGE;
+            if (m_options.stallReanchorProvider)
+            {
+                std::string const reanchor = m_options.stallReanchorProvider();
+                if (!reanchor.empty())
+                {
+                    nudge += "\n\n";
+                    nudge += reanchor;
+                }
+            }
+            m_conversation.appendUserText(nudge);
             return true;
         }
 
@@ -764,6 +897,10 @@ namespace gladius::agent
                 DesignContextSnapshot snapshot = latchedSnapshot(
                   m_options.snapshotProvider ? m_options.snapshotProvider()
                                              : DesignContextSnapshot{});
+                if (snapshot.budgetWarningSummary.empty())
+                {
+                    snapshot.budgetWarningSummary = buildBudgetWarning();
+                }
                 syncProviderConversation();
                 std::int64_t const buildStartMs = m_trace ? m_trace->mark() : 0;
                 ContextBuildStats contextStats;

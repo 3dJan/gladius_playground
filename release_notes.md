@@ -47,7 +47,11 @@
   error names how many attempts were made. If the whole run still fails, a **Retry** button appears
   above the prompt card and resumes the failed request with the same prompt and attachments — the
   draft stays in the card, so a fix (new key, different model) can be applied and applied before
-  retrying.
+  retrying. In **Work autonomously** mode the run retries itself instead of waiting for the click:
+  a failed run is resumed automatically (up to three times per failure streak), and when the
+  context window overflows an unattended run walks a larger shrinking ladder and folds the dropped
+  history into the rolling summary before each retry, so a long local-model session keeps going
+  without supervision.
 - **Design Agent per-request tunables**: the settings section now exposes **Max output tokens**,
   **Thinking tokens** (hidden-reasoning budget), **Request timeout** and **Prompt cache** breakpoints
   (Auto / None / Tools / All), persisted with the other agent settings and applied to every provider

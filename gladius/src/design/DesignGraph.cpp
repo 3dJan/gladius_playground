@@ -916,6 +916,7 @@ namespace gladius::design
             {"phase", toString(m_phase)},
             {"iteration", m_iteration},
             {"goal", m_goal},
+            {"designPlan", m_plan.toJson()},
             {"requirements", std::move(reqs)},
             {"nodes", std::move(nodesArr)},
             {"variants", std::move(varsArr)},
@@ -1135,6 +1136,11 @@ namespace gladius::design
             }
         }
 
+        if (json.contains("designPlan") && json["designPlan"].is_object())
+        {
+            m_plan.fromJson(json["designPlan"]);
+        }
+
         m_pendingRequirementChanges =
           json.value("pendingRequirementChanges", std::vector<std::string>{});
         m_nextReqId = json.value("nextReqId", m_requirements.size() + 1);
@@ -1181,6 +1187,7 @@ namespace gladius::design
         m_phase = DesignPhase::ClarifyRequirements;
         m_iteration = 0;
         m_goal.clear();
+        m_plan.clear();
         m_requirements.clear();
         m_nodes.clear();
         m_variants.clear();

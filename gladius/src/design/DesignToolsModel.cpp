@@ -613,6 +613,10 @@ namespace gladius::design::detail
            tools::ToolPolicy::ModelModification},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
           {
+              if (auto blocker = planEditBlocker(ctx))
+              {
+                  return *blocker;
+              }
               if (!ctx.document || !ctx.document->getAssembly())
               {
                   return {{"success", false}, {"error", "No active document assembly"}};
@@ -1170,6 +1174,10 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "No active document"}};
               }
+              if (auto blocker = planEditBlocker(ctx))
+              {
+                  return *blocker;
+              }
               std::string const snippet = args.value("snippet", "");
               if (snippet.empty())
               {
@@ -1414,6 +1422,10 @@ namespace gladius::design::detail
            tools::ToolPolicy::ModelModification},
           [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
           {
+              if (auto blocker = planEditBlocker(ctx))
+              {
+                  co_return *blocker;
+              }
               if (!ctx.document || !ctx.document->getAssembly())
               {
                   co_return {{"success", false}, {"error", "No active document"}};

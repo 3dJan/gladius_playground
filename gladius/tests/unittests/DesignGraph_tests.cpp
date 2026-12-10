@@ -170,6 +170,47 @@ namespace gladius::design::tests
         EXPECT_EQ(legacy.summarize().find("Goal:"), std::string::npos);
     }
 
+    TEST(DesignGraph, DesignPlan_JsonRoundTrip_PreservesMilestonesAndRejections)
+    {
+        // Arrange
+        DesignGraph graph;
+        std::vector<PlanMilestone> milestones(3);
+        milestones[0].title = "Shell";
+        milestones[0].doneWhen = "z span 28-36 mm";
+        milestones[1].title = "Studs";
+        milestones[1].doneWhen = "pitch 8 mm";
+        milestones[2].title = "Validate";
+        milestones[2].doneWhen = "no renderability blockers";
+        std::string reason;
+        ASSERT_TRUE(graph.plan().create("3x4 brick",
+                                        {"stays in the evaluation domain"},
+                                        {},
+                                        milestones,
+                                        {{"solid block", "fails fill_fraction"}},
+                                        {},
+                                        &reason));
+        ASSERT_TRUE(graph.plan().activateMilestone("m1"));
+        ASSERT_TRUE(graph.plan().completeMilestone("m1", "measured 24/10/32 mm"));
+
+        // Act
+        nlohmann::json const serialized = graph.toJson();
+        DesignGraph restored;
+        ASSERT_TRUE(restored.fromJson(serialized));
+
+        // Assert
+        ASSERT_EQ(restored.plan().milestones().size(), 3u);
+        EXPECT_EQ(restored.plan().findMilestone("m1")->evidence, "measured 24/10/32 mm");
+        EXPECT_EQ(restored.plan().rejectedApproaches().size(), 1u);
+        EXPECT_EQ(restored.plan().invariants().size(), 1u);
+
+        // A graph saved before the plan existed stays loadable.
+        DesignGraph legacy;
+        nlohmann::json legacyJson = serialized;
+        legacyJson.erase("designPlan");
+        ASSERT_TRUE(legacy.fromJson(legacyJson));
+        EXPECT_TRUE(legacy.plan().empty());
+    }
+
     TEST(DesignGraph, NodeLibraryEntry_JsonRoundTrip_PreservesReference)
     {
         // Arrange

@@ -43,12 +43,30 @@ namespace gladius::agent
                                                      design::TodoStore const & todos);
 
     /**
+     * @brief Empty when the concept plan is usable by the develop loop
+     * @details Structural only: intent, 3-6 milestones with a done-when and a verification
+     *          anchor, exactly one active milestone, at least one invariant, and every mandatory
+     *          requirement addressed by some milestone. The message is returned to the model as a
+     *          tool error by `report_subtask`, so it names the gap and how to fix it.
+     */
+    [[nodiscard]] std::string designPlanGate(design::DesignGraph const & graph,
+                                             design::TodoStore const & todos);
+
+    /**
      * @brief True when a request is one obvious primitive, so the hierarchy would only add
      *        ceremony around a single short agent run.
      * @details Conservative by design: any sign of multiple parts, features, a lattice or a
      *          compound request keeps the full divide-and-conquer session.
      */
     [[nodiscard]] bool isSimpleDesignRequest(std::string const & request);
+
+    /// @brief How much of the concept-plan machinery a run uses
+    enum class DesignPlanMode
+    {
+        Off,    ///< Baseline: no concept loop, no card, no edit gate
+        Recall, ///< Concept loop, per-turn card and edit gate, but no stall re-anchor
+        Full    ///< Recall plus plan-aware stall re-anchor
+    };
 
     /// @brief Outcome of one role phase (requirements or decomposition)
     struct SessionPhaseOutcome
@@ -70,6 +88,11 @@ namespace gladius::agent
           .maxModelTurns = 16,
           .maxToolCalls = 48,
           .maxWallTime = std::chrono::minutes(4)};
+        /// @brief Budget of the bounded concept loop that grounds and writes the design plan
+        AgentLimits conceptLimits{
+          .maxModelTurns = 6,
+          .maxToolCalls = 16,
+          .maxWallTime = std::chrono::minutes(2)};
         /// @brief Budget of the librarian pass that pre-imports library items for the components
         AgentLimits librarianLimits{
           .maxModelTurns = 6,
@@ -87,6 +110,8 @@ namespace gladius::agent
         /// @brief Skip leaf isolation/decomposition and run one continuous Develop+Validate loop
         ///        on the live main assembly after Requirements
         bool continuousDevelop = false;
+        /// @brief Concept plan, recall card and stall re-anchor in the continuous run
+        DesignPlanMode designPlanMode = DesignPlanMode::Full;
         /// @brief Mark the design complete once every checklist entry is checked
         bool finishAtEnd = true;
     };
@@ -104,9 +129,20 @@ namespace gladius::agent
         std::size_t librarianTurns = 0;
         std::size_t librarianToolCalls = 0;
         std::size_t developToolCalls = 0;
+        /// @brief Model turns and tool calls of the concept loop that wrote the plan
+        std::size_t conceptTurns = 0;
+        std::size_t conceptToolCalls = 0;
+        /// @brief True when the concept loop produced the plan before any fallback
+        bool planCreated = false;
+        /// @brief True when the harness derived the plan because the concept gate failed
+        bool planDerivedByHarness = false;
+        /// @brief Develop-loop repetition stalls, escalated and blocked
+        std::size_t developStallEscalations = 0;
+        bool developStallBlocked = false;
         TokenUsage requirementsUsage;
         TokenUsage decompositionUsage;
         TokenUsage librarianUsage;
+        TokenUsage conceptUsage;
         TokenUsage developUsage;
         /// @brief Why the librarian pass failed, when it did (the design continues regardless)
         std::string librarianError;
@@ -186,6 +222,14 @@ namespace gladius::agent
         [[nodiscard]] std::string buildLibrarianPrompt(
           std::string const & userRequest,
           std::vector<ComponentTask> const & tasks);
+
+        /// @brief Bounded concept loop in the shared continuous conversation; writes the plan
+        [[nodiscard]] SessionPhaseOutcome runConceptPhase(std::string const & userRequest,
+                                                          Conversation & conversation,
+                                                          AgentLimits const & limits,
+                                                          AutonomyLevel autonomy,
+                                                          io::CancellationToken const & cancellation,
+                                                          trace::AgentTraceRecorder * trace);
 
         [[nodiscard]] SessionPhaseOutcome runRolePhase(AgentRole role,
                                                        design::DesignToolSurface surface,

@@ -248,6 +248,7 @@ namespace gladius::agent::bench
             config.steeringScript.emplace_back(afterTurn, entry.substr(split + 1));
         }
         config.topology = envOr("GLADIUS_AGENT_BENCH_TOPOLOGY", std::string{"single"});
+        config.designPlan = envOr("GLADIUS_AGENT_BENCH_DESIGN_PLAN", std::string{"full"});
         config.promptDump = envOr("GLADIUS_AGENT_BENCH_PROMPT_DUMP", std::string{"0"}) != "0";
         config.taskFilter = envIdList("GLADIUS_AGENT_BENCH_TASKS");
         config.conversationReuse =
@@ -752,6 +753,18 @@ namespace gladius::agent::bench
         agent::DesignSessionConfig config;
         config.autonomy = AutonomyLevel::WorkAutonomously;
         config.continuousDevelop = continuousDevelop;
+        if (m_config.designPlan == "off")
+        {
+            config.designPlanMode = agent::DesignPlanMode::Off;
+        }
+        else if (m_config.designPlan == "card")
+        {
+            config.designPlanMode = agent::DesignPlanMode::Recall;
+        }
+        else
+        {
+            config.designPlanMode = agent::DesignPlanMode::Full;
+        }
         config.requirementsLimits = limits;
         config.decompositionLimits = limits;
         config.developLimits = limits;
@@ -788,6 +801,8 @@ namespace gladius::agent::bench
         result.usage.accumulate(sessionResult.developUsage);
         result.emptyTurns = sessionResult.orchestration.emptyTurns;
         result.truncatedTurns = sessionResult.orchestration.truncatedTurns;
+        result.stallEscalations = sessionResult.developStallEscalations;
+        result.stallBlocked = sessionResult.developStallBlocked;
         result.subAgentRuns = sessionResult.orchestration.subAgentRuns;
         result.redesigns = sessionResult.orchestration.redesigns;
         result.integrationSteps = sessionResult.orchestration.integrationSteps;

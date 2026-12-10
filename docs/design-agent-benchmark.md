@@ -124,6 +124,7 @@ aggregate report test must see the other runs in the same process.
 | `GLADIUS_AGENT_BENCH_SCOPE_NODE` | unset | design node to scope the live context to (subtree + inherited interface contract only; requirements, todos and sibling branches are withheld). Empty = whole graph, the orchestrator view |
 | `GLADIUS_AGENT_BENCH_DOCUMENT_SEED` | `template` | `template` seeds `examples/template.3mf` (the same seed a UI "new model" run gets); `blank` starts from `Document::newModel()`, which has no level set or build item, so the renderability gate and `ensure_output_chain` repair path are what decide the outcome |
 | `GLADIUS_AGENT_BENCH_CONVERSATION_REUSE` | `none` | prompt-cache experiment for the hierarchical topology: `none`/`fresh` gives every agent run its own conversation (baseline), `leaves` shares one append-only conversation between component leaves so later leaves reuse the earlier history as a cached prefix, `all` also extends that conversation to role phases, product-owner reviews and the integrator run |
+| `GLADIUS_AGENT_BENCH_DESIGN_PLAN` | `full` | concept-plan arm for the continuous topology: `off` (baseline, no concept loop, card or edit gate), `card` (concept loop, per-turn plan card and edit gate, no stall re-anchor) or `full` (also appends the active milestone and rejected approaches to the first stall nudge) |
 | `GLADIUS_AGENT_BENCH_AUTO_FINISH_GRAPH` | `1` | `finish_design` derives the design-graph node, variant and active configuration itself instead of expecting four hand-written tool calls |
 | `GLADIUS_AGENT_BENCH_MAX_VIEWPORT_REVIEWS` | `2` | screenshots a task may request; further calls fail with an error that points at `finish_design`. `0` is unlimited |
 | `GLADIUS_AGENT_BENCH_RENDER_SIZE` | `512` | square render resolution |
@@ -157,6 +158,8 @@ Per run ([`results.json`](../tests/unittests/agentBench/AgentBenchReport.h)):
   (`cacheReadTokens / totalPromptTokens`) and `usageWithJudge`. Per role, `perRoleUsage` carries
   the same cache numbers so a `GLADIUS_AGENT_BENCH_CONVERSATION_REUSE` A/B can be read straight
   out of `results.json`
+* `stallEscalations`, `stallBlocked` — repetition stalls escalated to the stronger model, and whether one survived escalation
+* `planCreated`, `planDerivedByHarness`, `planMilestonesDone`, `planMilestonesTotal`, `planRevisions`, `planRejectedApproaches` — the concept plan at the end of the run; `planDerivedByHarness` marks the fallback plan built from requirements and checklist when the concept loop could not pass its gate
 * `wallMs`, `agentCompleted`, `agentError`, `failureDetails`
 * `geometry`, `geometryChecks`, `judge`, `verdict`, `artifacts`
 * `trace.profile` — the per-step aggregate described under

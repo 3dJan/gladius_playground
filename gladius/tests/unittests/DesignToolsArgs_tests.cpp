@@ -214,6 +214,106 @@ namespace gladius::design::tests
         EXPECT_TRUE(result.value("success", false)) << result.dump();
     }
 
+    TEST(CreateDesignPlan_EmptyDoneWhen, ToolCall_RejectsAndKeepsPlanEmpty)
+    {
+        // Arrange
+        ToolHarness harness;
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "create_design_plan",
+          {{"intent", "a 5 mm sphere"},
+           {"milestones", {{{"title", "Body"}, {"doneWhen", ""}}}}},
+          harness.cancellation);
+
+        // Assert
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_NE(result.value("error", std::string{}).find("done-when"), std::string::npos);
+        EXPECT_TRUE(harness.graph.plan().empty());
+    }
+
+    TEST(UpdateDesignPlan_AfterCreate, ToolCall_ActivatesAndCompletesWithEvidence)
+    {
+        // Arrange
+        ToolHarness harness;
+        nlohmann::json milestones = nlohmann::json::array();
+        for (int i = 1; i <= 3; ++i)
+        {
+            milestones.push_back(
+              {{"title", "Step " + std::to_string(i)},
+               {"doneWhen", "observable check " + std::to_string(i)},
+               {"verification", nlohmann::json::array({"check_printability"})}});
+        }
+        auto const created = harness.executor.executeSync(
+          "create_design_plan",
+          {{"intent", "a 5 mm sphere"},
+           {"invariants", nlohmann::json::array({"stays in bounds"})},
+           {"milestones", milestones}},
+          harness.cancellation);
+        ASSERT_TRUE(created.value("success", false)) << created.dump();
+
+        // Act
+        auto const activated = harness.executor.executeSync(
+          "update_design_plan",
+          {{"action", "activate_milestone"}, {"milestoneId", "m1"}},
+          harness.cancellation);
+        auto const completed = harness.executor.executeSync(
+          "update_design_plan",
+          {{"action", "complete_milestone"},
+           {"milestoneId", "m1"},
+           {"evidence", "measured span 10 mm"}},
+          harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(activated.value("success", false)) << activated.dump();
+        ASSERT_TRUE(completed.value("success", false)) << completed.dump();
+        EXPECT_EQ(harness.graph.plan().findMilestone("m1")->status, MilestoneStatus::Done);
+        EXPECT_EQ(harness.graph.plan().findMilestone("m1")->evidence, "measured span 10 mm");
+    }
+
+    TEST(BeginEdit_WithoutDesignPlan, ToolCall_IsBlockedAndNamesThePlanTool)
+    {
+        // Arrange
+        ToolHarness harness;
+        harness.ctx.requireDesignPlanBeforeEdit = true;
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "begin_edit", {{"description", "body"}}, harness.cancellation);
+
+        // Assert: the blocker runs before the (here missing) document check
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_NE(result.value("error", std::string{}).find("create_design_plan"),
+                  std::string::npos);
+    }
+
+    TEST(BeginEdit_WithDesignPlan, ToolCall_ReachesTheDocumentCheck)
+    {
+        // Arrange: a plan opens the gate; the remaining failure is the missing document
+        ToolHarness harness;
+        harness.ctx.requireDesignPlanBeforeEdit = true;
+        nlohmann::json milestones = nlohmann::json::array();
+        for (int i = 1; i <= 3; ++i)
+        {
+            milestones.push_back({{"title", "Step " + std::to_string(i)},
+                                  {"doneWhen", "observable check " + std::to_string(i)}});
+        }
+        auto const created = harness.executor.executeSync(
+          "create_design_plan",
+          {{"intent", "a 5 mm sphere"}, {"milestones", milestones}},
+          harness.cancellation);
+        ASSERT_TRUE(created.value("success", false)) << created.dump();
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "begin_edit", {{"description", "body"}}, harness.cancellation);
+
+        // Assert
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_NE(result.value("error", std::string{}).find("No active document"),
+                  std::string::npos);
+    }
+
     TEST(ScoreComponentReusability_NumericScoresAsStrings, ToolCall_ClampsParsedScores)
     {
         // Arrange: a model that quotes the declared numbers ("0.9" instead of 0.9)
@@ -469,6 +569,7 @@ namespace gladius::design::tests
         SurfaceHarness decomposition{DesignToolSurface::Decomposition};
         SurfaceHarness component{DesignToolSurface::Component};
         SurfaceHarness review{DesignToolSurface::Review};
+        SurfaceHarness conceptSurface{DesignToolSurface::Concept};
         auto const has = [](tools::ToolRegistry & registry, char const * const name)
         {
             return registry.hasTool(name);
@@ -509,6 +610,33 @@ namespace gladius::design::tests
         EXPECT_TRUE(has(review.registry, "reject_variant"));
         EXPECT_FALSE(has(review.registry, "commit_edit"));
         EXPECT_FALSE(has(review.registry, "create_configuration"));
+
+        // The concept loop grounds a plan but can never write geometry
+        EXPECT_TRUE(has(conceptSurface.registry, "create_design_plan"));
+        EXPECT_TRUE(has(conceptSurface.registry, "get_design_plan"));
+        EXPECT_TRUE(has(conceptSurface.registry, "update_design_plan"));
+        EXPECT_TRUE(has(conceptSurface.registry, "report_subtask"));
+        EXPECT_FALSE(has(conceptSurface.registry, "begin_edit"));
+        EXPECT_FALSE(has(conceptSurface.registry, "set_program_snippet"));
+        EXPECT_FALSE(has(conceptSurface.registry, "finish_design"));
+        EXPECT_LT(conceptSurface.registry.definitions().size(), 23u);
+    }
+
+    TEST(RegisterDesignTools_PlanDisabled, Registry_OmitsPlanTools)
+    {
+        // Arrange
+        ToolHarness harness;
+        harness.ctx.designPlanEnabled = false;
+        tools::ToolRegistry registry;
+
+        // Act
+        registerDesignTools(registry, harness.ctx, DesignToolSurface::ContinuousDevelop);
+
+        // Assert: the off arm is a clean baseline, the rest of the planning tools stay
+        EXPECT_FALSE(registry.hasTool("create_design_plan"));
+        EXPECT_FALSE(registry.hasTool("get_design_plan"));
+        EXPECT_FALSE(registry.hasTool("update_design_plan"));
+        EXPECT_TRUE(registry.hasTool("list_todos"));
     }
 
     TEST(RegisterDesignTools_RoleSurfaces, GeometrySurface_StaysAtItsRecordedSize)

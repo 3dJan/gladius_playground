@@ -114,6 +114,14 @@ namespace gladius::agent::bench
                 {"integrationRetries", integrationRetries},
                 {"integrationGateFailures", integrationGateFailures},
                 {"effectiveTopology", effectiveTopology},
+                {"stallEscalations", stallEscalations},
+                {"stallBlocked", stallBlocked},
+                {"planCreated", planCreated},
+                {"planDerivedByHarness", planDerivedByHarness},
+                {"planMilestonesDone", planMilestonesDone},
+                {"planMilestonesTotal", planMilestonesTotal},
+                {"planRevisions", planRevisions},
+                {"planRejectedApproaches", planRejectedApproaches},
                 {"perRoleTurns", std::move(roleTurns)},
                 {"perRoleUsage", std::move(roleTokens)},
                 {"checklistEntriesTotal", checklistEntriesTotal},
@@ -249,6 +257,15 @@ namespace gladius::agent::bench
         m_metrics.integrationRetries = result.integrationRetries;
         m_metrics.integrationGateFailures = result.integrationGateFailures;
         m_metrics.effectiveTopology = result.effectiveTopology;
+        m_metrics.stallEscalations = result.stallEscalations;
+        m_metrics.stallBlocked = result.stallBlocked;
+        auto const & plan = host.designGraph().plan();
+        m_metrics.planCreated = !plan.empty();
+        m_metrics.planDerivedByHarness = plan.derivedByHarness();
+        m_metrics.planMilestonesDone = plan.doneCount();
+        m_metrics.planMilestonesTotal = plan.milestones().size();
+        m_metrics.planRevisions = plan.revisionLog().size();
+        m_metrics.planRejectedApproaches = plan.rejectedApproaches().size();
         m_metrics.perRoleTurns = result.perRoleTurns;
         m_metrics.perRoleUsage = result.perRoleUsage;
         m_metrics.truncatedTurns = result.truncatedTurns;

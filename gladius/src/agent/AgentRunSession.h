@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -81,7 +82,9 @@ namespace gladius::agent::detail
         // --- segment limits --------------------------------------------------
         [[nodiscard]] bool turnBudgetAvailable() const noexcept;
         [[nodiscard]] std::chrono::steady_clock::duration segmentElapsed() const noexcept;
+        [[nodiscard]] std::string buildBudgetWarning() const;
         void applyContinue() noexcept;
+        void injectPendingLimitWarning();
         [[nodiscard]] coro::task<bool> hitLimit(AgentLimitKind kind,
                                                std::string error,
                                                std::size_t used);
@@ -170,6 +173,9 @@ namespace gladius::agent::detail
         std::chrono::steady_clock::time_point m_segmentStart;
         std::chrono::milliseconds m_wallCap{0};
         std::chrono::milliseconds m_pausedInSegment{0};
+        std::set<AgentLimitKind> m_autonomousGraceUsed;
+        bool m_secondaryLimitSuppressed = false;
+        std::string m_pendingLimitWarning;
 
         // Rolling history compaction: the provider conversation mirror is append-only, so the
         // summary covers a prefix window [1, m_summarizedThrough) of it; index 0 (the design

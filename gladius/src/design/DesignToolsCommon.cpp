@@ -1164,6 +1164,21 @@ namespace gladius::design::detail
         return true;
     }
 
+    std::optional<nlohmann::json> planEditBlocker(DesignToolContext const & ctx)
+    {
+        if (!ctx.requireDesignPlanBeforeEdit || !ctx.graph.plan().empty())
+        {
+            return std::nullopt;
+        }
+        return nlohmann::json{
+          {"success", false},
+          {"error",
+           "No design plan exists yet. Call create_design_plan before editing geometry: state the "
+           "intent, 3-6 milestones with an observable done-when each, at least one invariant, and "
+           "the approaches you reject. Then activate the first milestone with "
+           "update_design_plan."}};
+    }
+
     void notifyDesignStateChanged(DesignToolContext & ctx,
                                   std::optional<DesignPhase> targetPhase)
     {

@@ -93,6 +93,7 @@ namespace gladius::design
         GeometryOnly,
         /// @brief Checklist-guided continuous develop on the live main assembly (no leaf isolation)
         ContinuousDevelop,
+        Concept,
         /// @brief Requirement engineering: requirements and acceptance checklist, no geometry writes
         Requirements,
         /// @brief Decomposition: design tree, variants and interface contracts, no geometry writes
@@ -237,6 +238,15 @@ namespace gladius::design
         DesignToolCache cache{};
         /// @brief Cached library metadata for search/detail tools; null disables the library tools
         LibraryIndex * libraryIndex = nullptr;
+        /// @brief When true, geometry edits are refused until a design plan exists
+        /// @details Set by the continuous develop run: the plan is the anchor the loop
+        ///          re-surfaces, so editing before one exists is exactly the drift it prevents.
+        bool requireDesignPlanBeforeEdit = false;
+        /// @brief When false, the plan tools are not registered at all
+        /// @details The benchmark's `off` arm must be a clean baseline: leaving the tools in the
+        ///          registry lets the model create a plan even though the harness does not
+        ///          surface, gate or re-anchor it.
+        bool designPlanEnabled = true;
         /// @brief Sub-task reports in the current phase; the session resets this per phase
         std::size_t subtaskReports = 0;
         /// @brief True once `report_iteration_decision` has been called in the current PO review

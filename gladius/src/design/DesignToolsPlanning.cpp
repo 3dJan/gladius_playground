@@ -8,6 +8,221 @@ namespace gladius::design::detail
 {
     void registerDesignPlanningTools(tools::ToolRegistry & registry, DesignToolContext & ctx)
     {
+        // The benchmark's `off` arm must not see the plan tools at all, or the model creates a
+        // plan the harness never surfaces, gates or re-anchors.
+        if (ctx.designPlanEnabled)
+        {
+        registry.registerSyncTool(
+          {"create_design_plan",
+           "Create the structured concept plan you work through: intent, 3-6 ordered milestones "
+           "with an observable done-when, invariants and rejected approaches. Required before the "
+           "first geometry edit. Example milestone: {\"title\": \"body shell\", \"doneWhen\": "
+           "\"x/y/z spans 20-28/7-14/28-36 mm and the underside cavity passes fill_fraction\", "
+           "\"addressesRequirements\": [\"req1\"], \"verification\": [\"check_printability\", "
+           "\"wall thickness >= 1.2 mm\"]}.",
+           {{"type", "object"},
+            {"required", {"intent", "milestones"}},
+            {"properties",
+             {{"intent", {{"type", "string"}, {"description", "Restated goal and user-visible result."}}},
+              {"invariants",
+               {{"type", "array"},
+                {"items", {{"type", "string"}}},
+                {"description", "What must stay true: bounds, symmetry, mating dimensions, wall thickness."}}},
+              {"architectureNotes",
+               {{"type", "array"},
+                {"items", {{"type", "string"}}},
+                {"description", "Parts, rough placement, interfaces, one-function-vs-many decisions."}}},
+              {"openQuestions", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+              {"milestones",
+               {{"type", "array"},
+                {"minItems", 1},
+                {"maxItems", DesignPlan::MAX_MILESTONES},
+                {"items",
+                 {{"type", "object"},
+                  {"required", {"title", "doneWhen"}},
+                  {"properties",
+                   {{"title", {{"type", "string"}}},
+                    {"doneWhen",
+                     {{"type", "string"},
+                      {"description",
+                       "Observable proof, not an intention: a measured span, a gate verdict, a "
+                       "visible feature in the viewport."}}},
+                    {"addressesRequirements",
+                     {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                    {"verification",
+                     {{"type", "array"},
+                      {"items", {{"type", "string"}}},
+                      {"description",
+                       "Checklist entry labels or kinds (geometry, manufacturing, renderability, "
+                       "interface, dimensions, domain_bounds, visual) or deterministic tool names "
+                       "that can verify it, e.g. check_printability, get_bounding_box, "
+                       "inspect_plane_intersection, measure_thickness, validate_program_snippet."}}}}}}}}},
+              {"rejectedApproaches",
+               {{"type", "array"},
+                {"items",
+                 {{"type", "object"},
+                  {"required", {"approach", "reason"}},
+                  {"properties",
+                   {{"approach", {{"type", "string"}}}, {"reason", {{"type", "string"}}}}}}}}}}}},
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              DesignPlan & plan = ctx.graph.plan();
+              std::vector<PlanMilestone> milestones;
+              if (args.contains("milestones") && args["milestones"].is_array())
+              {
+                  for (auto const & item : args["milestones"])
+                  {
+                      if (!item.is_object())
+                      {
+                          continue;
+                      }
+                      PlanMilestone milestone;
+                      milestone.title = item.value("title", "");
+                      milestone.doneWhen = item.value("doneWhen", "");
+                      milestone.addressesRequirements =
+                        readStringArray(item, "addressesRequirements");
+                      milestone.verification = readStringArray(item, "verification");
+                      milestones.push_back(std::move(milestone));
+                  }
+              }
+              std::vector<RejectedApproach> rejected;
+              if (args.contains("rejectedApproaches") && args["rejectedApproaches"].is_array())
+              {
+                  for (auto const & item : args["rejectedApproaches"])
+                  {
+                      if (!item.is_object())
+                      {
+                          continue;
+                      }
+                      rejected.push_back(
+                        {item.value("approach", ""), item.value("reason", "")});
+                  }
+              }
+              std::string reason;
+              if (!plan.create(args.value("intent", ""),
+                               readStringArray(args, "invariants"),
+                               readStringArray(args, "architectureNotes"),
+                               std::move(milestones),
+                               std::move(rejected),
+                               readStringArray(args, "openQuestions"),
+                               &reason))
+              {
+                  return {{"success", false}, {"error", reason}};
+              }
+              notifyDesignStateChanged(ctx);
+              std::vector<std::string> ids;
+              for (auto const & milestone : plan.milestones())
+              {
+                  ids.push_back(milestone.id);
+              }
+              return {{"success", true},
+                      {"milestoneIds", std::move(ids)},
+                      {"next",
+                       "Activate the first milestone with update_design_plan "
+                       "(action activate_milestone), then work on it."},
+                      {"card", plan.summarizeCard()}};
+          });
+
+        registry.registerSyncTool(
+          {"get_design_plan",
+           "Read the full design plan: milestones, evidence, invariants and rejected approaches.",
+           {{"type", "object"}, {"properties", nlohmann::json::object()}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const &) -> nlohmann::json
+          {
+              DesignPlan const & plan = ctx.graph.plan();
+              nlohmann::json result = plan.toJson();
+              result["success"] = true;
+              result["empty"] = plan.empty();
+              if (plan.empty())
+              {
+                  result["hint"] = "No plan yet. Call create_design_plan first.";
+              }
+              return result;
+          });
+
+        registry.registerSyncTool(
+          {"update_design_plan",
+           "Amend the design plan. activate_milestone starts one step (the previous active one "
+           "returns to pending). complete_milestone needs evidence. block_milestone needs a reason. "
+           "add_rejected_approach records a path that must not be retried. revise logs a plan change "
+           "with its reason.",
+           {{"type", "object"},
+            {"required", {"action"}},
+            {"properties",
+             {{"action",
+               {{"type", "string"},
+                {"enum",
+                 {"activate_milestone",
+                  "complete_milestone",
+                  "block_milestone",
+                  "add_rejected_approach",
+                  "add_invariant",
+                  "revise"}}}},
+              {"milestoneId", {{"type", "string"}, {"description", "e.g. m1, m2 (see get_design_plan)"}}},
+              {"evidence",
+               {{"type", "string"},
+                {"description", "Measurement or observation that proves a completed milestone."}}},
+              {"reason", {{"type", "string"}}},
+              {"summary", {{"type", "string"}, {"description", "What changed in the plan."}}},
+              {"approach", {{"type", "string"}}},
+              {"invariant", {{"type", "string"}}}}}},
+           tools::ToolPolicy::DesignGraphModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              DesignPlan & plan = ctx.graph.plan();
+              if (plan.empty())
+              {
+                  return {{"success", false},
+                          {"error", "No design plan yet. Call create_design_plan first."}};
+              }
+              std::string const action = args.value("action", "");
+              std::string const milestoneId = args.value("milestoneId", "");
+              std::string reason;
+              bool ok = false;
+              if (action == "activate_milestone")
+              {
+                  ok = plan.activateMilestone(milestoneId, &reason);
+              }
+              else if (action == "complete_milestone")
+              {
+                  ok = plan.completeMilestone(
+                    milestoneId, args.value("evidence", ""), &reason);
+              }
+              else if (action == "block_milestone")
+              {
+                  ok = plan.blockMilestone(
+                    milestoneId, args.value("reason", ""), &reason);
+              }
+              else if (action == "add_rejected_approach")
+              {
+                  ok = plan.addRejectedApproach(
+                    args.value("approach", ""), args.value("reason", ""), &reason);
+              }
+              else if (action == "add_invariant")
+              {
+                  ok = plan.addInvariant(args.value("invariant", ""), &reason);
+              }
+              else if (action == "revise")
+              {
+                  ok = plan.revise(
+                    args.value("reason", ""), args.value("summary", ""), &reason);
+              }
+              else
+              {
+                  reason = "Unknown action '" + action + "'.";
+              }
+              if (!ok)
+              {
+                  return {{"success", false}, {"error", reason}};
+              }
+              notifyDesignStateChanged(ctx);
+              return {{"success", true}, {"card", plan.summarizeCard()}};
+          });
+
+        }
+
         registry.registerSyncTool(
           {"create_todo_list",
            "Replace or initialize the planning todo list with structured items and optional checklists.",

@@ -593,6 +593,30 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(live.find("Active DfAM rule set"), std::string::npos);
     }
 
+    TEST(ContextBuilder, LiveContext_DesignPlan_RendersCardOutsideSystemPrompt)
+    {
+        // Arrange: the plan changes only when it is amended, so it is live state like the todos
+        ContextBuilder builder;
+        ToolRegistry registry;
+        Conversation conversation;
+        conversation.appendUserText("Design a bracket.");
+        PrivacySettings privacy;
+        auto snapshot = makeSnapshot("1/3 done");
+        snapshot.designPlanSummary =
+          "active milestone 2/3 (1 done)\n  Active: m2 Studs\n  Done when: pitch 8 mm\n"
+          "  Already rejected: solid brick -> fails fill_fraction";
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, snapshot);
+        auto const live = liveContextText(request, request.messages.size() - 1);
+
+        // Assert
+        EXPECT_NE(live.find("DESIGN PLAN"), std::string::npos);
+        EXPECT_NE(live.find("m2 Studs"), std::string::npos);
+        EXPECT_NE(live.find("solid brick"), std::string::npos);
+        EXPECT_EQ(request.systemPrompt.find("m2 Studs"), std::string::npos);
+    }
+
     TEST(ContextBuilder, DefaultRolePrompt_LegacyOverloadIsByteIdentical)
     {
         // Arrange / Act: the monolithic prompt is what the existing cache and bench baselines were

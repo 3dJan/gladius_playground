@@ -560,6 +560,7 @@ namespace gladius::ui
                   }
                   sessionConfig.orchestrator.componentLimits = runLimits;
                   sessionConfig.orchestrator.autonomous = isAutonomous;
+                  agent::inheritUnlimited(sessionConfig.conceptLimits, runLimits);
                   agent::inheritUnlimited(sessionConfig.librarianLimits, runLimits);
                   agent::inheritUnlimited(sessionConfig.orchestrator.integratorLimits, runLimits);
                   agent::inheritUnlimited(sessionConfig.orchestrator.refineLimits, runLimits);

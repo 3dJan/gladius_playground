@@ -596,7 +596,7 @@ namespace gladius::agent::tests
         Conversation conv;
         conv.appendUserText("Keep going");
         ContextBuilder ctxBuilder;
-        PermissionPolicy policy;
+        PermissionPolicy policy(AutonomyLevel::AskAtMajorDecisions, PrivacySettings{});
         AgentEventQueue queue;
         AgentLimits limits;
         limits.maxModelTurns = 3;
@@ -640,7 +640,7 @@ namespace gladius::agent::tests
         Conversation conv;
         conv.appendUserText("Loop");
         ContextBuilder ctxBuilder;
-        PermissionPolicy policy;
+        PermissionPolicy policy(AutonomyLevel::AskAtMajorDecisions, PrivacySettings{});
         AgentEventQueue queue;
         AgentLimits limits;
         limits.maxModelTurns = 2;
@@ -2442,6 +2442,78 @@ namespace gladius::agent::tests
         EXPECT_LT(res.modelTurns, 30u);
     }
 
+    TEST(AgentLoop, Run_RepeatedCallWithReanchor_AppendsPlanTextToTheNudge)
+    {
+        // Arrange: same looping model, but the host can supply plan-aware text
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"inspect", "Inspect", {{"type", "object"}}, tools::ToolPolicy::ReadOnly},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.customName = "looper";
+        for (int i = 0; i < 40; ++i)
+        {
+            provider.responses.push(CompletionResponse{
+              "Let me check the bounds again",
+              {ToolCall{"c" + std::to_string(i), "inspect", {{"offsetMm", 2}}}},
+              "tool_calls",
+              true,
+              ""});
+        }
+
+        Conversation conv;
+        conv.appendUserText("Check the vase");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.maxModelTurns = 30;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+        std::size_t reanchorCalls = 0;
+        std::string const reanchor = "Re-anchor: milestone m2 Studs, done when pitch is 8 mm.";
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv,
+          provider,
+          registry,
+          executor,
+          ctxBuilder,
+          policy,
+          queue,
+          limits,
+          cancel,
+          AgentRunOptions{
+            .isDesignComplete = []() { return false; },
+            .stallReanchorProvider =
+              [&]()
+              {
+                  ++reanchorCalls;
+                  return reanchor;
+              }}));
+
+        // Assert: the plan text reached the conversation with the generic nudge
+        EXPECT_GE(res.stallEscalations, 1u);
+        EXPECT_GE(reanchorCalls, 1u);
+        std::string allText;
+        for (auto const & message : conv.messages())
+        {
+            for (auto const & part : message.parts)
+            {
+                if (auto const * text = std::get_if<TextContent>(&part))
+                {
+                    allText += text->text;
+                    allText += "\n";
+                }
+            }
+        }
+        EXPECT_NE(allText.find(reanchor), std::string::npos);
+        EXPECT_NE(allText.find("You are repeating"), std::string::npos);
+    }
+
     TEST(AgentLoop, Run_ParaphrasedReasoningWithoutProgress_EscalatesThenBlocksTodo)
     {
         // Arrange: a model that keeps re-deriving the same conclusion in slightly different
@@ -2950,5 +3022,184 @@ namespace gladius::agent::tests
         EXPECT_TRUE(res.completed);
         EXPECT_EQ(res.stallEscalations, 0u);
         EXPECT_FALSE(res.stallBlocked);
+    }
+
+    TEST(AgentLoop, Run_AutonomousModelTurnLimit_WarnsWithGraceAndDoesNotPause)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        bool finished = false;
+        registerPingAndFinish(registry, finished);
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(
+          CompletionResponse{"Turn 1", {ToolCall{"c1", "ping", {}}}, "tool_calls", true, ""});
+        provider.responses.push(
+          CompletionResponse{"Turn 2", {ToolCall{"c2", "ping", {}}}, "tool_calls", true, ""});
+        provider.responses.push(
+          CompletionResponse{"Finish", {ToolCall{"c3", "finish_design", {}}}, "tool_calls", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Design autonomously");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy(AutonomyLevel::WorkAutonomously, PrivacySettings{});
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.maxModelTurns = 2;
+        io::CancellationToken cancel;
+        AgentRunControl runControl;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv,
+          provider,
+          registry,
+          executor,
+          ctxBuilder,
+          policy,
+          queue,
+          limits,
+          cancel,
+          AgentRunOptions{.isDesignComplete = [&]() { return finished; },
+                          .runControl = &runControl}));
+
+        // Assert
+        EXPECT_FALSE(limitEvent(queue).has_value());
+        EXPECT_FALSE(runControl.isPaused());
+        EXPECT_TRUE(res.completed) << res.error;
+        EXPECT_TRUE(finished);
+        EXPECT_EQ(res.modelTurns, 3u);
+        ASSERT_GE(provider.capturedRequests.size(), 3u);
+        bool sawGraceWarning = false;
+        for (auto const & msg : provider.capturedRequests[2].messages)
+        {
+            if (messageText(msg).find("WARNING: You have reached the model turns limit")
+                != std::string::npos)
+            {
+                sawGraceWarning = true;
+            }
+        }
+        EXPECT_TRUE(sawGraceWarning);
+    }
+
+    TEST(AgentLoop, Run_AutonomousModelTurnLimit_StopsCleanlyAfterGraceExhausted)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        bool finished = false;
+        registerPingAndFinish(registry, finished);
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        for (int i = 0; i < 10; ++i)
+        {
+            provider.responses.push(CompletionResponse{
+              "Turn", {ToolCall{"c" + std::to_string(i), "ping", {}}}, "tool_calls", true, ""});
+        }
+
+        Conversation conv;
+        conv.appendUserText("Loop forever");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy(AutonomyLevel::WorkAutonomously, PrivacySettings{});
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.maxModelTurns = 2;
+        limits.stallRepeatThreshold = 0;
+        io::CancellationToken cancel;
+        AgentRunControl runControl;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv,
+          provider,
+          registry,
+          executor,
+          ctxBuilder,
+          policy,
+          queue,
+          limits,
+          cancel,
+          AgentRunOptions{.isDesignComplete = [&]() { return finished; },
+                          .runControl = &runControl}));
+
+        // Assert: 2 initial turns + 2 grace turns, then clean failure without pausing
+        EXPECT_FALSE(limitEvent(queue).has_value());
+        EXPECT_FALSE(runControl.isPaused());
+        EXPECT_FALSE(res.completed);
+        EXPECT_FALSE(res.error.empty());
+        EXPECT_EQ(res.modelTurns, 4u);
+    }
+
+    TEST(AgentLoop, Run_ApproachingBudget_InjectsProactiveBudgetWarning)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        bool finished = false;
+        registerPingAndFinish(registry, finished);
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        provider.responses.push(
+          CompletionResponse{"Turn 1", {ToolCall{"c1", "ping", {}}}, "tool_calls", true, ""});
+        provider.responses.push(
+          CompletionResponse{"Turn 2", {ToolCall{"c2", "ping", {}}}, "tool_calls", true, ""});
+        provider.responses.push(
+          CompletionResponse{"Turn 3", {ToolCall{"c3", "finish_design", {}}}, "tool_calls", true, ""});
+
+        Conversation conv;
+        conv.appendUserText("Work within budget");
+        ContextBuilder ctxBuilder;
+        PermissionPolicy policy(AutonomyLevel::WorkAutonomously, PrivacySettings{});
+        AgentEventQueue queue;
+        AgentLimits limits;
+        limits.maxModelTurns = 4;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(loop.run(
+          conv,
+          provider,
+          registry,
+          executor,
+          ctxBuilder,
+          policy,
+          queue,
+          limits,
+          cancel,
+          AgentRunOptions{.isDesignComplete = [&]() { return finished; }}));
+
+        // Assert: turn 1 (0/4 used) has no warning; turn 3 (2/4 used, 2 left) has BUDGET WARNING
+        EXPECT_TRUE(res.completed);
+        ASSERT_EQ(provider.capturedRequests.size(), 3u);
+        EXPECT_EQ(messageText(provider.capturedRequests[0].messages.back()).find("BUDGET WARNING"),
+                  std::string::npos);
+        EXPECT_NE(messageText(provider.capturedRequests[2].messages.back()).find("BUDGET WARNING"),
+                  std::string::npos);
+    }
+
+    TEST(AgentLoop, InheritUnlimited_ClearsViewportReviewsWhenRunUnlimited)
+    {
+        AgentLimits runLimits;
+        runLimits.maxModelTurns = 0;
+        runLimits.maxToolCalls = 0;
+        runLimits.maxViewportReviews = 0;
+        runLimits.maxWallTime = std::chrono::milliseconds(0);
+
+        AgentLimits nested;
+        nested.maxModelTurns = 6;
+        nested.maxToolCalls = 24;
+        nested.maxViewportReviews = 8;
+        nested.maxWallTime = std::chrono::minutes(3);
+
+        inheritUnlimited(nested, runLimits);
+
+        EXPECT_EQ(nested.maxModelTurns, 0);
+        EXPECT_EQ(nested.maxToolCalls, 0u);
+        EXPECT_EQ(nested.maxViewportReviews, 0u);
+        EXPECT_EQ(nested.maxWallTime.count(), 0);
     }
 } // namespace gladius::agent::tests

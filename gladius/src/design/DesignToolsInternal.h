@@ -331,6 +331,14 @@ namespace gladius::design::detail
         bool m_applied = false;
     };
 
+    /**
+     * @brief Error response that blocks a geometry edit while no design plan exists.
+     * @details Only enforced when the host asked for it (continuous develop). The message names
+     *          the tool that fixes it and what a usable plan needs, so the retry lands.
+     * @return Null when the edit may proceed, otherwise the tool error to return as-is.
+     */
+    [[nodiscard]] std::optional<nlohmann::json> planEditBlocker(DesignToolContext const & ctx);
+
     /// @brief Advances DesignGraph::phase() if appropriate and notifies the UI immediately.
     void notifyDesignStateChanged(DesignToolContext & ctx,
                                                 std::optional<DesignPhase> targetPhase = std::nullopt);

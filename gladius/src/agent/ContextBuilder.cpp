@@ -26,6 +26,8 @@ namespace gladius::agent
             return "librarian";
         case AgentRole::Integrator:
             return "integrator";
+        case AgentRole::Concept:
+            return "concept";
         }
         return "default";
     }
@@ -433,6 +435,22 @@ namespace gladius::agent
                    "main integrates every\n"
                    "  listed component.\n";
             break;
+        case AgentRole::Concept:
+            out += "ROLE - CONCEPT PLANNER:\n"
+                   "You turn the request into a short, executable design plan before any geometry "
+                   "is written.\n"
+                   "- Ground it: read the design summary, the model summary, the todo checklist "
+                   "and the bounding box. Never guess a number you can read.\n"
+                   "- The plan is 3-6 ordered milestones. Each milestone has one observable "
+                   "done-when (a measured span, a gate verdict, a visible feature) and a "
+                   "verification anchor: a checklist entry label or a deterministic tool.\n"
+                   "- Map every mandatory requirement id to a milestone and state the invariants "
+                   "that must stay true throughout.\n"
+                   "- Record approaches you already reject and why, so the develop loop does not "
+                   "retry them.\n"
+                   "- You cannot edit geometry in this phase. Write the plan, activate the first "
+                   "milestone, and call report_subtask.\n";
+            break;
         }
 
         // Snippet writers get the expression-language rules; readers do not.
@@ -720,6 +738,13 @@ namespace gladius::agent
             live << "- Requirements:\n"
                  << capSection(snapshot.requirementsSummary, 4000, "get_design_summary");
         }
+        // Re-surfaced every turn on purpose: the plan is what the loop is supposed to recall, and
+        // a model that has to remember it from a pruned history is exactly the failure it prevents.
+        if (!scoped && !snapshot.designPlanSummary.empty())
+        {
+            live << "- DESIGN PLAN (authoritative, keep it current):\n"
+                 << capSection(snapshot.designPlanSummary, 1200, "get_design_plan");
+        }
         // Live state, not system text: the constraints change when the agent picks a process,
         // and a mutated system block would invalidate the whole prompt cache.
         if (privacy.allowModelMetadata && !snapshot.manufacturingConstraints.empty())
@@ -740,6 +765,11 @@ namespace gladius::agent
         if (!snapshot.renderWarningSummary.empty())
         {
             live << "- MODEL WARNING: " << capSection(snapshot.renderWarningSummary, 1000, "check_printability")
+               << "\n";
+        }
+        if (!snapshot.budgetWarningSummary.empty())
+        {
+            live << "- BUDGET WARNING: " << capSection(snapshot.budgetWarningSummary, 600, "")
                << "\n";
         }
         if (!snapshot.requirementChangesSummary.empty())

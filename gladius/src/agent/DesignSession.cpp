@@ -256,6 +256,251 @@ namespace gladius::agent
         return {};
     }
 
+    namespace
+    {
+        std::string lowered(std::string text)
+        {
+            std::transform(text.begin(),
+                           text.end(),
+                           text.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return text;
+        }
+
+        /// @brief True when either text mentions the other, case-insensitively
+        bool mentions(std::string const & haystack, std::string const & needle)
+        {
+            if (haystack.empty() || needle.empty())
+            {
+                return false;
+            }
+            return lowered(haystack).find(lowered(needle)) != std::string::npos
+                   || lowered(needle).find(lowered(haystack)) != std::string::npos;
+        }
+
+        bool isKnownVerificationTool(std::string const & anchor)
+        {
+            static constexpr char const * kTools[] = {"check_printability",
+                                                      "get_bounding_box",
+                                                      "inspect_plane_intersection",
+                                                      "measure_thickness",
+                                                      "validate_program_snippet",
+                                                      "capture_viewport",
+                                                      "finish_design"};
+            std::string const needle = lowered(anchor);
+            return std::any_of(std::begin(kTools),
+                               std::end(kTools),
+                               [&needle](char const * tool) { return lowered(tool) == needle; });
+        }
+
+        /// @brief True when a verification anchor names a checklist entry or todo title
+        bool anchorMatchesChecklist(design::TodoStore const & todos, std::string const & anchor)
+        {
+            for (auto const & item : todos.items())
+            {
+                if (mentions(item.title, anchor))
+                {
+                    return true;
+                }
+                for (auto const & entry : item.checklist)
+                {
+                    if (mentions(entry.label, anchor)
+                        || lowered(anchor) == lowered(design::toString(entry.kind)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    } // namespace
+
+    std::string designPlanGate(design::DesignGraph const & graph,
+                               design::TodoStore const & todos)
+    {
+        auto const & plan = graph.plan();
+        if (plan.empty())
+        {
+            return "Concept phase incomplete: no design plan exists. Call create_design_plan with "
+                   "the intent, 3-6 milestones (each with an observable doneWhen), at least one "
+                   "invariant, and the approaches you reject.";
+        }
+        if (auto const structural = plan.validate(); !structural.empty())
+        {
+            return "Design plan invalid: " + structural;
+        }
+        if (plan.milestones().size() < 3)
+        {
+            return "Design plan incomplete: it has " + std::to_string(plan.milestones().size())
+                   + " milestone(s); at least 3 ordered milestones are required (up to "
+                   + std::to_string(design::DesignPlan::MAX_MILESTONES)
+                   + "). Split the work and re-create the plan.";
+        }
+        if (plan.activeMilestone() == nullptr)
+        {
+            return "Design plan incomplete: no milestone is active. Call update_design_plan with "
+                   "action activate_milestone and the id of the first milestone.";
+        }
+        if (plan.invariants().empty())
+        {
+            return "Design plan incomplete: at least one invariant is required (bounds, symmetry, "
+                   "mating dimensions, wall thickness). Add one with update_design_plan action "
+                   "add_invariant.";
+        }
+
+        std::vector<std::string> uncovered;
+        for (auto const & requirement : graph.requirements())
+        {
+            if (!requirement.mandatory)
+            {
+                continue;
+            }
+            bool const covered = std::any_of(
+              plan.milestones().begin(),
+              plan.milestones().end(),
+              [&requirement](design::PlanMilestone const & milestone)
+              {
+                  return std::find(milestone.addressesRequirements.begin(),
+                                   milestone.addressesRequirements.end(),
+                                   requirement.id)
+                         != milestone.addressesRequirements.end();
+              });
+            if (!covered)
+            {
+                uncovered.push_back(requirement.id);
+            }
+        }
+        if (!uncovered.empty())
+        {
+            std::string ids;
+            for (std::size_t i = 0; i < uncovered.size() && i < 8; ++i)
+            {
+                if (i > 0)
+                {
+                    ids += ", ";
+                }
+                ids += uncovered[i];
+            }
+            return "Design plan incomplete: mandatory requirement(s) " + ids
+                   + " are not addressed by any milestone. Add them to a milestone's "
+                     "addressesRequirements (update the plan or re-create it).";
+        }
+
+        for (auto const & milestone : plan.milestones())
+        {
+            if (milestone.verification.empty())
+            {
+                return "Design plan incomplete: milestone '" + milestone.id + " "
+                       + milestone.title
+                       + "' has no verification anchor. Name a checklist entry or a deterministic "
+                         "tool that can prove it.";
+            }
+            for (auto const & anchor : milestone.verification)
+            {
+                if (isKnownVerificationTool(anchor)
+                    || anchorMatchesChecklist(todos, anchor))
+                {
+                    continue;
+                }
+                return "Design plan incomplete: milestone '" + milestone.id + "' verification '"
+                       + anchor
+                       + "' matches no checklist entry (label or kind) and no deterministic tool. "
+                         "Use a checklist label or kind (geometry, manufacturing, renderability, "
+                         "interface, dimensions, domain_bounds, visual) or one of: "
+                         "check_printability, get_bounding_box, "
+                         "inspect_plane_intersection, measure_thickness, validate_program_snippet, "
+                         "capture_viewport, finish_design.";
+            }
+        }
+        return {};
+    }
+
+    namespace
+    {
+        /// @brief Last-resort plan when the concept loop cannot pass the gate within its budget
+        /// @details One milestone per todo, padded to the three-milestone minimum, with
+        ///          requirement ids distributed over the milestones so the plan still covers the
+        ///          checklist.
+        void derivePlanFromRequirements(design::DesignGraph & graph,
+                                        design::TodoStore const & todos)
+        {
+            design::DesignPlan & plan = graph.plan();
+            if (!plan.empty())
+            {
+                return;
+            }
+            std::vector<design::PlanMilestone> milestones;
+            for (auto const & item : todos.items())
+            {
+                design::PlanMilestone milestone;
+                milestone.title = item.title.empty() ? "Acceptance criteria" : item.title;
+                std::string labels;
+                for (auto const & entry : item.checklist)
+                {
+                    if (!entry.label.empty())
+                    {
+                        labels += (labels.empty() ? "" : "; ") + entry.label;
+                        milestone.verification.push_back(entry.label);
+                    }
+                }
+                milestone.doneWhen =
+                  labels.empty() ? "all checklist entries of '" + milestone.title + "' are checked"
+                                 : labels;
+                milestones.push_back(std::move(milestone));
+            }
+            if (milestones.size() < 3)
+            {
+                design::PlanMilestone build;
+                build.title = "Build the requested geometry";
+                build.doneWhen = "the measured spans and volume match the requested dimensions";
+                build.verification = {"get_bounding_box"};
+                milestones.push_back(std::move(build));
+
+                design::PlanMilestone validate;
+                validate.title = "Validate the composed model";
+                validate.doneWhen = "the model renders and check_printability reports no blockers";
+                validate.verification = {"check_printability"};
+                milestones.push_back(std::move(validate));
+
+                design::PlanMilestone finish;
+                finish.title = "Close the acceptance checklist";
+                finish.doneWhen = "every checklist entry is checked and finish_design succeeds";
+                finish.verification = {"finish_design"};
+                milestones.push_back(std::move(finish));
+            }
+            std::size_t next = 0;
+            for (auto const & requirement : graph.requirements())
+            {
+                if (!requirement.mandatory)
+                {
+                    continue;
+                }
+                milestones[next % milestones.size()].addressesRequirements.push_back(requirement.id);
+                ++next;
+            }
+            for (auto & milestone : milestones)
+            {
+                if (milestone.verification.empty())
+                {
+                    milestone.verification.push_back("check_printability");
+                }
+            }
+            std::string reason;
+            plan.create("Derived from the requirements and the acceptance checklist.",
+                        {"Stay within the requirements and the active evaluation domain"},
+                        {},
+                        std::move(milestones),
+                        {},
+                        {},
+                        &reason);
+            if (!plan.empty())
+            {
+                plan.activateMilestone(plan.milestones().front().id);
+                plan.markDerivedByHarness();
+            }
+        }
+    } // namespace
+
     DesignSession::DesignSession(design::DesignToolContext & toolContext,
                                  design::DesignGraph & graph,
                                  design::TodoStore & todos,
@@ -554,6 +799,127 @@ namespace gladius::agent
         return outcome;
     }
 
+    SessionPhaseOutcome DesignSession::runConceptPhase(std::string const & userRequest,
+                                                        Conversation & conversation,
+                                                        AgentLimits const & limits,
+                                                        AutonomyLevel autonomy,
+                                                        io::CancellationToken const & cancellation,
+                                                        trace::AgentTraceRecorder * trace)
+    {
+        SessionPhaseOutcome outcome;
+
+        std::ostringstream prompt;
+        prompt << userRequest
+               << "\n\nPHASE: CONCEPT. Before any geometry work, ground the request and write the "
+                  "design plan.\n"
+                  "1. Read what you need: get_design_summary, get_model_summary, list_todos, "
+                  "get_bounding_box, search_library_items. Do not guess numbers you can read.\n"
+                  "2. Call create_design_plan with the intent, 3-6 ordered milestones (each with an "
+                  "observable doneWhen), at least one invariant, and the approaches you reject.\n"
+                  "3. Give every mandatory requirement id in CURRENT STATE to a milestone's "
+                  "addressesRequirements, and give every milestone a verification anchor (a "
+                  "checklist entry label or kind, or a deterministic tool such as check_printability, "
+                  "get_bounding_box, inspect_plane_intersection, measure_thickness or "
+                  "validate_program_snippet).\n"
+                  "4. Activate the first milestone with update_design_plan (action "
+                  "activate_milestone), then call report_subtask.\n"
+                  "You cannot edit geometry in this phase. report_subtask is rejected until the "
+                  "plan passes the gate.";
+
+        if (m_phaseRunner)
+        {
+            return m_phaseRunner(AgentRole::Concept, prompt.str(), limits);
+        }
+
+        if (!m_providerFactory)
+        {
+            outcome.error = "No provider factory configured for DesignSession";
+            return outcome;
+        }
+        auto provider = m_providerFactory();
+        if (!provider)
+        {
+            outcome.error = "Provider factory returned null";
+            return outcome;
+        }
+
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, m_ctx, design::DesignToolSurface::Concept);
+        PermissionPolicy policy;
+        policy.setAutonomy(autonomy);
+        tools::ToolExecutor executor(registry,
+                                     [&policy](tools::ToolDefinition const & def,
+                                               nlohmann::json const & args)
+                                     { return policy.evaluateTool(def, args); });
+
+        ContextBuilder contextBuilder;
+        contextBuilder.setRole(AgentRole::Concept);
+        contextBuilder.setGeometryToolSurface(false);
+        conversation.appendUserText(prompt.str());
+
+        m_ctx.subtaskReports = 0;
+        m_ctx.lastSubtaskSummary.clear();
+        m_ctx.subtaskGate = [this]() { return designPlanGate(m_graph, m_todos); };
+        struct SubtaskGateGuard
+        {
+            design::DesignToolContext & ctx;
+            ~SubtaskGateGuard()
+            {
+                ctx.subtaskGate = {};
+            }
+        } const gateGuard{m_ctx};
+
+        AgentEventQueue localEvents;
+        AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
+
+        AgentLoop loop;
+        auto const result = coro::sync_wait(loop.run(
+          conversation,
+          *provider,
+          registry,
+          executor,
+          contextBuilder,
+          policy,
+          events,
+          limits,
+          cancellation,
+          AgentRunOptions{
+            .isDesignComplete = [this]() { return m_ctx.subtaskReports > 0; },
+            .snapshotProvider =
+              [this, autonomy]()
+              {
+                  DesignContextSnapshot snap;
+                  snap.autonomy = autonomy;
+                  snap.supportsVision = m_ctx.supportsVision;
+                  snap.designPhase = design::toString(m_graph.phase());
+                  snap.goalSummary = m_graph.goal();
+                  for (auto const & requirement : m_graph.requirements())
+                  {
+                      snap.requirementsSummary += "- " + requirement.id + " ["
+                                                  + requirement.category
+                                                  + (requirement.mandatory ? ", mandatory" : ", optional")
+                                                  + "] \"" + requirement.description + "\"\n";
+                  }
+                  snap.designGraphSummary = m_graph.summarize();
+                  snap.todoSummary = m_todos.summarize();
+                  snap.designPlanSummary = m_graph.plan().summarizeCard();
+                  return snap;
+              },
+            .traceRecorder = trace,
+            .runControl = m_runControl}));
+
+        outcome.modelTurns = result.modelTurns;
+        outcome.toolCalls = result.toolCalls;
+        outcome.usage = result.usage;
+        outcome.error = result.error;
+        outcome.completed = result.completed && m_ctx.subtaskReports > 0;
+        if (result.completed && !outcome.completed)
+        {
+            outcome.error = "Concept phase ended without report_subtask";
+        }
+        return outcome;
+    }
+
     std::string DesignSession::buildLibrarianPrompt(
       std::string const & userRequest,
       std::vector<ComponentTask> const & tasks)
@@ -681,6 +1047,44 @@ namespace gladius::agent
 
         if (config.continuousDevelop)
         {
+            Conversation localConversation;
+            Conversation & conversation =
+              m_sharedRunConversation != nullptr ? *m_sharedRunConversation : localConversation;
+            bool const planEnabled = config.designPlanMode != DesignPlanMode::Off;
+
+            struct PlanSurfaceGuard
+            {
+                design::DesignToolContext & ctx;
+                bool previous;
+                ~PlanSurfaceGuard()
+                {
+                    ctx.designPlanEnabled = previous;
+                }
+            } const planSurfaceGuard{m_ctx, m_ctx.designPlanEnabled};
+            m_ctx.designPlanEnabled = planEnabled;
+
+            if (planEnabled)
+            {
+                m_graph.setPhase(design::DesignPhase::BuildSystemConcepts);
+                auto const conceptOutcome = runConceptPhase(userRequest,
+                                                            conversation,
+                                                            config.conceptLimits,
+                                                            config.autonomy,
+                                                            cancellation,
+                                                            trace);
+                session.conceptTurns = conceptOutcome.modelTurns;
+                session.conceptToolCalls = conceptOutcome.toolCalls;
+                session.conceptUsage = conceptOutcome.usage;
+                session.planCreated = !m_graph.plan().empty();
+                if (!designPlanGate(m_graph, m_todos).empty())
+                {
+                    // The run never fails because of planning: a derived plan still anchors the
+                    // loop, it is just marked as harness-made so the trace explains its shape.
+                    derivePlanFromRequirements(m_graph, m_todos);
+                    session.planDerivedByHarness = m_graph.plan().derivedByHarness();
+                }
+            }
+
             m_graph.setPhase(design::DesignPhase::DevelopComponents);
             auto provider = m_providerFactory ? m_providerFactory() : nullptr;
             if (!provider)
@@ -713,9 +1117,6 @@ namespace gladius::agent
                 contextBuilder.setContextPolicy(devPolicy);
             }
 
-            Conversation localConversation;
-            Conversation & conversation =
-              m_sharedRunConversation != nullptr ? *m_sharedRunConversation : localConversation;
             std::ostringstream prompt;
             prompt << userRequest
                    << "\n\nPHASE: DEVELOP & VALIDATE. Requirements and the acceptance checklist "
@@ -724,6 +1125,14 @@ namespace gladius::agent
                       "every bounds, cross-section, and viewport check evaluates the real model in "
                       "one shared coordinate frame. Call `finish_design` once the geometry and "
                       "checklist match the request.";
+            if (planEnabled)
+            {
+                prompt << "\nA DESIGN PLAN is active (see CURRENT STATE). Work one active milestone "
+                          "at a time: make the change, verify it with the milestone's verification "
+                          "anchor, record the evidence with update_design_plan (complete_milestone), "
+                          "then activate the next milestone. If a path fails, record it with "
+                          "add_rejected_approach and revise the plan instead of retrying it.";
+            }
             conversation.appendUserText(prompt.str());
 
             struct AutoFinishGuard
@@ -736,6 +1145,17 @@ namespace gladius::agent
                 }
             } const finishGuard{m_ctx, m_ctx.autoCompleteDesignGraphOnFinish};
             m_ctx.autoCompleteDesignGraphOnFinish = true;
+
+            struct EditGateGuard
+            {
+                design::DesignToolContext & ctx;
+                bool previous;
+                ~EditGateGuard()
+                {
+                    ctx.requireDesignPlanBeforeEdit = previous;
+                }
+            } const editGateGuard{m_ctx, m_ctx.requireDesignPlanBeforeEdit};
+            m_ctx.requireDesignPlanBeforeEdit = planEnabled;
 
             AgentEventQueue localEvents;
             AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
@@ -769,6 +1189,7 @@ namespace gladius::agent
                       }
                       snap.designGraphSummary = m_graph.summarize();
                       snap.todoSummary = m_todos.summarize();
+                      snap.designPlanSummary = m_graph.plan().summarizeCard();
                       if (m_ctx.skills)
                       {
                           snap.availableSkillsSummary = m_ctx.skills->summarizeForPrompt();
@@ -785,7 +1206,24 @@ namespace gladius::agent
                       return snap;
                   },
                 .traceRecorder = trace,
-                .runControl = m_runControl}));
+                .runControl = m_runControl,
+                .onStallBlocked =
+                  planEnabled
+                    ? std::function<void(std::string const &)>(
+                        [this](std::string const & reason)
+                        {
+                            if (auto const * active = m_graph.plan().activeMilestone())
+                            {
+                                std::string error;
+                                m_graph.plan().blockMilestone(active->id, reason, &error);
+                            }
+                        })
+                    : std::function<void(std::string const &)>{},
+                .stallReanchorProvider =
+                  config.designPlanMode == DesignPlanMode::Full
+                    ? std::function<std::string()>([this]()
+                                                   { return m_graph.plan().summarizeReanchor(); })
+                    : std::function<std::string()>{}}));
 
             if (m_ctx.transactions.isActive() && m_targetDocument != nullptr
                 && m_targetDocument->getAssembly() != nullptr)
@@ -797,6 +1235,8 @@ namespace gladius::agent
             session.developTurns = devResult.modelTurns;
             session.developToolCalls = devResult.toolCalls;
             session.developUsage = devResult.usage;
+            session.developStallEscalations = devResult.stallEscalations;
+            session.developStallBlocked = devResult.stallBlocked;
             session.orchestration.emptyTurns += devResult.emptyTurns;
             session.orchestration.truncatedTurns += devResult.truncatedTurns;
             if (!devResult.completed)

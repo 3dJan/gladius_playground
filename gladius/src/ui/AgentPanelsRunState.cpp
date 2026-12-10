@@ -443,6 +443,7 @@ namespace gladius::ui
         }
         snap.availableSkillsSummary = m_skills.summarizeForPrompt();
         snap.todoSummary = m_todos.summarize();
+        snap.designPlanSummary = m_graph.plan().summarizeCard();
         publishUiSnapshot();
         return snap;
     }

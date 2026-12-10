@@ -81,6 +81,10 @@ namespace gladius::agent
         {
             nested.maxToolCalls = 0;
         }
+        if (runLimits.maxViewportReviews == 0)
+        {
+            nested.maxViewportReviews = 0;
+        }
         if (runLimits.maxWallTime.count() <= 0)
         {
             nested.maxWallTime = std::chrono::milliseconds(0);
@@ -158,6 +162,11 @@ namespace gladius::agent
         /// @brief Host hook invoked when a repetition stall survives escalation; receives the
         ///        reason and should record it (e.g. by marking the current todo blocked)
         std::function<void(std::string const &)> onStallBlocked;
+        /// @brief Supplies plan-aware text appended to the first stall nudge
+        /// @details The generic nudge says "stop repeating"; this says what to return to: the
+        ///          active milestone, its done-when and the approaches already rejected. Null or
+        ///          empty keeps the generic nudge unchanged.
+        std::function<std::string()> stallReanchorProvider;
     };
 
     /// @brief Bounded, policy-enforced iterative agent loop

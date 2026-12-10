@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DesignPlan.h"
 #include "DesignTypes.h"
 #include "ManufacturingRules.h"
 
@@ -29,6 +30,17 @@ namespace gladius::design
         void setGoal(std::string goal)
         {
             m_goal = std::move(goal);
+        }
+
+        /// @brief Structured concept plan the agent works through milestone by milestone
+        [[nodiscard]] DesignPlan const & plan() const noexcept
+        {
+            return m_plan;
+        }
+
+        [[nodiscard]] DesignPlan & plan() noexcept
+        {
+            return m_plan;
         }
 
         [[nodiscard]] DesignPhase phase() const noexcept
@@ -251,6 +263,7 @@ namespace gladius::design
         DesignPhase m_phase = DesignPhase::ClarifyRequirements;
         std::size_t m_iteration = 0;
         std::string m_goal;
+        DesignPlan m_plan;
         std::vector<Requirement> m_requirements;
         std::map<std::string, DesignNode> m_nodes;
         std::map<std::string, DesignVariant> m_variants;

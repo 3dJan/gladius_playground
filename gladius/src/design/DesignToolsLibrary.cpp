@@ -186,6 +186,10 @@ namespace gladius::design::detail
            tools::ToolPolicy::ModelModification},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
           {
+              if (auto blocker = planEditBlocker(ctx))
+              {
+                  return *blocker;
+              }
               if (!ctx.document || !ctx.document->getAssembly())
               {
                   return {{"success", false}, {"error", "No active document"}};

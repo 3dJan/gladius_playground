@@ -33,10 +33,12 @@ namespace gladius::design
                                                                     "begin_edit",
                                                                     "capture_viewport",
                                                                     "commit_edit",
+                                                                    "create_design_plan",
                                                                     "ensure_output_chain",
                                                                     "export_library_item",
                                                                     "finish_design",
                                                                     "get_bounding_box",
+                                                                    "get_design_plan",
                                                                     "get_library_item",
                                                                     "get_model_summary",
                                                                     "get_program_snippet",
@@ -48,8 +50,24 @@ namespace gladius::design
                                                                     "search_library_items",
                                                                     "set_program_snippet",
                                                                     "set_program_snippets",
+                                                                    "update_design_plan",
                                                                     "update_todo_item",
                                                                     "validate_program_snippet"};
+
+        /// @brief Concept loop: read the design, ground a plan, write it; no geometry changes
+        constexpr char const * const kConceptSurface[] = {"ask_user",
+                                                          "create_design_plan",
+                                                          "get_bounding_box",
+                                                          "get_children",
+                                                          "get_design_plan",
+                                                          "get_design_summary",
+                                                          "get_library_item",
+                                                          "get_model_summary",
+                                                          "get_node",
+                                                          "list_todos",
+                                                          "report_subtask",
+                                                          "search_library_items",
+                                                          "update_design_plan"};
 
         /// @brief Requirement engineer: writes requirements and the acceptance checklist only
         constexpr char const * const kRequirementsSurface[] = {"add_requirement",
@@ -178,6 +196,8 @@ namespace gladius::design
             return kGeometryOnlySurface;
         case DesignToolSurface::ContinuousDevelop:
             return kContinuousDevelopSurface;
+        case DesignToolSurface::Concept:
+            return kConceptSurface;
         case DesignToolSurface::Requirements:
             return kRequirementsSurface;
         case DesignToolSurface::Decomposition:
