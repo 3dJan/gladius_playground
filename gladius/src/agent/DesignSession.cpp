@@ -45,6 +45,39 @@ namespace gladius::agent
             return false;
         }
 
+        /// @brief Writes a phase, completion and plan record for the concept loop into the developer trace
+        void recordConceptTrace(trace::AgentTraceRecorder * trace,
+                                std::int64_t startedMark,
+                                SessionPhaseOutcome const & outcome,
+                                DesignSessionResult const & result,
+                                std::string const & gateError,
+                                design::DesignGraph const & graph)
+        {
+            if (trace == nullptr)
+            {
+                return;
+            }
+            trace->recordPhase("concept", startedMark,
+                               {{"completed", outcome.completed},
+                                {"modelTurns", outcome.modelTurns},
+                                {"toolCalls", outcome.toolCalls}});
+            if (!outcome.error.empty())
+            {
+                trace->recordNote("concept_phase_incomplete",
+                                  {{"error", outcome.error}, {"modelTurns", outcome.modelTurns}});
+            }
+            if (!gateError.empty())
+            {
+                trace->recordNote("concept_plan_gate_failed", {{"gate", gateError}});
+            }
+            nlohmann::json planRecord = {{"derivedByHarness", result.planDerivedByHarness},
+                                         {"planCreated", result.planCreated},
+                                         {"conceptTurns", result.conceptTurns},
+                                         {"conceptToolCalls", result.conceptToolCalls},
+                                         {"plan", graph.plan().toJson()}};
+            trace->recordNote("design_plan", std::move(planRecord));
+        }
+
         bool isLeaf(design::DesignNode const & node)
         {
             return node.children.empty()
@@ -1068,6 +1101,7 @@ namespace gladius::agent
             if (planEnabled)
             {
                 m_graph.setPhase(design::DesignPhase::BuildSystemConcepts);
+                std::int64_t const conceptMark = trace != nullptr ? trace->mark() : 0;
                 auto const conceptOutcome = runConceptPhase(userRequest,
                                                             conversation,
                                                             config.conceptLimits,
@@ -1078,13 +1112,16 @@ namespace gladius::agent
                 session.conceptToolCalls = conceptOutcome.toolCalls;
                 session.conceptUsage = conceptOutcome.usage;
                 session.planCreated = !m_graph.plan().empty();
-                if (!designPlanGate(m_graph, m_todos).empty())
+                auto const conceptGateError = designPlanGate(m_graph, m_todos);
+                if (!conceptGateError.empty())
                 {
                     // The run never fails because of planning: a derived plan still anchors the
                     // loop, it is just marked as harness-made so the trace explains its shape.
                     derivePlanFromRequirements(m_graph, m_todos);
                     session.planDerivedByHarness = m_graph.plan().derivedByHarness();
                 }
+                recordConceptTrace(trace, conceptMark, conceptOutcome, session, conceptGateError,
+                                   m_graph);
             }
 
             m_graph.setPhase(design::DesignPhase::DevelopComponents);
