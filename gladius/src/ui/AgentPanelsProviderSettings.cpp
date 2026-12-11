@@ -382,15 +382,55 @@ namespace gladius::ui
                                   "window.");
             }
 
-            int maxOutputTokens = m_maxOutputTokens;
-            if (ImGui::SliderInt("Max output tokens", &maxOutputTokens, 1024, 32768))
+            struct OutputPreset
             {
-                m_maxOutputTokens = maxOutputTokens;
-                if (m_configManager != nullptr)
+                char const * label;
+                int tokens;
+            };
+            static constexpr OutputPreset kOutputPresets[] = {
+              {"4k", 4096},
+              {"8k", 8192},
+              {"16k", 16384},
+              {"32k", 32768},
+              {"64k", 65536},
+              {"128k", 131072},
+              {"256k", 262144}};
+            constexpr int kOutputPresetCount =
+              static_cast<int>(sizeof(kOutputPresets) / sizeof(kOutputPresets[0]));
+            int outputPresetIndex = -1;
+            for (int i = 0; i < kOutputPresetCount; ++i)
+            {
+                if (m_maxOutputTokens == kOutputPresets[i].tokens)
                 {
-                    m_configManager->setValue<int>("Agent", "maxOutputTokens", m_maxOutputTokens);
-                    m_configManager->save();
+                    outputPresetIndex = i;
+                    break;
                 }
+            }
+            std::string const customOutputLabel =
+              outputPresetIndex >= 0 ? std::string{kOutputPresets[outputPresetIndex].label}
+                                     : std::to_string(m_maxOutputTokens);
+            if (ImGui::BeginCombo("Max output tokens", customOutputLabel.c_str()))
+            {
+                for (int i = 0; i < kOutputPresetCount; ++i)
+                {
+                    bool const selected = (i == outputPresetIndex);
+                    if (ImGui::Selectable(kOutputPresets[i].label, selected))
+                    {
+                        m_maxOutputTokens = kOutputPresets[i].tokens;
+                        applyModelContextLimit();
+                        if (m_configManager != nullptr)
+                        {
+                            m_configManager->setValue<int>(
+                              "Agent", "maxOutputTokens", m_maxOutputTokens);
+                            m_configManager->save();
+                        }
+                    }
+                    if (selected)
+                    {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                }
+                ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered())
             {
