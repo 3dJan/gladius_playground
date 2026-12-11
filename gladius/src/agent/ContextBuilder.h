@@ -112,6 +112,8 @@ namespace gladius::agent
         std::size_t maxContextTokens = 0;
         /// @brief Images kept in the sent window before whole messages are dropped; 0 is unlimited
         std::size_t maxImagesInHistory = 0;
+        /// @brief When true, strips ImageContent from history messages (used on overflow recovery)
+        bool dropHistoryImages = false;
         /// @brief Images dropped at once once the image budget is exceeded
         std::size_t imagePruneChunk = 2;
         /**

@@ -790,6 +790,7 @@ namespace gladius::agent
                       std::max<std::size_t>(512, tightened.summaryMaxChars / 2);
                 }
                 tightened.maxImagesInHistory = (autonomous || m_contextOverflowRetries >= 2) ? 0 : 1;
+                tightened.dropHistoryImages = autonomous || m_contextOverflowRetries >= 2;
                 m_contextBuilder.setContextPolicy(tightened);
                 if (!m_historySummary.empty() && tightened.summaryMaxChars > 0
                     && m_historySummary.size() > tightened.summaryMaxChars)

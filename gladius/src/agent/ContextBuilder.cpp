@@ -1096,7 +1096,8 @@ namespace gladius::agent
             }
         }
 
-        bool const imagesAllowed = privacy.allowViewportImages || privacy.allowReferenceImages;
+        bool const imagesAllowed =
+          (privacy.allowViewportImages || privacy.allowReferenceImages) && !m_policy.dropHistoryImages;
         if (imagesAllowed && m_policy.maxImagesInHistory > 0 && messages.size() > 1)
         {
             auto countImages = [&messages](std::size_t from, std::size_t to) {
@@ -1185,6 +1186,38 @@ namespace gladius::agent
             stats->messagesSent = filtered.size();
             stats->messagesPruned = firstSent;
             stats->firstSent = firstSent;
+        }
+        // If pruning whole exchanges still leaves kept messages over maxContextTokens (e.g. a single
+        // huge ToolResult at the tail), truncate oversized ToolResult payloads so the request fits.
+        if (m_policy.maxContextTokens > 0 && !filtered.empty())
+        {
+            std::size_t keptTokens = (fixedBytes + 3) / 4;
+            for (auto const & m : filtered)
+            {
+                keptTokens += estimateMessageTokens(m);
+            }
+            if (keptTokens > m_policy.maxContextTokens)
+            {
+                constexpr std::size_t kTruncatedToolResultChars = 1024;
+                for (auto & m : filtered)
+                {
+                    for (auto & part : m.parts)
+                    {
+                        if (auto * tr = std::get_if<ToolResult>(&part))
+                        {
+                            std::string const dumped = tr->value.dump();
+                            if (dumped.size() > kTruncatedToolResultChars)
+                            {
+                                tr->value = nlohmann::json{
+                                  {"truncated", true},
+                                  {"originalBytes", dumped.size()},
+                                  {"preview", dumped.substr(0, kTruncatedToolResultChars)}};
+                                m.cachedTokenEstimate = 0;
+                            }
+                        }
+                    }
+                }
+            }
         }
         return filtered;
     }

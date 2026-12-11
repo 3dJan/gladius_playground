@@ -263,6 +263,7 @@ namespace gladius::ui
             tightened.pruneChunkMessages =
               std::max<std::size_t>(1, tightened.maxHistoryMessages / 2);
             tightened.maxImagesInHistory = 0;
+            tightened.dropHistoryImages = true;
             if (tightened.summaryMaxChars > 0)
             {
                 tightened.summaryMaxChars =

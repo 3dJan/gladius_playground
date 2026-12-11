@@ -713,6 +713,67 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_LT(stats.messagesSent, conversation.size());
     }
 
+    TEST(ContextBuilder, DropHistoryImages_StripsImagesEvenWhenMaxImagesIsZero)
+    {
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxImagesInHistory = 0;
+        policy.dropHistoryImages = true;
+        builder.setContextPolicy(policy);
+
+        Conversation conversation;
+        conversation.appendUserText("Inspect this.");
+        conversation.appendUserImage({std::byte{0x89}, std::byte{0x50}}, "image/png");
+
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        gladius::agent::ContextBuildStats stats;
+        auto const request = builder.build(conversation, registry, privacy, {}, &stats);
+
+        EXPECT_EQ(stats.imagesKept, 0u);
+        for (auto const & msg : request.messages)
+        {
+            for (auto const & part : msg.parts)
+            {
+                EXPECT_FALSE(std::holds_alternative<gladius::agent::ImageContent>(part));
+            }
+        }
+    }
+
+    TEST(ContextBuilder, MaxContextTokens_TruncatesOversizedTailToolResultWhenPrunedToMinimum)
+    {
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0;
+        policy.maxContextTokens = 600;
+        builder.setContextPolicy(policy);
+
+        Conversation conversation;
+        conversation.appendUserText("Analyze.");
+        conversation.appendAssistant("call", {makeCall("c_big")});
+        conversation.appendToolResult("c_big", {{"blob", std::string(12000, 'z')}});
+
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        auto const request = builder.build(conversation, registry, privacy, {});
+
+        bool sawTruncated = false;
+        for (auto const & msg : request.messages)
+        {
+            for (auto const & part : msg.parts)
+            {
+                if (auto const * tr = std::get_if<gladius::agent::ToolResult>(&part))
+                {
+                    if (tr->value.value("truncated", false))
+                    {
+                        sawTruncated = true;
+                    }
+                }
+            }
+        }
+        EXPECT_TRUE(sawTruncated);
+    }
+
     TEST(ContextBuilder, ComponentRolePrompt_CarriesSnippetRules)
     {
         // Arrange / Act: a component designer writes snippets on either surface, a reviewer does not
