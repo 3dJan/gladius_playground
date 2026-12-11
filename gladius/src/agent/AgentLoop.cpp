@@ -36,11 +36,11 @@ namespace gladius::agent
           "time (root function last) instead of the whole program, and avoid repeating large "
           "snippets you already sent.";
 
-        constexpr std::size_t MAX_AUTONOMOUS_NUDGES = 3;
+        constexpr std::size_t MAX_AUTONOMOUS_NUDGES = 8;
         constexpr std::size_t MAX_CONTEXT_OVERFLOW_RETRIES = 3;
         /// @brief An unattended run cannot ask the user to shrink the context, so it walks the
         ///        whole shrinking ladder instead of stopping at the supervised retry count.
-        constexpr std::size_t MAX_AUTONOMOUS_CONTEXT_OVERFLOW_RETRIES = 10;
+        constexpr std::size_t MAX_AUTONOMOUS_CONTEXT_OVERFLOW_RETRIES = 16;
 
         constexpr int kAutonomousGraceModelTurns = 4;
         constexpr std::size_t kAutonomousGraceToolCalls = 16;
@@ -737,39 +737,41 @@ namespace gladius::agent
                 : classifyErrorText(response.error, false, false, response.providerName);
             bool const isHttp400 = response.error.find("HTTP 400") != std::string::npos;
             bool const autonomous = m_policy.autonomy() == AutonomyLevel::WorkAutonomously;
-            // Two messages are enough to retry when the payload budget can still bite: a single
-            // oversized opening message is the case the byte budget exists for, and the old
-            // three-message floor made that case unrecoverable.
-            bool const hasRoomToCompact = m_contextBuilder.contextPolicy().maxPayloadBytes > 0
-                                       || m_contextBuilder.contextPolicy().maxContextTokens > 0;
+            bool const canShrinkMore =
+              stats.messagesSent > 1
+              || stats.imageBytesSent > 0
+              || !m_historySummary.empty()
+              || m_contextBuilder.contextPolicy().maxPayloadBytes > 4096
+              || m_contextBuilder.contextPolicy().maxContextTokens > 2048;
             std::size_t const overflowRetryCap = autonomous
                                                    ? MAX_AUTONOMOUS_CONTEXT_OVERFLOW_RETRIES
                                                    : MAX_CONTEXT_OVERFLOW_RETRIES;
             bool const canCompactAndRetry =
               (errInfo.kind == ProviderErrorKind::ContextLengthExceeded
                || (isHttp400 && errInfo.kind == ProviderErrorKind::Unknown))
-              && stats.messagesSent > (hasRoomToCompact ? 1 : 2)
+              && canShrinkMore
               && m_contextOverflowRetries < overflowRetryCap;
             if (canCompactAndRetry)
             {
                 ++m_contextOverflowRetries;
-                if (autonomous)
-                {
-                    // Nobody is around to compact the history by hand: fold the dropped window into
-                    // the rolling summary before retrying, so the smaller request keeps the facts
-                    // the model was working from instead of losing them to silent pruning.
-                    co_await maybeCompactHistory(stats, snapshot, /*force=*/true);
-                }
                 ContextPolicy tightened = m_contextBuilder.contextPolicy();
                 tightened.imagePruneChunk = 1;
                 tightened.maxHistoryMessages =
-                  std::max<std::size_t>(4, stats.messagesSent / 2);
+                  std::max<std::size_t>(1, stats.messagesSent / 2);
                 tightened.pruneChunkMessages =
-                  std::max<std::size_t>(2, tightened.maxHistoryMessages / 2);
+                  std::max<std::size_t>(1, tightened.maxHistoryMessages / 2);
                 if (tightened.maxContextTokens > 0)
                 {
                     tightened.maxContextTokens =
                       std::max<std::size_t>(2048, tightened.maxContextTokens / 2);
+                }
+                else
+                {
+                    // When no model context limit was configured, seed a token cap from half of
+                    // the payload that just overflowed so subsequent turns stay bounded.
+                    std::size_t const approxTokens = stats.payloadBytes / 4;
+                    tightened.maxContextTokens =
+                      std::max<std::size_t>(2048, approxTokens > 4096 ? approxTokens / 2 : 8192);
                 }
                 // Halving the token budget does nothing when the images are what overflowed: the
                 // endpoint refuses a body it cannot read before it counts any tokens. The byte budget
@@ -785,14 +787,37 @@ namespace gladius::agent
                 if (tightened.summaryMaxChars > 0)
                 {
                     tightened.summaryMaxChars =
-                      std::max<std::size_t>(2048, tightened.summaryMaxChars / 2);
+                      std::max<std::size_t>(512, tightened.summaryMaxChars / 2);
                 }
-                tightened.maxImagesInHistory = m_contextOverflowRetries >= 2 ? 0 : 1;
+                tightened.maxImagesInHistory = (autonomous || m_contextOverflowRetries >= 2) ? 0 : 1;
                 m_contextBuilder.setContextPolicy(tightened);
+                if (!m_historySummary.empty() && tightened.summaryMaxChars > 0
+                    && m_historySummary.size() > tightened.summaryMaxChars)
+                {
+                    std::size_t cut = tightened.summaryMaxChars;
+                    while (cut > 0
+                           && (static_cast<unsigned char>(m_historySummary[cut]) & 0xC0u) == 0x80u)
+                    {
+                        --cut;
+                    }
+                    m_historySummary.resize(cut);
+                    m_contextBuilder.setSummary(m_historySummary);
+                }
+                if (autonomous)
+                {
+                    // Tighten first, then measure the new prune boundary so maybeCompactHistory
+                    // actually folds the newly-dropped messages into the rolling summary before
+                    // retrying.
+                    ContextBuildStats nextStats;
+                    (void) m_contextBuilder.build(
+                      m_providerConversation, m_registry, m_policy.privacy(), snapshot, &nextStats);
+                    co_await maybeCompactHistory(nextStats, snapshot, /*force=*/true);
+                }
                 recordNote("context_overflow_retry",
                            {{"turnIndex", m_result.modelTurns},
                             {"attempt", m_contextOverflowRetries},
                             {"newMaxHistoryMessages", tightened.maxHistoryMessages},
+                            {"newMaxContextTokens", tightened.maxContextTokens},
                             {"newMaxPayloadBytes", tightened.maxPayloadBytes},
                             {"payloadBytes", stats.payloadBytes},
                             {"imageBytesSent", stats.imageBytesSent}});

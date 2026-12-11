@@ -224,10 +224,14 @@ namespace gladius::ui
             }
             break;
         }
+        if (m_contextWindowTokens > 0)
+        {
+            ctxLen = m_contextWindowTokens;
+        }
         if (ctxLen > 0)
         {
             // Reserve 25% for system prompt, tool definitions, and completion tokens.
-            policy.maxContextTokens = static_cast<std::size_t>((ctxLen * 3) / 4);
+            policy.maxContextTokens = (static_cast<std::size_t>(ctxLen) * 3u) / 4u;
             if (m_maxOutputTokens > ctxLen / 2)
             {
                 m_maxOutputTokens = std::max(1024, ctxLen / 4);

@@ -171,6 +171,44 @@ namespace gladius::agent
         result.usage = response.usage;
         result.summarizedMessages = dropped.size();
 
+        if (!response.success && (supportsVision || dropped.size() > 16))
+        {
+            // A huge dropped window (or embedded images) can itself overflow the compactor's
+            // context window. Retry once with text-only recent messages so compaction still
+            // produces a usable summary instead of failing.
+            std::vector<Content> retryParts;
+            if (!previousSummary.empty())
+            {
+                std::string block = "The existing summary of the conversation so far:\n";
+                block += clip(previousSummary, std::max<std::size_t>(1024, maxSummaryChars));
+                block += "\nFold it into the new summary.\n";
+                retryParts.emplace_back(TextContent{std::move(block)});
+            }
+            std::size_t const startIdx = dropped.size() > 16 ? (dropped.size() - 16) : 0;
+            retryParts.emplace_back(
+              TextContent{"Conversation messages to summarize (most recent "
+                          + std::to_string(dropped.size() - startIdx) + " of "
+                          + std::to_string(dropped.size()) + " messages):"});
+            for (std::size_t i = startIdx; i < dropped.size(); ++i)
+            {
+                renderMessage(dropped[i], retryParts, /*supportsVision=*/false);
+            }
+            retryParts.emplace_back(
+              TextContent{"Rewrite the above into one summary of at most "
+                          + std::to_string(maxSummaryChars) + " characters."});
+            CompletionRequest retryReq;
+            retryReq.systemPrompt = kHistoryCompactionSystemPrompt;
+            retryReq.messages.push_back(Message{MessageRole::User, std::move(retryParts)});
+            retryReq.conversationMessages = 0;
+            CompletionResponse const retryResp =
+              co_await m_provider.complete(retryReq, nullptr, cancellation);
+            result.usage.accumulate(retryResp.usage);
+            if (retryResp.success)
+            {
+                response = retryResp;
+            }
+        }
+
         if (!response.success)
         {
             result.error = response.error.empty() ? "Compactor call failed" : response.error;

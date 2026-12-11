@@ -326,6 +326,62 @@ namespace gladius::ui
 
         if (ImGui::CollapsingHeader("Per-request Tunables"))
         {
+            struct ContextPreset
+            {
+                char const * label;
+                int tokens;
+            };
+            static constexpr ContextPreset kContextPresets[] = {
+              {"Auto (from model)", 0},
+              {"32k", 32768},
+              {"64k", 65536},
+              {"128k", 131072},
+              {"256k", 262144},
+              {"512k", 524288},
+              {"1M", 1048576},
+              {"2M", 2097152},
+              {"4M", 4194304}};
+            constexpr int kPresetCount = static_cast<int>(sizeof(kContextPresets) / sizeof(kContextPresets[0]));
+            int contextPresetIndex = 0;
+            for (int i = 0; i < kPresetCount; ++i)
+            {
+                if (m_contextWindowTokens == kContextPresets[i].tokens)
+                {
+                    contextPresetIndex = i;
+                    break;
+                }
+            }
+            if (ImGui::BeginCombo("Context window", kContextPresets[contextPresetIndex].label))
+            {
+                for (int i = 0; i < kPresetCount; ++i)
+                {
+                    bool const selected = (i == contextPresetIndex);
+                    if (ImGui::Selectable(kContextPresets[i].label, selected))
+                    {
+                        m_contextWindowTokens = kContextPresets[i].tokens;
+                        applyModelContextLimit();
+                        if (m_configManager != nullptr)
+                        {
+                            m_configManager->setValue<int>(
+                              "Agent", "contextWindowTokens", m_contextWindowTokens);
+                            m_configManager->save();
+                        }
+                    }
+                    if (selected)
+                    {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("History compaction budget. Auto uses the selected model's "
+                                  "reported context length; pick a fixed size (up to 4M tokens) "
+                                  "when the endpoint does not report one or you want a larger/smaller "
+                                  "window.");
+            }
+
             int maxOutputTokens = m_maxOutputTokens;
             if (ImGui::SliderInt("Max output tokens", &maxOutputTokens, 1024, 32768))
             {

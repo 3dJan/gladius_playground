@@ -19,6 +19,10 @@ namespace gladius::agent
     bool PermissionPolicy::requiresConfirmation(tools::ToolDefinition const & def,
                                                 nlohmann::json const & /*arguments*/) const
     {
+        if (m_autonomy == AutonomyLevel::WorkAutonomously)
+        {
+            return false;
+        }
         if (def.policy == tools::ToolPolicy::ExternalSideEffect)
         {
             return true;

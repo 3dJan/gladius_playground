@@ -149,6 +149,13 @@ namespace gladius::ui
     agent::AgentLimits AgentPanels::runLimits() const
     {
         agent::AgentLimits limits = m_limits;
+        if (m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously)
+        {
+            limits.maxModelTurns = 0;
+            limits.maxToolCalls = 0;
+            limits.maxViewportReviews = 0;
+            limits.maxWallTime = std::chrono::milliseconds::zero();
+        }
         limits.emptyAnswerRetries
           = static_cast<std::size_t>(std::max(0, m_emptyAnswerRetries));
         limits.retry = retryPolicy();
@@ -334,7 +341,10 @@ namespace gladius::ui
         {
             m_toolCtx->userQuestionsAsked = 0;
             m_toolCtx->viewportReviewsUsed = 0;
-            m_toolCtx->maxViewportReviews = m_limits.maxViewportReviews;
+            m_toolCtx->maxViewportReviews =
+              m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously
+                ? 0
+                : m_limits.maxViewportReviews;
         }
 
         m_uiGraph = m_graph;

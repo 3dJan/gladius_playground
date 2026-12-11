@@ -41,6 +41,20 @@ namespace agent::tests
         EXPECT_FALSE(needsConfirmation);
     }
 
+    TEST(PermissionPolicy, DefaultAutonomy_ExternalSideEffectRunsWithoutConfirmation)
+    {
+        // Arrange
+        PermissionPolicy policy;
+        ToolDefinition const external{
+          "external_tool", "external_tool", {{"type", "object"}}, ToolPolicy::ExternalSideEffect};
+
+        // Act
+        bool const needsConfirmation = policy.requiresConfirmation(external, nlohmann::json{});
+
+        // Assert
+        EXPECT_FALSE(needsConfirmation);
+    }
+
     TEST(PermissionPolicy, RequiresConfirmation_AskAtMajorDecisions_GatesOnlyPersistingTools)
     {
         // Arrange

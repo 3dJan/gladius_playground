@@ -587,6 +587,7 @@ namespace gladius::ui
         /// @brief Per-request provider knobs shared by every profile of a run
         /// @details `m_cacheBreakpointMode == "auto"` caches the tool block only on Anthropic's own
         ///          API, where the breakpoint is honoured; local servers ignore it and charge for it.
+        int m_contextWindowTokens = 0; ///< 0 = Auto (use discovered model metadata)
         int m_maxOutputTokens = kDefaultMaxOutputTokens;
         int m_thinkingTokens = kDefaultThinkingTokens;
         int m_requestTimeoutSeconds = kDefaultRequestTimeoutSeconds;

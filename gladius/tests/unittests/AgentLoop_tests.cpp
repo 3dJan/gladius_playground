@@ -877,6 +877,7 @@ namespace gladius::agent::tests
         overflowResp.error = "HTTP 400: prompt is too long";
         overflowResp.errorInfo = classifyHttpError(400, "prompt is too long", false, "local");
         provider.responses.push(overflowResp);
+        provider.responses.push(CompletionResponse{"Summary.", {}, "stop", true, ""});
         provider.responses.push(CompletionResponse{"Recovered after compaction.", {}, "stop", true, ""});
 
         Conversation conv;
@@ -908,9 +909,59 @@ namespace gladius::agent::tests
         // Assert
         EXPECT_TRUE(res.completed);
         EXPECT_EQ(res.finalMessage, "Recovered after compaction.");
-        ASSERT_EQ(provider.capturedRequests.size(), 2u);
-        EXPECT_LT(provider.capturedRequests[1].messages.size(),
+        ASSERT_EQ(provider.capturedRequests.size(), 3u);
+        EXPECT_LT(provider.capturedRequests[2].messages.size(),
                   provider.capturedRequests[0].messages.size());
+    }
+
+    TEST(AgentLoop, Run_ContextLengthExceeded_ZeroInitialTokenLimit_ShrinksBelowFourMessages)
+    {
+        // Arrange: 4 messages, no initial maxContextTokens (0 = Auto)
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        CompletionResponse overflowResp;
+        overflowResp.success = false;
+        overflowResp.error = "HTTP 400: prompt is too long";
+        overflowResp.errorInfo = classifyHttpError(400, "prompt is too long", false, "local");
+        provider.responses.push(overflowResp);
+        provider.responses.push(CompletionResponse{"Compacted summary.", {}, "stop", true, ""});
+        provider.responses.push(CompletionResponse{"Recovered.", {}, "stop", true, ""});
+
+        Conversation conv;
+        conv.appendUserText(std::string(4000, 'a'));
+        conv.append(Message{MessageRole::Assistant, {TextContent{std::string(4000, 'b')}}});
+        conv.appendUserText(std::string(4000, 'c'));
+        conv.append(Message{MessageRole::Assistant, {TextContent{"ok"}}});
+
+        ContextBuilder ctxBuilder;
+        ContextPolicy ctxPolicy;
+        ctxPolicy.maxContextTokens = 0;
+        ctxPolicy.maxHistoryMessages = 24;
+        ctxBuilder.setContextPolicy(ctxPolicy);
+        PermissionPolicy policy(AutonomyLevel::WorkAutonomously, PrivacySettings{});
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: shrank below original message count, compacted, and recovered
+        EXPECT_TRUE(res.completed);
+        EXPECT_EQ(res.finalMessage, "Recovered.");
+        ASSERT_EQ(provider.capturedRequests.size(), 3u);
+        EXPECT_LT(provider.capturedRequests[2].messages.size(),
+                  provider.capturedRequests[0].messages.size());
+        std::string retriedText;
+        for (auto const & message : provider.capturedRequests[2].messages)
+        {
+            retriedText += messageText(message);
+        }
+        EXPECT_NE(retriedText.find("Compacted summary."), std::string::npos);
     }
 
     TEST(AgentLoop, Run_AutonomousContextOverflow_CompactsDroppedWindowBeforeRetry)
@@ -2083,7 +2134,7 @@ namespace gladius::agent::tests
         Conversation conv;
         conv.appendUserText("Send the report");
         ContextBuilder ctxBuilder;
-        PermissionPolicy policy;
+        PermissionPolicy policy(AutonomyLevel::AskAtMajorDecisions, PrivacySettings{});
         AgentEventQueue queue;
         AgentLimits limits;
         io::CancellationToken cancel;
