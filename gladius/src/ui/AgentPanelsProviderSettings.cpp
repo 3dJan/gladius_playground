@@ -439,15 +439,56 @@ namespace gladius::ui
             }
             ImGui::TextDisabled(" Completion budget per model turn; too small makes the model stop "
                                 "mid-tool-call.");
-            int thinkingTokens = m_thinkingTokens;
-            if (ImGui::SliderInt("Thinking tokens", &thinkingTokens, 0, 8192))
+            struct ThinkingPreset
             {
-                m_thinkingTokens = thinkingTokens;
-                if (m_configManager != nullptr)
+                char const * label;
+                int tokens;
+            };
+            static constexpr ThinkingPreset kThinkingPresets[] = {
+              {"Unbounded (0)", 0},
+              {"1k", 1024},
+              {"2k", 2048},
+              {"4k", 4096},
+              {"8k", 8192},
+              {"16k", 16384},
+              {"32k", 32768},
+              {"64k", 65536},
+              {"128k", 131072}};
+            constexpr int kThinkingPresetCount =
+              static_cast<int>(sizeof(kThinkingPresets) / sizeof(kThinkingPresets[0]));
+            int thinkingPresetIndex = -1;
+            for (int i = 0; i < kThinkingPresetCount; ++i)
+            {
+                if (m_thinkingTokens == kThinkingPresets[i].tokens)
                 {
-                    m_configManager->setValue<int>("Agent", "thinkingTokens", m_thinkingTokens);
-                    m_configManager->save();
+                    thinkingPresetIndex = i;
+                    break;
                 }
+            }
+            std::string const customThinkingLabel =
+              thinkingPresetIndex >= 0 ? std::string{kThinkingPresets[thinkingPresetIndex].label}
+                                       : std::to_string(m_thinkingTokens);
+            if (ImGui::BeginCombo("Thinking tokens", customThinkingLabel.c_str()))
+            {
+                for (int i = 0; i < kThinkingPresetCount; ++i)
+                {
+                    bool const selected = (i == thinkingPresetIndex);
+                    if (ImGui::Selectable(kThinkingPresets[i].label, selected))
+                    {
+                        m_thinkingTokens = kThinkingPresets[i].tokens;
+                        if (m_configManager != nullptr)
+                        {
+                            m_configManager->setValue<int>(
+                              "Agent", "thinkingTokens", m_thinkingTokens);
+                            m_configManager->save();
+                        }
+                    }
+                    if (selected)
+                    {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                }
+                ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered())
             {

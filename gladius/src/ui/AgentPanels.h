@@ -666,6 +666,8 @@ namespace gladius::ui
         std::size_t m_autonomousRetries = 0;
         /// @brief A failed run is waiting for the autonomous retry the next frame performs
         bool m_autoRetryPending = false;
+        /// @brief Preserves a tightened ContextPolicy across a context-overflow retry
+        bool m_preserveTightenedContextOnRetry = false;
         std::string m_lastToolError;
         std::string m_lastToolErrorHint;
         /// @brief Classified m_lastError, shown in the footer with a settings shortcut

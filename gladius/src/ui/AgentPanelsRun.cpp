@@ -252,6 +252,25 @@ namespace gladius::ui
             // A manual retry starts a fresh streak: the next autonomous failure may retry again.
             m_autonomousRetries = 0;
         }
+        if (m_lastProviderError.kind == agent::ProviderErrorKind::ContextLengthExceeded)
+        {
+            agent::ContextPolicy tightened = m_contextBuilder.contextPolicy();
+            tightened.maxContextTokens = tightened.maxContextTokens > 0
+                                           ? std::max<std::size_t>(2048, tightened.maxContextTokens / 2)
+                                           : 8192;
+            tightened.maxHistoryMessages = std::max<std::size_t>(
+              1, (tightened.maxHistoryMessages > 0 ? tightened.maxHistoryMessages : 16) / 2);
+            tightened.pruneChunkMessages =
+              std::max<std::size_t>(1, tightened.maxHistoryMessages / 2);
+            tightened.maxImagesInHistory = 0;
+            if (tightened.summaryMaxChars > 0)
+            {
+                tightened.summaryMaxChars =
+                  std::max<std::size_t>(512, tightened.summaryMaxChars / 2);
+            }
+            m_contextBuilder.setContextPolicy(tightened);
+            m_preserveTightenedContextOnRetry = true;
+        }
         // Resume rather than resend: the failed prompt is already the last user message of the
         // conversation, so a second copy would ask the model the same thing twice.
         launchRun(m_lastRunPrompt, !m_lastRunAppended);
@@ -353,7 +372,11 @@ namespace gladius::ui
             std::lock_guard<std::mutex> lock(m_publishedStateMutex);
             m_publishedState.reset();
         }
-        applyModelContextLimit();
+        if (!m_preserveTightenedContextOnRetry)
+        {
+            applyModelContextLimit();
+        }
+        m_preserveTightenedContextOnRetry = false;
         m_steeringClosed = true;
         m_running.store(true);
 

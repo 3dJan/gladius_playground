@@ -1040,7 +1040,7 @@ namespace gladius::agent
         };
         if (m_policy.maxContextTokens > 0 && messages.size() > 1)
         {
-            std::size_t totalTokens = 0;
+            std::size_t totalTokens = (fixedBytes + 3) / 4;
             for (std::size_t i = firstSent; i < messages.size(); ++i)
             {
                 totalTokens += estimateMessageTokens(messages[i]);

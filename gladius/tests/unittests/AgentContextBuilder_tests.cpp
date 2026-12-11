@@ -684,6 +684,35 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_LT(stats.messagesSent, conversation.size());
     }
 
+    TEST(ContextBuilder, MaxContextTokens_CountsFixedOverheadWhenPruning)
+    {
+        // Arrange: history alone is small (~300 tokens), but system prompt + tools + live context
+        // push totalTokens past maxContextTokens, so older history must still be pruned.
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0;
+        policy.pruneChunkMessages = 2;
+        policy.maxContextTokens = 400;
+        builder.setContextPolicy(policy);
+
+        Conversation conversation;
+        conversation.appendUserText("Design a bracket.");
+        for (int i = 0; i < 6; ++i)
+        {
+            std::string const callId = "c_" + std::to_string(i);
+            conversation.appendAssistant("step " + std::string(40, 'x'), {makeCall(callId)});
+            conversation.appendToolResult(callId, {{"ok", true}});
+        }
+
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        gladius::agent::ContextBuildStats stats;
+        (void) builder.build(conversation, registry, privacy, {}, &stats);
+
+        EXPECT_GT(stats.messagesPruned, 0u);
+        EXPECT_LT(stats.messagesSent, conversation.size());
+    }
+
     TEST(ContextBuilder, ComponentRolePrompt_CarriesSnippetRules)
     {
         // Arrange / Act: a component designer writes snippets on either surface, a reviewer does not
