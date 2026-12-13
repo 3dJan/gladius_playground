@@ -152,6 +152,7 @@ namespace gladius::design
                                                                "get_node",
                                                                "get_program_snippet",
                                                                "report_iteration_decision",
+                                                               "request_visual_review",
                                                                "search_library_items",
                                                                "update_todo_item"};
 

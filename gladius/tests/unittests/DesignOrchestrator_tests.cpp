@@ -2065,4 +2065,211 @@ namespace gladius::agent::tests
         EXPECT_TRUE(graph.isNodeFrozen(n1));
         EXPECT_TRUE(graph.isNodeFrozen(n2));
     }
+
+    namespace
+    {
+        /// @brief PO provider that counts image parts in the first request, then decides
+        class PoImageCountingProvider final : public IAiProvider
+        {
+          public:
+            PoImageCountingProvider(std::size_t & imageCount, std::size_t & calls)
+                : m_imageCount(imageCount)
+                , m_calls(calls)
+            {
+            }
+            std::string name() const override { return "po-image-counter"; }
+            coro::task<CompletionResponse> complete(CompletionRequest const & request,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                if (m_calls++ == 0)
+                {
+                    for (auto const & message : request.messages)
+                    {
+                        for (auto const & part : message.parts)
+                        {
+                            if (std::holds_alternative<ImageContent>(part))
+                            {
+                                ++m_imageCount;
+                            }
+                        }
+                    }
+                }
+                co_return CompletionResponse{
+                  "Done",
+                  {ToolCall{"dec",
+                            "report_iteration_decision",
+                            {{"decision", "complete"}, {"rationale", "Reviewed"}}}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+
+          private:
+            std::size_t & m_imageCount;
+            std::size_t & m_calls;
+        };
+
+        struct PoSightHarness
+        {
+            std::shared_ptr<events::Logger> logger
+              = std::make_shared<events::Logger>(events::OutputMode::Silent);
+            Document targetDoc;
+            design::DesignGraph graph;
+            design::TodoStore todos;
+            std::string frozenNode;
+            std::string openNode;
+
+            explicit PoSightHarness()
+                : targetDoc(logger)
+            {
+                EXPECT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+                frozenNode = graph.addNode(design::DesignNodeType::Component, "Accepted");
+                openNode = graph.addNode(design::DesignNodeType::Component, "StillOpen");
+            }
+
+            /// @brief One component is accepted on the first attempt, the other needs a second
+            void wireLeaf(DesignOrchestrator & orchestrator)
+            {
+                orchestrator.setLeafRunner(
+                  [this](ComponentTask const & task,
+                         std::size_t attempt,
+                         std::string const &,
+                         design::DesignGraph &,
+                         design::TodoStore &,
+                         io::CancellationToken const &)
+                  {
+                      if (task.nodeId == openNode)
+                      {
+                          LeafExecutionOutcome fail;
+                          fail.loopCompleted = true;
+                          fail.hasReport = true;
+                          fail.componentValidation.passed = false;
+                          // A fresh reason per attempt keeps the stalemate detector quiet, so the
+                          // product owner is the one that ends the run.
+                          fail.componentValidation.error = "Needs refinement " + task.nodeId
+                                                          + "#" + std::to_string(attempt);
+                          return fail;
+                      }
+                      return makePassingOutcome(task.nodeId, "leaf_only");
+                  });
+            }
+
+            void wireVisual(DesignOrchestrator & orchestrator, bool judgePasses, bool vision)
+            {
+                orchestrator.setVisualCallbacks(
+                  [](int, int, std::string const &, compute::ProjectionMode)
+                    -> coro::task<design::ViewportCaptureResult>
+                  {
+                      co_return design::ViewportCaptureResult{
+                        {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
+                        nlohmann::json::object(),
+                        {}};
+                  },
+                  [judgePasses](std::string const &,
+                                std::string const &,
+                                std::vector<std::string> const &,
+                                std::vector<std::string> const &,
+                                std::vector<std::pair<std::string, std::vector<std::byte>>> const &,
+                                std::vector<std::pair<std::string, nlohmann::json>> const &,
+                                std::vector<design::ReferenceImage> const &)
+                    -> coro::task<design::VisualJudgeResult>
+                  {
+                      if (judgePasses)
+                      {
+                          co_return design::VisualJudgeResult{true, true, 0.9, "Clean", {}, ""};
+                      }
+                      co_return design::VisualJudgeResult{
+                        true, false, 0.9, "Missing feature", {"No connector"}, ""};
+                  },
+                  vision);
+            }
+
+            OrchestratorConfig poConfig()
+            {
+                OrchestratorConfig cfg;
+                cfg.composeIntoTargetDocument = false;
+                cfg.runProductOwnerReview = true;
+                cfg.maxRedesignsPerNode = 0;
+                cfg.maxAttemptsPerNodePerIteration = 1;
+                cfg.hardMaxIterations = 2;
+                cfg.maxTotalModelTurns = 0;
+                cfg.maxTotalToolCalls = 0;
+                cfg.maxTotalWallTime = std::chrono::milliseconds(0);
+                return cfg;
+            }
+
+            [[nodiscard]] std::vector<ComponentTask> tasks() const
+            {
+                return {ComponentTask{.nodeId = frozenNode}, ComponentTask{.nodeId = openNode}};
+            }
+        };
+    } // namespace
+
+    TEST(ProductOwnerReview_JudgePass, PromptCarriesOnlyTheIsometricView)
+    {
+        // Arrange
+        PoSightHarness h;
+        DesignOrchestrator orchestrator(h.graph, h.todos, &h.targetDoc);
+        h.wireLeaf(orchestrator);
+        h.wireVisual(orchestrator, /*judgePasses=*/true, /*vision=*/true);
+        std::size_t imageCount = 0;
+        std::size_t calls = 0;
+        orchestrator.setOrchestratorProviderFactory(
+          [&]() -> std::unique_ptr<IAiProvider>
+          { return std::make_unique<PoImageCountingProvider>(imageCount, calls); });
+
+        // Act
+        auto const result = orchestrator.run(h.tasks(), h.poConfig(), io::CancellationToken{});
+
+        // Assert: the run ends when the owner says so; one component stays open on purpose
+        EXPECT_FALSE(result.completed);
+        EXPECT_EQ(calls, 1u);
+        EXPECT_EQ(imageCount, 1u);
+        EXPECT_EQ(result.iterations.front().poImagesAttached, 1u);
+    }
+
+    TEST(ProductOwnerReview_JudgeFail, PromptCarriesAllFourViews)
+    {
+        // Arrange
+        PoSightHarness h;
+        DesignOrchestrator orchestrator(h.graph, h.todos, &h.targetDoc);
+        h.wireLeaf(orchestrator);
+        h.wireVisual(orchestrator, /*judgePasses=*/false, /*vision=*/true);
+        std::size_t imageCount = 0;
+        std::size_t calls = 0;
+        orchestrator.setOrchestratorProviderFactory(
+          [&]() -> std::unique_ptr<IAiProvider>
+          { return std::make_unique<PoImageCountingProvider>(imageCount, calls); });
+
+        // Act
+        auto const result = orchestrator.run(h.tasks(), h.poConfig(), io::CancellationToken{});
+
+        // Assert: a failed verdict widens the evidence the owner reads for itself
+        EXPECT_EQ(calls, 1u);
+        EXPECT_EQ(imageCount, 4u);
+        EXPECT_EQ(result.iterations.front().poImagesAttached, 4u);
+    }
+
+    TEST(ProductOwnerReview_NoVision, PromptStaysTextOnly)
+    {
+        // Arrange
+        PoSightHarness h;
+        DesignOrchestrator orchestrator(h.graph, h.todos, &h.targetDoc);
+        h.wireLeaf(orchestrator);
+        h.wireVisual(orchestrator, /*judgePasses=*/true, /*vision=*/false);
+        std::size_t imageCount = 0;
+        std::size_t calls = 0;
+        orchestrator.setOrchestratorProviderFactory(
+          [&]() -> std::unique_ptr<IAiProvider>
+          { return std::make_unique<PoImageCountingProvider>(imageCount, calls); });
+
+        // Act
+        auto const result = orchestrator.run(h.tasks(), h.poConfig(), io::CancellationToken{});
+
+        // Assert
+        EXPECT_EQ(calls, 1u);
+        EXPECT_EQ(imageCount, 0u);
+        EXPECT_EQ(result.iterations.front().poImagesAttached, 0u);
+    }
 } // namespace gladius::agent::tests

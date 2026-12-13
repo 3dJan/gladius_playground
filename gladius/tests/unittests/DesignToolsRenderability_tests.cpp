@@ -1078,6 +1078,30 @@ namespace gladius::design::tests
         EXPECT_EQ(*seenRequest, "a birdhouse with a pitched roof");
     }
 
+    TEST(RequestVisualReview_ProductOwnerSurface, ToolCall_RunsOnceAndThenRefusesTheSecond)
+    {
+        // Arrange: the product owner may ask for one independent review per iteration
+        DocumentHarness harness(true, DesignToolSurface::ProductOwner);
+        harness.seedTemplate();
+        auto const calls = std::make_shared<std::size_t>(0);
+        installCountingJudge(harness.ctx, calls);
+        harness.ctx.userRequest = "a birdhouse with a pitched roof";
+        harness.ctx.maxVisualReviews = 1;
+
+        // Act
+        auto const first =
+          harness.executor.executeSync("request_visual_review", {}, harness.cancellation);
+        auto const second =
+          harness.executor.executeSync("request_visual_review", {}, harness.cancellation);
+
+        // Assert
+        EXPECT_TRUE(first.value("success", false)) << first.dump();
+        EXPECT_EQ(*calls, 1u);
+        EXPECT_FALSE(second.value("success", true)) << second.dump();
+        EXPECT_NE(second.value("error", "").find("budget"), std::string::npos) << second.dump();
+        EXPECT_EQ(*calls, 1u);
+    }
+
     TEST(ReclassifyChecklistEntry_VisionAvailable, ToolCall_StillPromotesTheEntryToAGate)
     {
         // Arrange: a visual entry exists while the model can see images

@@ -379,6 +379,12 @@ namespace gladius::agent
                    "- You may add requirements when components need to be compatible, and add "
                    "components or helper functions when the design is missing something.\n"
                    "- Give each focused node one concrete instruction (what to fix, by how much).\n"
+                   "- You may receive rendered views of the current model. They are live renders, "
+                   "and your own reading of them is independent evidence next to the vision "
+                   "judge's verdict text; when they disagree, say which one you trust and why. A "
+                   "visual problem is a reason to refine the component, never a reason to stop. "
+                   "You can also call request_visual_review once for a fresh independent second "
+                   "opinion.\n"
                    "- Finish with report_iteration_decision: continue with focusNodes, or complete "
                    "when every requirement is covered. Ask the user only when a real decision is "
                    "theirs to make.\n";

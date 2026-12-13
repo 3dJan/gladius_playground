@@ -462,7 +462,8 @@ namespace gladius::agent
     IterationVisualReview DesignOrchestrator::runIterationVisualReview(
       std::size_t iteration,
       io::CancellationToken const & cancellation,
-      trace::AgentTraceRecorder * trace) const
+      trace::AgentTraceRecorder * trace,
+      bool keepViews) const
     {
         IterationVisualReview review;
         if (!m_supportsVision || !m_captureViewport || !m_visualJudge || m_targetDocument == nullptr)
@@ -567,6 +568,10 @@ namespace gladius::agent
         review.passes = verdict->passes;
         review.observed = verdict->observed;
         review.issues = verdict->issues;
+        if (keepViews)
+        {
+            review.views = std::move(views);
+        }
         judgePhase.addFields({{"available", true},
                               {"passes", verdict->passes},
                               {"confidence", verdict->confidence},
@@ -710,6 +715,13 @@ namespace gladius::agent
         ctx.libraryIndex = &m_libraryIndex;
         ctx.iterationDecision = &decision;
         ctx.autonomous = config.autonomous;
+        // The owner may ask the independent judge for a second opinion; the judge stays a
+        // stateless call, so a capped number of asks cannot turn into self-assessment loops.
+        ctx.captureViewport = m_captureViewport;
+        ctx.visualJudge = m_visualJudge;
+        ctx.userRequest = m_userRequest;
+        ctx.supportsVision = m_supportsVision;
+        ctx.maxVisualReviews = 1;
 
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, ctx, design::DesignToolSurface::ProductOwner);
@@ -721,6 +733,13 @@ namespace gladius::agent
                                      { return policy.evaluateTool(def, args); });
         ContextBuilder contextBuilder;
         contextBuilder.setRole(AgentRole::ProductOwner);
+        // With conversationReuse the owner's history spans iterations, so unbounded renders would
+        // replay on every later turn. Four is one full review's worth of views, so pruning never
+        // cuts into the evidence of the iteration being decided; older iterations go first.
+        ContextPolicy poPolicy = contextBuilder.contextPolicy();
+        poPolicy.maxImagesInHistory = 4;
+        poPolicy.imagePruneChunk = 4;
+        contextBuilder.setContextPolicy(poPolicy);
 
         Conversation localConversation;
         Conversation & conversation =
@@ -770,6 +789,35 @@ namespace gladius::agent
         }
         prompt << "\nDecide with report_iteration_decision.";
         conversation.appendUserText(prompt.str());
+
+        // The owner reads the same renders the judge saw, so the verdict text and the owner's own
+        // reading are independent evidence. Bounded: isometric only when the judge passed, all
+        // views when it failed, and nothing while no component is frozen (the scene is not yet a
+        // design worth inspecting). The ContextBuilder image budget prunes older iterations.
+        if (visualReview != nullptr && visualReview->available && m_supportsVision
+            && std::any_of(tasks.begin(), tasks.end(),
+                           [this](ComponentTask const & t) { return m_graph.isNodeFrozen(t.nodeId); }))
+        {
+            std::vector<std::pair<std::string, std::vector<std::byte>>> attached;
+            for (auto const & [preset, png] : visualReview->views)
+            {
+                if (visualReview->passes && preset != "isometric")
+                {
+                    continue;
+                }
+                attached.emplace_back(preset, png);
+            }
+            for (auto const & [preset, png] : attached)
+            {
+                conversation.appendUserLabeledImage("Rendered view (camera: " + preset + ")",
+                                                    std::vector<std::byte>(png));
+            }
+            m_lastPoImagesAttached = attached.size();
+        }
+        else
+        {
+            m_lastPoImagesAttached = 0;
+        }
 
         AgentEventQueue localEvents;
         AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
@@ -1849,9 +1897,9 @@ namespace gladius::agent
         syncUnlimitedFromRunControl();
         bool const budgetLeft =
           activeConfig.hardMaxIterations == 0 || iteration < activeConfig.hardMaxIterations;
-        IterationVisualReview const visualReview = runIterationVisualReview(iteration,
-                                                                             cancellation,
-                                                                             trace);
+        IterationVisualReview const visualReview =
+          runIterationVisualReview(iteration, cancellation, trace,
+                                   activeConfig.runProductOwnerReview);
         if (acceptedNodes < totalNodes && budgetLeft && !stalemate
             && (activeConfig.maxTotalModelTurns == 0
                 || result.totalModelTurns < activeConfig.maxTotalModelTurns))
@@ -1879,6 +1927,13 @@ namespace gladius::agent
         record.visualPasses = visualReview.passes;
         record.visualObserved = visualReview.observed;
         record.visualIssues = visualReview.issues;
+        record.poImagesAttached = m_lastPoImagesAttached;
+        if (trace != nullptr && m_lastPoImagesAttached != 0)
+        {
+            trace::ScopedTracePhase poPhase(trace, "productOwner");
+            poPhase.addFields({{"iteration", iteration},
+                               {"poImagesAttached", m_lastPoImagesAttached}});
+        }
         record.snapshotPath = writeIterationSnapshot(iteration, decision, visualReview);
         if (!record.snapshotPath.empty())
         {

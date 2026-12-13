@@ -185,6 +185,8 @@ namespace gladius::agent
         std::string visualObserved;
         /// @brief Issues the judge listed when the verdict failed
         std::vector<std::string> visualIssues;
+        /// @brief Renders attached to the product-owner prompt for that iteration
+        std::size_t poImagesAttached = 0;
     };
 
     /// @brief Outcome of the advisory visual review at the close of one iteration
@@ -200,6 +202,13 @@ namespace gladius::agent
         std::vector<std::string> issues;
         /// @brief Why the review could not run or the judge failed
         std::string error;
+        /**
+         * @brief The rendered views the verdict was based on, named by camera preset
+         * @details The product owner re-reads these itself instead of acting only on the judge's
+         *          paraphrase; they are reused captures, so no extra viewport cost. Held only when
+         *          the product-owner review can use them.
+         */
+        std::vector<std::pair<std::string, std::vector<std::byte>>> views;
     };
 
     /// @brief Aggregate metrics emitted by `DesignOrchestrator::run`
@@ -382,7 +391,8 @@ namespace gladius::agent
         [[nodiscard]] IterationVisualReview runIterationVisualReview(
           std::size_t iteration,
           io::CancellationToken const & cancellation,
-          trace::AgentTraceRecorder * trace) const;
+          trace::AgentTraceRecorder * trace,
+          bool keepViews = false) const;
 
         /// @brief Write the iteration snapshot next to the design document
         std::string writeIterationSnapshot(std::size_t iteration,
@@ -439,6 +449,8 @@ namespace gladius::agent
         /// @brief Host vision judge used by the per-iteration visual review
         design::VisualJudgeCallback m_visualJudge;
         std::string m_userRequest;
+        /// @brief Renders attached by the most recent product-owner review, for the trace record
+        std::size_t m_lastPoImagesAttached = 0;
         /// @brief False when the active model cannot see images; skips the visual review
         bool m_supportsVision = true;
     };
