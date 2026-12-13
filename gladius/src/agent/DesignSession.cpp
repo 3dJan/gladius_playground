@@ -1369,6 +1369,7 @@ namespace gladius::agent
             }
             orchestrator.setEventQueue(m_eventQueue);
             orchestrator.setRunControl(m_runControl);
+            orchestrator.setUserRequest(userRequest);
             orchestrator.setSharedConversation(m_sharedRunConversation);
             // The host's viewport capture and vision judge drive the per-iteration visual review;
             // without them the owner closes iterations without ever seeing the geometry.

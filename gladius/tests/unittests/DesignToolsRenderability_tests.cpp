@@ -982,11 +982,14 @@ namespace gladius::design::tests
 
     namespace
     {
-        /// @brief Installs a counting vision judge on the harness context
-        void installCountingJudge(DesignToolContext & ctx, std::shared_ptr<std::size_t> calls)
+        /// @brief Installs a counting vision judge that also records the forwarded request
+        void installCountingJudge(DesignToolContext & ctx,
+                                  std::shared_ptr<std::size_t> calls,
+                                  std::shared_ptr<std::string> seenRequest = {})
         {
             ctx.visualJudge =
-              [calls](std::string const &,
+              [calls, seenRequest](std::string const &,
+                      std::string const & userRequest,
                       std::vector<std::string> const &,
                       std::vector<std::string> const &,
                       std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
@@ -994,6 +997,10 @@ namespace gladius::design::tests
                       std::vector<ReferenceImage> const &) -> coro::task<VisualJudgeResult>
               {
                   ++(*calls);
+                  if (seenRequest != nullptr)
+                  {
+                      *seenRequest = userRequest;
+                  }
                   co_return VisualJudgeResult{
                     .available = true, .passes = !views.empty(), .observed = "sphere visible"};
               };
@@ -1045,6 +1052,30 @@ namespace gladius::design::tests
         EXPECT_TRUE(second.value("success", false)) << second.dump();
         EXPECT_TRUE(second["visualVerdict"].value("fromCache", false)) << second.dump();
         EXPECT_EQ(*calls, 1u);
+    }
+
+    TEST(RequestVisualReview_UserRequestSet, ToolCall_ForwardsTheVerbatimRequestToTheJudge)
+    {
+        // Arrange
+        DocumentHarness harness;
+        auto const functionId = harness.addShapeFunction("main", 3);
+        ASSERT_TRUE(harness.executor
+                      .executeSync("ensure_output_chain",
+                                   {{"functionId", static_cast<int>(functionId)}},
+                                   harness.cancellation)
+                      .value("success", false));
+        auto const calls = std::make_shared<std::size_t>(0);
+        auto const seenRequest = std::make_shared<std::string>();
+        installCountingJudge(harness.ctx, calls, seenRequest);
+        harness.ctx.userRequest = "a birdhouse with a pitched roof";
+
+        // Act
+        auto const result =
+          harness.executor.executeSync("request_visual_review", {}, harness.cancellation);
+
+        // Assert: the judge judges the user's own words, not an agent paraphrase
+        EXPECT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_EQ(*seenRequest, "a birdhouse with a pitched roof");
     }
 
     TEST(ReclassifyChecklistEntry_VisionAvailable, ToolCall_StillPromotesTheEntryToAGate)

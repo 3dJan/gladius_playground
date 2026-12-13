@@ -542,6 +542,7 @@ namespace gladius::agent
             coro::sync_wait([&]() -> coro::task<void>
             {
                 verdict = co_await m_visualJudge(m_graph.goal(),
+                                                 m_userRequest,
                                                  requirements,
                                                  visualLabels,
                                                  views,

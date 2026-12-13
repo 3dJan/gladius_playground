@@ -314,6 +314,12 @@ namespace gladius::agent
             m_supportsVision = supportsVision;
         }
 
+        /// @brief The user's verbatim request, forwarded to the judge as the intent of record
+        void setUserRequest(std::string userRequest)
+        {
+            m_userRequest = std::move(userRequest);
+        }
+
         /// @brief Re-queue `nodeId` and any downstream dependents after a requirement revision
         void reviseRequirementAndRequeue(std::string const & requirementId,
                                          std::string const & newDescription,
@@ -432,6 +438,7 @@ namespace gladius::agent
         design::ViewportCaptureCallback m_captureViewport;
         /// @brief Host vision judge used by the per-iteration visual review
         design::VisualJudgeCallback m_visualJudge;
+        std::string m_userRequest;
         /// @brief False when the active model cannot see images; skips the visual review
         bool m_supportsVision = true;
     };

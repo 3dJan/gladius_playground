@@ -45,6 +45,7 @@ namespace gladius::agent
 
         [[nodiscard]] coro::task<VisionVerdict> judge(
           std::string const & goal,
+          std::string const & userRequest,
           std::vector<std::string> const & requirements,
           std::vector<std::string> const & visualRubric,
           std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,

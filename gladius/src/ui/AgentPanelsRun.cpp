@@ -359,6 +359,8 @@ namespace gladius::ui
         m_requirementEdits.applyTo(m_graph);
         if (m_toolCtx)
         {
+            // The judge judges the user's intent, not the agent's paraphrase of it
+            m_toolCtx->userRequest = promptForKnowledge;
             m_toolCtx->userQuestionsAsked = 0;
             m_toolCtx->viewportReviewsUsed = 0;
             m_toolCtx->maxViewportReviews =
@@ -502,6 +504,7 @@ namespace gladius::ui
                       m_toolCtx->visualJudge =
                         [&provider](
                           std::string const & goal,
+                          std::string const & userRequest,
                           std::vector<std::string> const & requirements,
                           std::vector<std::string> const & visualChecks,
                           std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
@@ -522,7 +525,7 @@ namespace gladius::ui
                               }
                           }
                           auto const v = co_await judge.judge(
-                            goal, requirements, visualChecks, views, viewFraming, refs);
+                            goal, userRequest, requirements, visualChecks, views, viewFraming, refs);
                           co_return design::VisualJudgeResult{
                             v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
                       };
@@ -855,6 +858,7 @@ namespace gladius::ui
                 m_toolCtx->visualJudge =
                   [&provider](
                     std::string const & goal,
+                    std::string const & userRequest,
                     std::vector<std::string> const & requirements,
                     std::vector<std::string> const & visualChecks,
                     std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
@@ -875,7 +879,7 @@ namespace gladius::ui
                         }
                     }
                     auto const v = co_await judge.judge(
-                      goal, requirements, visualChecks, views, viewFraming, refs);
+                      goal, userRequest, requirements, visualChecks, views, viewFraming, refs);
                     co_return design::VisualJudgeResult{
                       v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
                 };

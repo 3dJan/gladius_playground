@@ -86,9 +86,10 @@ namespace gladius::design
         std::string hint;
     };
 
-    /// @brief Callback that evaluates rendered views against the design goal, requirements, visual rubric, and reference images
+    /// @brief Callback that evaluates rendered views against the user's request, design goal, requirements, visual rubric, and reference images
     using VisualJudgeCallback = std::function<coro::task<VisualJudgeResult>(
       std::string const & goal,
+      std::string const & userRequest,
       std::vector<std::string> const & requirements,
       std::vector<std::string> const & visualChecks,
       std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
@@ -310,6 +311,10 @@ namespace gladius::design
         std::size_t visualReviewsUsed = 0;
         /// @brief Tokens the vision judge consumed in this run
         agent::TokenUsage visualReviewUsage;
+        /// @brief The user's verbatim design request, forwarded to the vision judge
+        /// @details Requirements are an agent interpretation of intent; the judge needs the
+        ///          original wording to spot what the interpretation left out.
+        std::string userRequest;
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

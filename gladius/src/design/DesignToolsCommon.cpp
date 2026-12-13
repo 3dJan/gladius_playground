@@ -578,7 +578,7 @@ namespace gladius::design::detail
                            "with get_model_summary, then request the review again.";
             co_return verdict;
         }
-        std::string const rubricKey = rubricKeyOf(visualRubric);
+        std::string const rubricKey = rubricKeyOf(visualRubric) + "|" + ctx.userRequest;
         std::size_t const refCount = ctx.graph.referenceImages().size();
         for (auto const & entry : ctx.cache.verdictCache)
         {
@@ -642,6 +642,7 @@ namespace gladius::design::detail
 
         ++ctx.visualReviewsUsed;
         VisualJudgeResult const fresh = co_await ctx.visualJudge(ctx.graph.goal(),
+                                                                ctx.userRequest,
                                                                 reqDescriptions,
                                                                 visualRubric,
                                                                 views,

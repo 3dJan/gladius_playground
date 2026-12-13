@@ -1008,6 +1008,7 @@ namespace gladius::agent::tests
                 {}};
           },
           [&judgeCalls](std::string const &,
+                        std::string const &,
                         std::vector<std::string> const &,
                         std::vector<std::string> const &,
                         std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
@@ -1069,6 +1070,7 @@ namespace gladius::agent::tests
                 {}};
           },
           [](std::string const &,
+             std::string const &,
              std::vector<std::string> const &,
              std::vector<std::string> const &,
              std::vector<std::pair<std::string, std::vector<std::byte>>> const &,

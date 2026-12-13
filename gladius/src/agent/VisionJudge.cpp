@@ -13,8 +13,13 @@ namespace gladius::agent
     {
         constexpr char const * const kVisionJudgeSystemPrompt =
           "You are a strict, independent QA judge for 3D CAD models produced by a design agent.\n"
-          "You are shown rendered views of the produced model together with the design goal, "
+          "You are shown the user's original request in their own words, the design goal, "
           "requirements, visual inspection criteria, and any user/concept reference images.\n"
+          "The requirements were written by the design agent and may under-specify, over-specify, "
+          "or misread what the user asked for. Reason from the user's request first: report what "
+          "is missing to fulfil the user's stated intent even when the requirement list says the "
+          "model is complete, and do not fail the model for agent-invented criteria the user never "
+          "asked for.\n"
           "Judge only what is visible in the images.\n"
           "Faces that point away from the scene light are rendered dark; a dark area is not by "
           "itself evidence of a missing feature.\n"
@@ -123,6 +128,7 @@ namespace gladius::agent
 
     coro::task<VisionVerdict> VisionJudge::judge(
       std::string const & goal,
+      std::string const & userRequest,
       std::vector<std::string> const & requirements,
       std::vector<std::string> const & visualRubric,
       std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
@@ -136,7 +142,12 @@ namespace gladius::agent
             co_return verdict;
         }
 
-        std::string prompt = "Design goal: " + (goal.empty() ? "(unspecified)" : goal) + "\n";
+        std::string prompt;
+        if (!userRequest.empty())
+        {
+            prompt += "The user asked, in their own words:\n" + userRequest + "\n";
+        }
+        prompt += "Design goal: " + (goal.empty() ? "(unspecified)" : goal) + "\n";
         if (!requirements.empty())
         {
             prompt += "\nRequirements:\n";
