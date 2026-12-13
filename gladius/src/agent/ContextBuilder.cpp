@@ -787,6 +787,13 @@ namespace gladius::agent
             live << "- BUDGET WARNING: " << capSection(snapshot.budgetWarningSummary, 600, "")
                << "\n";
         }
+        // Disclosed from turn 1 so a costly independent review is a deliberate spend, not a wall
+        // discovered at the end of the run.
+        if (!snapshot.visualReviewSummary.empty())
+        {
+            live << "- VISUAL REVIEWS: " << capSection(snapshot.visualReviewSummary, 400, "")
+               << "\n";
+        }
         if (!snapshot.requirementChangesSummary.empty())
         {
             live << "- USER REQUIREMENT CHANGES (update your plan accordingly):\n"

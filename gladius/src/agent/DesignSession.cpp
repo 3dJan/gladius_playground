@@ -1170,20 +1170,19 @@ namespace gladius::agent
             } const editGateGuard{m_ctx, m_ctx.requireDesignPlanBeforeEdit};
             m_ctx.requireDesignPlanBeforeEdit = planEnabled;
 
+            // The review budget is the host's, not the model's: 0 keeps it unlimited for
+            // cost-free local models, a positive cap makes every ask a deliberate spend.
+            m_ctx.maxVisualReviews = config.maxVisualReviewsPerRun;
+            m_ctx.visualReviewsUsed = 0;
+            m_ctx.visualReviewUsage = {};
+            m_ctx.milestoneVisualReviewEnabled =
+              planEnabled && m_ctx.supportsVision && static_cast<bool>(m_ctx.visualJudge)
+              && static_cast<bool>(m_ctx.captureViewport);
+
             AgentEventQueue localEvents;
             AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
             AgentLoop loop;
-            auto const devResult = coro::sync_wait(loop.run(
-              conversation,
-              *provider,
-              registry,
-              executor,
-              contextBuilder,
-              policy,
-              events,
-              config.developLimits,
-              cancellation,
-              AgentRunOptions{
+            AgentRunOptions devOptions{
                 .isDesignComplete =
                   [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
                 .snapshotProvider =
@@ -1203,6 +1202,25 @@ namespace gladius::agent
                       snap.designGraphSummary = m_graph.summarize();
                       snap.todoSummary = m_todos.summarize();
                       snap.designPlanSummary = m_graph.plan().summarizeCard();
+                      if (m_ctx.visualJudge && m_ctx.captureViewport)
+                      {
+                          std::ostringstream reviews;
+                          reviews << m_ctx.visualReviewsUsed;
+                          if (m_ctx.maxVisualReviews != 0)
+                          {
+                              reviews << " of " << m_ctx.maxVisualReviews;
+                          }
+                          else
+                          {
+                              reviews << " (unlimited)";
+                          }
+                          reviews << "; each costs 4 captures + 1 vision call ("
+                                  << m_ctx.visualReviewUsage.inputTokens << " prompt/"
+                                  << m_ctx.visualReviewUsage.outputTokens
+                                  << " completion tokens so far). The verdict is memoised while the "
+                                     "model is unchanged, so re-checking after an edit is what costs.";
+                          snap.visualReviewSummary = reviews.str();
+                      }
                       if (m_ctx.skills)
                       {
                           snap.availableSkillsSummary = m_ctx.skills->summarizeForPrompt();
@@ -1236,7 +1254,18 @@ namespace gladius::agent
                   config.designPlanMode == DesignPlanMode::Full
                     ? std::function<std::string()>([this]()
                                                    { return m_graph.plan().summarizeReanchor(); })
-                    : std::function<std::string()>{}}));
+                    : std::function<std::string()>{}};
+            auto const devResult = coro::sync_wait(loop.run(
+              conversation,
+              *provider,
+              registry,
+              executor,
+              contextBuilder,
+              policy,
+              events,
+              config.developLimits,
+              cancellation,
+              std::move(devOptions)));
 
             if (m_ctx.transactions.isActive() && m_targetDocument != nullptr
                 && m_targetDocument->getAssembly() != nullptr)
@@ -1268,6 +1297,115 @@ namespace gladius::agent
             if (m_graph.phase() == design::DesignPhase::Complete)
             {
                 session.completed = true;
+                return session;
+            }
+
+            // The harness's own finish attempt is the last quality gate of a continuous run. Its
+            // rejection carries the judge verdict and the failing gates, so it must reach the
+            // agent instead of ending the run: without a continuation the most expensive evidence
+            // computed in the whole session is only ever shown to the user.
+            if (config.finishAtEnd && m_targetDocument != nullptr
+                && config.maxFinishContinuations != 0 && !cancellation.isCancelled())
+            {
+                auto const runFinish =
+                  [this](io::CancellationToken const & token)
+                  {
+                      tools::ToolRegistry finishRegistry;
+                      design::registerDesignTools(finishRegistry, m_ctx,
+                                                  design::DesignToolSurface::Full);
+                      auto const finish = finishRegistry.getTool("finish_design");
+                      if (finish == nullptr)
+                      {
+                          return nlohmann::json{{"success", false},
+                                                {"error", "finish_design is unavailable"}};
+                      }
+                      return coro::sync_wait(finish->execute(nlohmann::json::object(), token));
+                  };
+                auto const failureText =
+                  [](nlohmann::json const & rejected)
+                  {
+                      std::ostringstream out;
+                      out << "The harness called finish_design and it was REJECTED.\nReason: "
+                          << rejected.value("error", std::string{"finish_design did not succeed"})
+                          << "\n";
+                      if (rejected.contains("hint"))
+                      {
+                          out << "Hint: " << rejected["hint"].get<std::string>() << "\n";
+                      }
+                      for (char const * key : {"visualVerdict", "abortEvidence",
+                                              "renderabilityBlockers", "unverifiedVisualEntries"})
+                      {
+                          if (rejected.contains(key))
+                          {
+                              out << key << ": " << rejected[key].dump() << "\n";
+                          }
+                      }
+                      out << "This evidence came from the independent checks, not from you. Fix the "
+                             "named problems and call finish_design yourself when they are solved.";
+                      return out.str();
+                  };
+
+                auto finishResult = runFinish(cancellation);
+                if (finishResult.value("success", false))
+                {
+                    session.completed = true;
+                    return session;
+                }
+                conversation.appendUserText(failureText(finishResult));
+
+                int continuations = 0;
+                while ((config.maxFinishContinuations < 0
+                        || static_cast<std::size_t>(continuations)
+                             < static_cast<std::size_t>(config.maxFinishContinuations))
+                       && !cancellation.isCancelled())
+                {
+                    ++continuations;
+                    auto const contResult = coro::sync_wait(loop.run(
+                      conversation,
+                      *provider,
+                      registry,
+                      executor,
+                      contextBuilder,
+                      policy,
+                      events,
+                      config.continuationLimits,
+                      cancellation,
+                      AgentRunOptions{
+                        .isDesignComplete =
+                          [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+                        .snapshotProvider = devOptions.snapshotProvider,
+                        .traceRecorder = trace,
+                        .runControl = m_runControl,
+                        .stallReanchorProvider = devOptions.stallReanchorProvider}));
+                    session.developTurns += contResult.modelTurns;
+                    session.developToolCalls += contResult.toolCalls;
+                    session.developUsage.accumulate(contResult.usage);
+                    if (m_ctx.transactions.isActive() && m_targetDocument->getAssembly() != nullptr)
+                    {
+                        (void) m_targetDocument->waitForAssemblyToken();
+                        (void) m_ctx.transactions.commitEdit(*m_targetDocument->getAssembly());
+                    }
+                    finishResult = runFinish(cancellation);
+                    if (finishResult.value("success", false))
+                    {
+                        break;
+                    }
+                    if (config.maxFinishContinuations < 0
+                        || static_cast<std::size_t>(continuations)
+                             < static_cast<std::size_t>(config.maxFinishContinuations))
+                    {
+                        conversation.appendUserText(failureText(finishResult));
+                    }
+                }
+
+                if (m_graph.phase() == design::DesignPhase::Complete
+                    || finishResult.value("success", false))
+                {
+                    session.completed = true;
+                    return session;
+                }
+                session.error =
+                  finishResult.value("error", std::string{"finish_design did not succeed"});
                 return session;
             }
         }

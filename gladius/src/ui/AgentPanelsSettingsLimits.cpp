@@ -98,6 +98,29 @@ namespace gladius::ui
             }
         }
 
+        bool limitVisualReviews = m_maxVisualReviews > 0;
+        if (ImGui::Checkbox("Limit visual reviews", &limitVisualReviews))
+        {
+            m_maxVisualReviews = limitVisualReviews ? static_cast<std::size_t>(kFallbackMaxViewportReviews)
+                                                    : 0;
+            persist("maxVisualReviews", static_cast<int>(m_maxVisualReviews));
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("Independent vision-judge calls per continuous run. Each costs four "
+                              "viewport captures plus one vision completion; unlimited suits local "
+                              "models with no call cost.");
+        }
+        if (limitVisualReviews)
+        {
+            int maxVisualReviews = static_cast<int>(m_maxVisualReviews);
+            if (ImGui::SliderInt("Max visual reviews", &maxVisualReviews, 1, 16))
+            {
+                m_maxVisualReviews = static_cast<std::size_t>(maxVisualReviews);
+                persist("maxVisualReviews", maxVisualReviews);
+            }
+        }
+
         bool limitWallTime = m_limits.maxWallTime.count() > 0;
         if (ImGui::Checkbox("Limit wall time", &limitWallTime))
         {

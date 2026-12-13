@@ -315,6 +315,13 @@ namespace gladius::design
         /// @details Requirements are an agent interpretation of intent; the judge needs the
         ///          original wording to spot what the interpretation left out.
         std::string userRequest;
+        /**
+         * @brief True when the harness reviews the model each time a plan milestone completes.
+         * @details Continuous mode owns the loop, so nothing else triggers a mid-run review; the
+         *          hook keeps the review harness-driven rather than dependent on the agent asking.
+         *          The verdict is advisory text in the tool result - no image enters the history.
+         */
+        bool milestoneVisualReviewEnabled = false;
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

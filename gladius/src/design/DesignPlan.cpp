@@ -399,6 +399,29 @@ namespace gladius::design
         return true;
     }
 
+    bool DesignPlan::recordVisualVerdict(std::string const & id,
+                                         bool passes,
+                                         std::vector<std::string> issues,
+                                         std::string * errorOut)
+    {
+        auto const it = std::find_if(m_milestones.begin(),
+                                     m_milestones.end(),
+                                     [&id](PlanMilestone const & milestone)
+                                     { return milestone.id == id; });
+        if (it == m_milestones.end())
+        {
+            if (errorOut != nullptr)
+            {
+                *errorOut = "Unknown milestone id '" + id + "'.";
+            }
+            return false;
+        }
+        it->visualChecked = true;
+        it->visualPasses = passes;
+        it->visualIssues = std::move(issues);
+        return true;
+    }
+
     bool DesignPlan::revise(std::string reason, std::string summary, std::string * errorOut)
     {
         std::string const trimmedReason = trim(std::move(reason));
@@ -526,7 +549,10 @@ namespace gladius::design
                                   {"evidence", milestone.evidence},
                                   {"notes", milestone.notes},
                                   {"addressesRequirements", milestone.addressesRequirements},
-                                  {"verification", milestone.verification}});
+                                  {"verification", milestone.verification},
+                                  {"visualChecked", milestone.visualChecked},
+                                  {"visualPasses", milestone.visualPasses},
+                                  {"visualIssues", milestone.visualIssues}});
         }
         nlohmann::json rejected = nlohmann::json::array();
         for (auto const & approach : m_rejectedApproaches)
@@ -610,6 +636,9 @@ namespace gladius::design
                 };
                 milestone.addressesRequirements = readArray("addressesRequirements");
                 milestone.verification = readArray("verification");
+                milestone.visualChecked = entry.value("visualChecked", false);
+                milestone.visualPasses = entry.value("visualPasses", false);
+                milestone.visualIssues = readArray("visualIssues");
                 candidate.m_milestones.push_back(std::move(milestone));
             }
         }

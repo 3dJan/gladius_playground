@@ -60,6 +60,12 @@ namespace gladius::design
         std::vector<std::string> addressesRequirements;
         /// @brief Checklist labels or deterministic tool names that can verify it
         std::vector<std::string> verification;
+        /// @brief True once the independent vision judge reviewed the model at this milestone
+        bool visualChecked = false;
+        /// @brief The judge's verdict at this milestone, meaningful only when visualChecked
+        bool visualPasses = false;
+        /// @brief Issues the judge observed when it reviewed this milestone
+        std::vector<std::string> visualIssues;
     };
 
     /// @brief An approach that was tried and must not be retried unchanged
@@ -181,6 +187,16 @@ namespace gladius::design
                                  std::string * errorOut = nullptr);
 
         bool addInvariant(std::string invariant, std::string * errorOut = nullptr);
+
+        /**
+         * @brief Records the independent vision judge's verdict on a milestone.
+         * @details Lets the next review name the issues that did not change, which is what stops
+         *          the agent from repeating an edit that already failed.
+         */
+        bool recordVisualVerdict(std::string const & id,
+                                 bool passes,
+                                 std::vector<std::string> issues,
+                                 std::string * errorOut = nullptr);
 
         /// @brief Logs an amendment with its reason; the plan itself is changed by the actions
         bool revise(std::string reason, std::string summary, std::string * errorOut = nullptr);

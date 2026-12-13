@@ -1046,4 +1046,206 @@ namespace gladius::agent::tests
         EXPECT_EQ(harness.graph.plan().activeMilestone()->id, "m1");
         EXPECT_TRUE(sawPlanCard);
     }
+
+    namespace
+    {
+        /// @brief Develop provider that never finishes, and records whether the rejection reached it
+        class RejectAwareProvider final : public IAiProvider
+        {
+          public:
+            explicit RejectAwareProvider(std::shared_ptr<std::string> seenText)
+              : m_seenText(std::move(seenText))
+            {
+            }
+            std::string name() const override { return "reject-aware-mock"; }
+            coro::task<CompletionResponse> complete(CompletionRequest const & request,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                for (auto const & message : request.messages)
+                {
+                    for (auto const & part : message.parts)
+                    {
+                        if (auto const * text = std::get_if<TextContent>(&part))
+                        {
+                            *m_seenText += text->text;
+                        }
+                    }
+                }
+                co_return CompletionResponse{
+                  "Inspecting",
+                  {ToolCall{"s1", "get_model_summary", nlohmann::json::object()}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+
+          private:
+            std::shared_ptr<std::string> m_seenText;
+        };
+
+        /// @brief Session harness whose finish_design is rejected by a failing visual entry
+        struct RejectedFinishHarness
+        {
+            std::shared_ptr<events::Logger> logger
+              = std::make_shared<events::Logger>(events::OutputMode::Silent);
+            Document targetDoc;
+            SessionHarness harness;
+            design::DesignToolContext ctx;
+
+            RejectedFinishHarness()
+                : targetDoc(logger)
+                , ctx{harness.graph,
+                      harness.catalogue,
+                      harness.transactions,
+                      harness.checkpoints,
+                      &targetDoc}
+            {
+                EXPECT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+                ctx.todos = &harness.todos;
+                ctx.supportsVision = true;
+                ctx.captureViewport =
+                  [](int, int, std::string const &, compute::ProjectionMode)
+                    -> coro::task<design::ViewportCaptureResult>
+                {
+                    co_return design::ViewportCaptureResult{
+                      {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
+                      nlohmann::json::object(),
+                      {}};
+                };
+                ctx.visualJudge =
+                  [](std::string const &,
+                     std::string const &,
+                     std::vector<std::string> const &,
+                     std::vector<std::string> const &,
+                     std::vector<std::pair<std::string, std::vector<std::byte>>> const &,
+                     std::vector<std::pair<std::string, nlohmann::json>> const &,
+                     std::vector<design::ReferenceImage> const &)
+                    -> coro::task<design::VisualJudgeResult>
+                {
+                    co_return design::VisualJudgeResult{
+                      .available = true,
+                      .passes = false,
+                      .confidence = 0.9,
+                      .observed = "No handle on the body",
+                      .issues = std::vector<std::string>{"Missing handle"}};
+                };
+                (void)harness.graph.addRequirement("Body with a handle", "functional", true);
+                harness.todos.addItem(
+                  "Verify",
+                  "Check geometry",
+                  {design::ChecklistEntry{.label = "Handle visible",
+                                          .kind = design::ChecklistKind::Visual}});
+            }
+
+            DesignSessionConfig config()
+            {
+                DesignSessionConfig config;
+                config.runRequirements = false;
+                config.continuousDevelop = true;
+                config.designPlanMode = DesignPlanMode::Off;
+                config.finishAtEnd = true;
+                config.developLimits.maxModelTurns = 1;
+                return config;
+            }
+        };
+    } // namespace
+
+    TEST(DesignSession_ContinuousDevelop, AutoFinishRejected_FeedsTheEvidenceBackToTheAgent)
+    {
+        // Arrange
+        RejectedFinishHarness h;
+        auto const seenText = std::make_shared<std::string>();
+        DesignSession session(h.ctx, h.harness.graph, h.harness.todos, &h.targetDoc);
+        session.setProviderFactory([&]() -> std::unique_ptr<IAiProvider>
+                                   { return std::make_unique<RejectAwareProvider>(seenText); });
+        auto config = h.config();
+        config.maxFinishContinuations = 1;
+
+        // Act
+        auto const result = session.run("Design a mug with a handle", config,
+                                        io::CancellationToken{});
+
+        // Assert: the judge verdict reached the acting agent instead of only the user
+        EXPECT_FALSE(result.completed);
+        EXPECT_NE(result.error.find("Visual"), std::string::npos) << result.error;
+        EXPECT_NE(seenText->find("REJECTED"), std::string::npos);
+        EXPECT_NE(seenText->find("Missing handle"), std::string::npos);
+        EXPECT_GE(result.developTurns, 2u);
+    }
+
+    TEST(DesignSession_ContinuousDevelop, AutoFinishRejectedWithoutContinuation_FailsImmediately)
+    {
+        // Arrange
+        RejectedFinishHarness h;
+        auto const seenText = std::make_shared<std::string>();
+        DesignSession session(h.ctx, h.harness.graph, h.harness.todos, &h.targetDoc);
+        session.setProviderFactory([&]() -> std::unique_ptr<IAiProvider>
+                                   { return std::make_unique<RejectAwareProvider>(seenText); });
+        auto config = h.config();
+        config.maxFinishContinuations = 0;
+
+        // Act
+        auto const result = session.run("Design a mug with a handle", config,
+                                        io::CancellationToken{});
+
+        // Assert: the budget escape hatch keeps the old fail-immediately behaviour
+        EXPECT_FALSE(result.completed);
+        EXPECT_EQ(seenText->find("REJECTED"), std::string::npos);
+    }
+
+    namespace
+    {
+        /// @brief Provider that cancels the run after `callsBeforeCancel` completions
+        class CancellingProvider final : public IAiProvider
+        {
+          public:
+            CancellingProvider(io::CancellationToken & token, std::size_t callsBeforeCancel)
+              : m_token(token)
+              , m_callsBeforeCancel(callsBeforeCancel)
+            {
+            }
+            std::string name() const override { return "cancelling-mock"; }
+            coro::task<CompletionResponse> complete(CompletionRequest const &,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                if (++m_calls >= m_callsBeforeCancel)
+                {
+                    m_token.requestCancellation();
+                }
+                co_return CompletionResponse{
+                  "Inspecting",
+                  {ToolCall{"s1", "get_model_summary", nlohmann::json::object()}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+
+          private:
+            io::CancellationToken & m_token;
+            std::size_t m_callsBeforeCancel;
+            std::size_t m_calls = 0;
+        };
+    } // namespace
+
+    TEST(DesignSession_ContinuousDevelop, UnlimitedContinuations_CancelStopsTheLoop)
+    {
+        // Arrange: an unlimited continuation budget must stay cancellable, never park or hang
+        RejectedFinishHarness h;
+        io::CancellationToken cancellation;
+        DesignSession session(h.ctx, h.harness.graph, h.harness.todos, &h.targetDoc);
+        session.setProviderFactory(
+          [&]() -> std::unique_ptr<IAiProvider>
+          { return std::make_unique<CancellingProvider>(cancellation, 3); });
+        auto config = h.config();
+        config.maxFinishContinuations = -1;
+
+        // Act
+        auto const result = session.run("Design a mug with a handle", config, cancellation);
+
+        // Assert
+        EXPECT_FALSE(result.completed);
+        EXPECT_GE(result.developTurns, 2u);
+    }
 } // namespace gladius::agent::tests

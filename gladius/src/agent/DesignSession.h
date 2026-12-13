@@ -114,6 +114,20 @@ namespace gladius::agent
         DesignPlanMode designPlanMode = DesignPlanMode::Full;
         /// @brief Mark the design complete once every checklist entry is checked
         bool finishAtEnd = true;
+        /// @brief Vision-judge calls the continuous run may make; 0 is unlimited (cost-free models)
+        std::size_t maxVisualReviewsPerRun = 0;
+        /**
+         * @brief Extra bounded agent turns after the harness's own `finish_design` was rejected.
+         * @details The rejection carries the judge verdict and the failing gates; without a
+         *          continuation the agent never sees that evidence. 0 keeps the old behaviour
+         *          (fail immediately), a negative value is unlimited.
+         */
+        int maxFinishContinuations = 1;
+        /// @brief Budget of each finish continuation
+        AgentLimits continuationLimits{
+          .maxModelTurns = 4,
+          .maxToolCalls = 8,
+          .maxWallTime = std::chrono::minutes(5)};
     };
 
     struct DesignSessionResult

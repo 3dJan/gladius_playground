@@ -657,6 +657,95 @@ namespace gladius::design::detail
         co_return fresh;
     }
 
+    coro::task<std::string> milestoneVisualReview(DesignToolContext & ctx,
+                                                  std::string const & milestoneId)
+    {
+        if (!ctx.milestoneVisualReviewEnabled || !ctx.visualJudge || !ctx.captureViewport)
+        {
+            co_return std::string{};
+        }
+        if (ctx.maxVisualReviews != 0 && ctx.visualReviewsUsed >= ctx.maxVisualReviews)
+        {
+            co_return std::string{"Visual review budget exhausted; no new review at this milestone."};
+        }
+        std::vector<std::string> rubric;
+        if (ctx.todos != nullptr)
+        {
+            for (auto const & item : ctx.todos->items())
+            {
+                for (auto const & entry : item.checklist)
+                {
+                    if (entry.kind == ChecklistKind::Visual && !entry.checked)
+                    {
+                        rubric.push_back(entry.label);
+                    }
+                }
+            }
+        }
+        // Issues the judge already reported at an earlier milestone, for the unchanged check.
+        std::vector<std::string> previousIssues;
+        for (auto const & milestone : ctx.graph.plan().milestones())
+        {
+            if (milestone.id == milestoneId || !milestone.visualChecked)
+            {
+                continue;
+            }
+            previousIssues.insert(previousIssues.end(),
+                                  milestone.visualIssues.begin(),
+                                  milestone.visualIssues.end());
+        }
+
+        VisualJudgeResult const verdict = co_await runVisualReview(ctx, rubric);
+        std::ostringstream out;
+        if (verdict.abortedNotRenderable || !verdict.available)
+        {
+            out << "Independent visual check at milestone " << milestoneId
+                << " was skipped: " << verdict.error;
+            if (!verdict.hint.empty())
+            {
+                out << " " << verdict.hint;
+            }
+            co_return out.str();
+        }
+        (void)ctx.graph.plan().recordVisualVerdict(milestoneId,
+                                                   verdict.passes,
+                                                   verdict.issues);
+        if (auto const active = ctx.graph.activeConfiguration(); active.has_value())
+        {
+            recordVisualVerdict(ctx.graph, active->id, verdict);
+        }
+        out << "Independent visual check at milestone " << milestoneId << ": "
+            << (verdict.passes ? "PASS" : "FAIL") << ". Observed: " << verdict.observed;
+        for (auto const & issue : verdict.issues)
+        {
+            out << "\n- " << issue;
+        }
+        std::vector<std::string> unchanged;
+        for (auto const & issue : verdict.issues)
+        {
+            if (std::find(previousIssues.begin(), previousIssues.end(), issue)
+                != previousIssues.end())
+            {
+                unchanged.push_back(issue);
+            }
+        }
+        if (!unchanged.empty())
+        {
+            out << "\nUnchanged since an earlier milestone (repeating the same edit will not "
+                   "change these):";
+            for (auto const & issue : unchanged)
+            {
+                out << "\n- " << issue;
+            }
+        }
+        if (!verdict.passes)
+        {
+            out << "\nFix these before calling finish_design; the verdict is advisory but a failed "
+                   "check is a reason to improve the geometry.";
+        }
+        co_return out.str();
+    }
+
     void recordVisualVerdict(DesignGraph & graph,
                              std::string const & configurationId,
                              VisualJudgeResult const & verdict)

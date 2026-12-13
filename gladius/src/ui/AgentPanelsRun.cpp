@@ -582,6 +582,7 @@ namespace gladius::ui
                   sessionConfig.designPlanMode = m_useDesignPlan ? agent::DesignPlanMode::Full
                                                                  : agent::DesignPlanMode::Off;
                   sessionConfig.developLimits = runLimits;
+                  sessionConfig.maxVisualReviewsPerRun = m_maxVisualReviews;
                   bool const isAutonomous =
                     m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously;
                   if (m_toolCtx != nullptr)

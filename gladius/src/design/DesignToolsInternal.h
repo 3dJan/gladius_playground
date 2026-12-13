@@ -376,6 +376,16 @@ namespace gladius::design::detail
                              std::string const & configurationId,
                              VisualJudgeResult const & verdict);
 
+    /**
+     * @brief Reviews the model when the agent completes a plan milestone, and formats the result.
+     * @details Continuous mode has no iteration boundary, so milestone completion is the only
+     *          harness-observed moment worth an independent look. Returns {} when vision is
+     *          unavailable or the review budget is spent. The verdict is stored on the milestone
+     *          so a later review can name the issues that stayed unchanged.
+     */
+    coro::task<std::string> milestoneVisualReview(DesignToolContext & ctx,
+                                                  std::string const & milestoneId);
+
     /// @brief Register design graph and component structure tools
     void registerDesignGraphTools(tools::ToolRegistry & registry, DesignToolContext & ctx);
 

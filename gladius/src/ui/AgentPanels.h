@@ -534,6 +534,8 @@ namespace gladius::ui
         bool m_simpleRequestFastPath = true;
         agent::AgentEventQueue m_eventQueue;
         agent::AgentLimits m_limits;
+        /// @brief Vision-judge calls a continuous run may make; 0 is unlimited
+        std::size_t m_maxVisualReviews = 0;
         std::unique_ptr<agent::ICredentialStore> m_credentialStore;
         /// @brief Profiles that currently have a credential. A cache of availability only: it never
         ///        holds the secret, and it keeps the model combos off the OS keychain every frame.

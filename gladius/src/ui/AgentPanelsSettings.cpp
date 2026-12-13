@@ -124,6 +124,9 @@ namespace gladius::ui
         m_limits.maxViewportReviews =
           static_cast<std::size_t>(std::max(0,
             m_configManager->getValue<int>("Agent", "maxViewportReviews", 0)));
+        m_maxVisualReviews =
+          static_cast<std::size_t>(std::max(0,
+            m_configManager->getValue<int>("Agent", "maxVisualReviews", 0)));
 
         m_contextWindowTokens = std::max(0,
           m_configManager->getValue<int>("Agent", "contextWindowTokens", 0));
@@ -395,6 +398,8 @@ namespace gladius::ui
               "Agent", "maxToolCalls", static_cast<int>(m_limits.maxToolCalls));
             m_configManager->setValue<int>(
               "Agent", "maxViewportReviews", static_cast<int>(m_limits.maxViewportReviews));
+            m_configManager->setValue<int>(
+              "Agent", "maxVisualReviews", static_cast<int>(m_maxVisualReviews));
             m_configManager->setValue<int>("Agent", "contextWindowTokens", m_contextWindowTokens);
             m_configManager->setValue<int>("Agent", "maxOutputTokens", m_maxOutputTokens);
             m_configManager->setValue<int>("Agent", "thinkingTokens", m_thinkingTokens);

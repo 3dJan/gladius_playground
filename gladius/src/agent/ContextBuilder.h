@@ -23,6 +23,8 @@ namespace gladius::agent
         std::string renderWarningSummary;
         /// @brief Warning when a configured execution budget is nearly exhausted; empty when unlimited or plenty remains
         std::string budgetWarningSummary;
+        /// @brief Independent visual reviews spent so far and what one more costs; empty when vision is off
+        std::string visualReviewSummary;
         std::string requirementsSummary;
         /// @brief Active milestone, done-when, invariants and rejected approaches; empty without a plan
         std::string designPlanSummary;

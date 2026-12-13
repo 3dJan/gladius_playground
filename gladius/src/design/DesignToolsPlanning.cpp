@@ -122,7 +122,7 @@ namespace gladius::design::detail
               return result;
           });
 
-        registry.registerSyncTool(
+        registerCoroutineTool(registry,
           {"update_design_plan",
            "Update the design plan. complete_milestone records evidence and automatically activates "
            "the next pending step. activate_milestone switches steps. block_milestone needs a "
@@ -148,13 +148,13 @@ namespace gladius::design::detail
               {"approach", {{"type", "string"}}},
               {"invariant", {{"type", "string"}}}}}},
            tools::ToolPolicy::DesignGraphModification},
-          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
           {
               DesignPlan & plan = ctx.graph.plan();
               if (plan.empty())
               {
-                  return {{"success", false},
-                          {"error", "No design plan yet. Call create_design_plan first."}};
+                  co_return {{"success", false},
+                             {"error", "No design plan yet. Call create_design_plan first."}};
               }
               std::string const action = args.value("action", "");
               std::string const milestoneId = args.value("milestoneId", "");
@@ -194,10 +194,22 @@ namespace gladius::design::detail
               }
               if (!ok)
               {
-                  return {{"success", false}, {"error", reason}};
+                  co_return {{"success", false}, {"error", reason}};
               }
               notifyDesignStateChanged(ctx);
-              return {{"success", true}, {"card", plan.summarizeCard()}};
+              nlohmann::json result = {{"success", true}, {"card", plan.summarizeCard()}};
+              // Milestone completion is the harness-observed moment worth an independent look in
+              // a loop that has no iteration boundary; the verdict arrives as advisory text.
+              if (action == "complete_milestone")
+              {
+                  if (std::string const review =
+                        co_await detail::milestoneVisualReview(ctx, milestoneId);
+                      !review.empty())
+                  {
+                      result["visualReview"] = review;
+                  }
+              }
+              co_return result;
           });
 
         }

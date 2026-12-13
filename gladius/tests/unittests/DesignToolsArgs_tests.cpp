@@ -1259,4 +1259,240 @@ namespace gladius::design::tests
         EXPECT_EQ(second.value("programRevision", std::uint64_t{0}),
                   first.value("programRevision", std::uint64_t{999}));
     }
+
+    namespace
+    {
+        /// @brief Context wired for milestone reviews: capture + counting judge, no document
+        struct MilestoneReviewHarness
+        {
+            DesignGraph graph;
+            DesignCatalogue catalogue;
+            tools::TransactionManager transactions;
+            tools::CheckpointManager checkpoints;
+            TodoStore todos;
+            agent::KnowledgeStore knowledge;
+            LibraryIndex libraryIndex;
+            DesignToolContext ctx;
+            tools::ToolRegistry registry;
+            tools::ToolExecutor executor;
+            io::CancellationToken cancellation;
+            std::shared_ptr<std::size_t> judgeCalls = std::make_shared<std::size_t>(0);
+            bool judgePasses = true;
+
+            MilestoneReviewHarness()
+                : knowledge(std::filesystem::temp_directory_path()
+                            / "gladius_milestone_review.json")
+                , ctx{graph,
+                      catalogue,
+                      transactions,
+                      checkpoints,
+                      nullptr,
+                      nullptr,
+                      {},
+                      [](int, int, std::string const &, compute::ProjectionMode)
+                        -> coro::task<ViewportCaptureResult>
+                      {
+                          co_return ViewportCaptureResult{
+                            {std::byte{0x89}, std::byte{0x50}, std::byte{0x4e}, std::byte{0x47}},
+                            nlohmann::json::object(),
+                            {}};
+                      },
+                      nullptr,
+                      nullptr,
+                      nullptr,
+                      &todos,
+                      &knowledge}
+                , executor(registry)
+            {
+                ctx.libraryIndex = &libraryIndex;
+                ctx.supportsVision = true;
+                ctx.milestoneVisualReviewEnabled = true;
+                ctx.visualJudge =
+                  [calls = judgeCalls, this](std::string const &,
+                                             std::string const &,
+                                             std::vector<std::string> const &,
+                                             std::vector<std::string> const &,
+                                             std::vector<std::pair<std::string, std::vector<std::byte>>> const &,
+                                             std::vector<std::pair<std::string, nlohmann::json>> const &,
+                                             std::vector<ReferenceImage> const &)
+                    -> coro::task<VisualJudgeResult>
+                {
+                    ++(*calls);
+                    co_return VisualJudgeResult{
+                      .available = true,
+                      .passes = judgePasses,
+                      .confidence = 0.8,
+                      .observed = judgePasses ? "Matches the request" : "No handle",
+                      .issues = judgePasses ? std::vector<std::string>{}
+                                            : std::vector<std::string>{"Missing handle"}};
+                };
+                registerDesignTools(registry, ctx);
+            }
+
+            /// @brief Creates a one-step plan and activates it
+            void createPlan()
+            {
+                auto const created = executor.executeSync(
+                  "create_design_plan",
+                  {{"intent", "A mug with a handle"},
+                   {"milestones",
+                    nlohmann::json::array(
+                      {{{"title", "Body"}, {"doneWhen", "cylinder 80 mm tall"}}})}},
+                  cancellation);
+                EXPECT_TRUE(created.value("success", false)) << created.dump();
+            }
+
+            nlohmann::json completeMilestone()
+            {
+                return executor.executeSync(
+                  "update_design_plan",
+                  {{"action", "complete_milestone"},
+                   {"milestoneId", "m1"},
+                   {"evidence", "measured 80 mm height"}},
+                  cancellation);
+            }
+        };
+    } // namespace
+
+    TEST(CompleteMilestone_MilestoneReviewEnabled, ToolCall_RunsTheJudgeAndReturnsTheVerdict)
+    {
+        // Arrange
+        MilestoneReviewHarness h;
+        h.createPlan();
+
+        // Act
+        auto const result = h.completeMilestone();
+
+        // Assert: the harness reviewed the model at the milestone boundary
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_EQ(*h.judgeCalls, 1u);
+        EXPECT_NE(result.value("visualReview", std::string{}).find("PASS"), std::string::npos)
+          << result.dump();
+        ASSERT_NE(h.graph.plan().findMilestone("m1"), nullptr);
+        EXPECT_TRUE(h.graph.plan().findMilestone("m1")->visualChecked);
+        EXPECT_TRUE(h.graph.plan().findMilestone("m1")->visualPasses);
+    }
+
+    TEST(CompleteMilestone_JudgeFails, ToolCall_ReportsIssuesAndStoresThemOnTheMilestone)
+    {
+        // Arrange
+        MilestoneReviewHarness h;
+        h.judgePasses = false;
+        h.createPlan();
+
+        // Act
+        auto const result = h.completeMilestone();
+
+        // Assert: the verdict is advisory text, and the plan keeps it for the next comparison
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        auto const review = result.value("visualReview", std::string{});
+        EXPECT_NE(review.find("FAIL"), std::string::npos) << review;
+        EXPECT_NE(review.find("Missing handle"), std::string::npos) << review;
+        auto const * milestone = h.graph.plan().findMilestone("m1");
+        ASSERT_NE(milestone, nullptr);
+        EXPECT_FALSE(milestone->visualPasses);
+        ASSERT_EQ(milestone->visualIssues.size(), 1u);
+        EXPECT_EQ(milestone->visualIssues.front(), "Missing handle");
+    }
+
+    TEST(CompleteMilestone_ReviewDisabled, ToolCall_LeavesThePlanToolUntouched)
+    {
+        // Arrange
+        MilestoneReviewHarness h;
+        h.ctx.milestoneVisualReviewEnabled = false;
+        h.createPlan();
+
+        // Act
+        auto const result = h.completeMilestone();
+
+        // Assert
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_EQ(*h.judgeCalls, 0u);
+        EXPECT_FALSE(result.contains("visualReview")) << result.dump();
+    }
+
+    TEST(CompleteMilestone_ReviewBudgetSpent, ToolCall_SkipsTheJudgeAndSaysSo)
+    {
+        // Arrange
+        MilestoneReviewHarness h;
+        h.ctx.maxVisualReviews = 1;
+        h.ctx.visualReviewsUsed = 1;
+        h.createPlan();
+
+        // Act
+        auto const result = h.completeMilestone();
+
+        // Assert
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_EQ(*h.judgeCalls, 0u);
+        EXPECT_NE(result.value("visualReview", std::string{}).find("budget"), std::string::npos)
+          << result.dump();
+    }
+
+    TEST(DesignPlan_VisualVerdictRoundTrip, JsonSerialization_KeepsTheVerdictHistory)
+    {
+        // Arrange
+        DesignPlan plan;
+        std::string reason;
+        ASSERT_TRUE(plan.create("intent",
+                                {},
+                                {},
+                                {PlanMilestone{.id = "m1", .title = "Body", .doneWhen = "80 mm"}},
+                                {},
+                                {},
+                                &reason)) << reason;
+        ASSERT_TRUE(plan.recordVisualVerdict("m1", false, {"Missing handle"}, &reason));
+
+        // Act
+        DesignPlan restored;
+        ASSERT_TRUE(restored.fromJson(plan.toJson()));
+
+        // Assert
+        auto const * milestone = restored.findMilestone("m1");
+        ASSERT_NE(milestone, nullptr);
+        EXPECT_TRUE(milestone->visualChecked);
+        EXPECT_FALSE(milestone->visualPasses);
+        ASSERT_EQ(milestone->visualIssues.size(), 1u);
+        EXPECT_EQ(milestone->visualIssues.front(), "Missing handle");
+    }
+
+    TEST(CompleteMilestone_SameIssueAsEarlierMilestone, ToolCall_NamesItAsUnchanged)
+    {
+        // Arrange: two milestones, the judge reports the same issue at both
+        MilestoneReviewHarness h;
+        h.judgePasses = false;
+        auto const created = h.executor.executeSync(
+          "create_design_plan",
+          {{"intent", "A mug with a handle"},
+           {"milestones",
+            nlohmann::json::array({{{"title", "Body"}, {"doneWhen", "80 mm tall"}},
+                                   {{"title", "Handle"}, {"doneWhen", "visible handle"}}})}},
+          h.cancellation);
+        ASSERT_TRUE(created.value("success", false)) << created.dump();
+        ASSERT_TRUE(h.executor
+                      .executeSync("update_design_plan",
+                                   {{"action", "complete_milestone"},
+                                    {"milestoneId", "m1"},
+                                    {"evidence", "measured 80 mm"}},
+                                   h.cancellation)
+                      .value("success", false));
+        h.ctx.cache.invalidate();
+        ASSERT_TRUE(h.executor
+                      .executeSync("update_design_plan",
+                                   {{"action", "activate_milestone"}, {"milestoneId", "m2"}},
+                                   h.cancellation)
+                      .value("success", false));
+
+        // Act
+        auto const second = h.executor.executeSync(
+          "update_design_plan",
+          {{"action", "complete_milestone"}, {"milestoneId", "m2"}, {"evidence", "still no handle"}},
+          h.cancellation);
+
+        // Assert: convergence memory tells the agent the issue did not move
+        ASSERT_TRUE(second.value("success", false)) << second.dump();
+        EXPECT_EQ(*h.judgeCalls, 2u);
+        EXPECT_NE(second.value("visualReview", std::string{}).find("Unchanged since an earlier milestone"),
+                  std::string::npos) << second.dump();
+    }
 } // namespace gladius::design::tests
