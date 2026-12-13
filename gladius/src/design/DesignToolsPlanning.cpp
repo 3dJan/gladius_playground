@@ -363,7 +363,8 @@ namespace gladius::design::detail
         registry.registerSyncTool(
           {"reclassify_checklist_entry",
            "Replace an unproved visual checklist entry with a measurable gate or a user sign-off "
-           "entry. Only available when the active model cannot see images.",
+           "entry. A promoted gate is re-checked for free on every validation, unlike a visual "
+           "entry that costs a vision call each time.",
            {{"type", "object"},
             {"required", {"todoId", "checkIndex", "kind", "justification"}},
             {"properties",
@@ -396,13 +397,9 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "TodoStore unavailable"}};
               }
-              if (ctx.supportsVision)
-              {
-                  return {{"success", false},
-                          {"error",
-                           "Reclassification is only available when the active model cannot see "
-                           "images"}};
-              }
+              // Promoting a subjective criterion into a measurable gate is worth doing even with a
+              // vision judge: the gate then costs nothing on every later check, whereas the judge
+              // pays a vision call for the same answer each time.
               std::string const id = args.value("todoId", "");
               int const rawIndex = args.value("checkIndex", -1);
               std::string const justification = args.value("justification", "");

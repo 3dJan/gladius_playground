@@ -69,6 +69,21 @@ namespace gladius::design
         std::string observed;
         std::vector<std::string> issues;
         std::string error;
+        /// @brief Tokens the judge call consumed; a review is far costlier than a gate
+        agent::TokenUsage usage;
+        /// @brief True when the verdict was served from the per-revision cache
+        bool fromCache = false;
+        /**
+         * @brief True when the review was skipped because the model cannot produce a meaningful image.
+         * @details Judging an empty or uncompilable scene costs a vision call and tells the agent
+         *          nothing it does not already know from the deterministic gates, so the caller gets
+         *          the blockers and fixes instead of a verdict.
+         */
+        bool abortedNotRenderable = false;
+        /// @brief Why the review was aborted, one entry per blocker or compile error
+        nlohmann::json abortEvidence = nlohmann::json::array();
+        /// @brief Repair the caller can act on, empty when the review produced a verdict
+        std::string hint;
     };
 
     /// @brief Callback that evaluates rendered views against the design goal, requirements, visual rubric, and reference images
@@ -149,6 +164,18 @@ namespace gladius::design
             ViewportCaptureResult result;
         };
         std::vector<ViewportCacheEntry> viewportCache;
+
+        /// @brief Memoised verdict key: revision plus the rubric and references it was judged against
+        /// @details Judging unchanged geometry twice costs the same and answers the same question,
+        ///          so a repeat call returns the stored verdict instead of a new vision completion.
+        struct VerdictCacheEntry
+        {
+            std::uint64_t revision = 0;
+            std::string rubricKey;
+            std::size_t referenceCount = 0;
+            VisualJudgeResult verdict;
+        };
+        std::vector<VerdictCacheEntry> verdictCache;
 
         void invalidate() noexcept
         {
@@ -274,6 +301,15 @@ namespace gladius::design
         std::map<std::string, std::vector<LibraryRef>> librarySelection;
         /// @brief True once the librarian called report_library_selection (an empty selection counts)
         bool librarySelectionReported = false;
+        /// @brief Vision-judge calls a run may make; 0 is unlimited
+        /// @details A judge call costs several captures plus a separate vision completion, so it
+        ///          gets its own budget instead of sharing the viewport one, which counts images
+        ///          that enter the acting model's history.
+        std::size_t maxVisualReviews = 0;
+        /// @brief Vision-judge calls already made; the host resets this per run
+        std::size_t visualReviewsUsed = 0;
+        /// @brief Tokens the vision judge consumed in this run
+        agent::TokenUsage visualReviewUsage;
     };
 
     /// @brief Register the canonical design-space, lifecycle, evaluation, and viewport tools

@@ -45,6 +45,8 @@ namespace gladius::design::tests
             DesignCatalogue catalogue;
             tools::TransactionManager transactions;
             tools::CheckpointManager checkpoints;
+            /// @brief Declared before ctx so it outlives the tool lambdas; only attached on demand
+            TodoStore todos;
             /// @brief Must outlive the registered tool lambdas, therefore a member
             DesignToolContext ctx;
             tools::ToolRegistry registry;
@@ -976,6 +978,100 @@ namespace gladius::design::tests
         EXPECT_EQ(design::detail::classifyAgainstDomain(
                     {-10.0, -10.0, -10.0}, {10.0, 10.0, 60.0}, 50.0),
                   design::detail::DomainRelation::Crossing);
+    }
+
+    namespace
+    {
+        /// @brief Installs a counting vision judge on the harness context
+        void installCountingJudge(DesignToolContext & ctx, std::shared_ptr<std::size_t> calls)
+        {
+            ctx.visualJudge =
+              [calls](std::string const &,
+                      std::vector<std::string> const &,
+                      std::vector<std::string> const &,
+                      std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
+                      std::vector<std::pair<std::string, nlohmann::json>> const &,
+                      std::vector<ReferenceImage> const &) -> coro::task<VisualJudgeResult>
+              {
+                  ++(*calls);
+                  co_return VisualJudgeResult{
+                    .available = true, .passes = !views.empty(), .observed = "sphere visible"};
+              };
+        }
+    } // namespace
+
+    TEST(RequestVisualReview_ModelDoesNotRender, ToolCall_AbortsWithoutCallingTheJudge)
+    {
+        // Arrange: a blank document cannot produce a meaningful image
+        DocumentHarness harness;
+        auto const calls = std::make_shared<std::size_t>(0);
+        installCountingJudge(harness.ctx, calls);
+
+        // Act
+        auto const result =
+          harness.executor.executeSync("request_visual_review", {}, harness.cancellation);
+
+        // Assert: the costliest step is skipped and the reason plus fixes reach the caller
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_TRUE(result.value("abortedNotRenderable", false)) << result.dump();
+        EXPECT_EQ(*calls, 0u);
+        ASSERT_TRUE(result.contains("abortEvidence"));
+        EXPECT_TRUE(result["abortEvidence"].contains("renderabilityBlockers")) << result.dump();
+        EXPECT_NE(result.value("hint", "").find("cannot be judged visually"), std::string::npos);
+    }
+
+    TEST(RequestVisualReview_RenderableModel, SecondCall_ReusesTheCachedVerdict)
+    {
+        // Arrange: a wired sphere renders, so the judge is worth calling
+        DocumentHarness harness;
+        auto const functionId = harness.addShapeFunction("main", 3);
+        ASSERT_TRUE(harness.executor
+                      .executeSync("ensure_output_chain",
+                                   {{"functionId", static_cast<int>(functionId)}},
+                                   harness.cancellation)
+                      .value("success", false));
+        auto const calls = std::make_shared<std::size_t>(0);
+        installCountingJudge(harness.ctx, calls);
+
+        // Act
+        auto const first =
+          harness.executor.executeSync("request_visual_review", {}, harness.cancellation);
+        auto const second =
+          harness.executor.executeSync("request_visual_review", {}, harness.cancellation);
+
+        // Assert: unchanged geometry is judged once
+        EXPECT_TRUE(first.value("success", false)) << first.dump();
+        EXPECT_EQ(*calls, 1u);
+        EXPECT_TRUE(second.value("success", false)) << second.dump();
+        EXPECT_TRUE(second["visualVerdict"].value("fromCache", false)) << second.dump();
+        EXPECT_EQ(*calls, 1u);
+    }
+
+    TEST(ReclassifyChecklistEntry_VisionAvailable, ToolCall_StillPromotesTheEntryToAGate)
+    {
+        // Arrange: a visual entry exists while the model can see images
+        DocumentHarness harness(
+          true, DesignToolSurface::ContinuousDevelop);
+        harness.ctx.supportsVision = true;
+        harness.ctx.todos = &harness.todos;
+        auto const todoId = harness.todos.addItem(
+          "shape", "", {design::ChecklistEntry{.label = "looks symmetric",
+                                               .kind = design::ChecklistKind::Visual}});
+
+        // Act: promote it into a free deterministic gate
+        auto const result = harness.executor.executeSync(
+          "reclassify_checklist_entry",
+          {{"todoId", todoId},
+           {"checkIndex", 0},
+           {"kind", "renderability"},
+           {"justification", "symmetry is proved by the renderable scene"}},
+          harness.cancellation);
+
+        // Assert: a vision judge no longer blocks the cheaper permanent replacement
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        auto const * item = harness.todos.findItem(todoId);
+        ASSERT_NE(item, nullptr);
+        EXPECT_EQ(item->checklist.front().kind, design::ChecklistKind::Renderability);
     }
 
     TEST(ClassifyAgainstDomain, BoxFarFromDomain_ReturnsOutsideNotClipped)

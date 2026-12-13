@@ -753,6 +753,8 @@ namespace gladius::design::tests
         EXPECT_FALSE(todos.items()[0].checklist[0].checked);
 
         shouldPass = true;
+        // A different verdict stands for different geometry, which is what clears the verdict cache
+        ctx.cache.invalidate();
         auto const passed = executor.executeSync("finish_design", {}, cancellation);
         ASSERT_TRUE(passed.value("success", false)) << passed.dump();
         EXPECT_TRUE(todos.items()[0].checklist[0].checked);
@@ -840,7 +842,7 @@ namespace gladius::design::tests
                   "Bounding volume covers the connector envelope");
     }
 
-    TEST(ReclassifyChecklistEntry_WithVision, ToolCall_Refuses)
+    TEST(ReclassifyChecklistEntry_WithVision, ToolCall_PromotesTheEntryToAGate)
     {
         ToolHarness harness;
         auto const added = harness.executor.executeSync(
@@ -849,20 +851,18 @@ namespace gladius::design::tests
           harness.cancellation);
         ASSERT_TRUE(added.value("success", false)) << added.dump();
 
-        // Act: a verifiable visual entry must not be downgraded
-        auto const refused = harness.executor.executeSync(
+        // Act: a vision judge is available, but a deterministic gate re-checks for free afterwards
+        auto const promoted = harness.executor.executeSync(
           "reclassify_checklist_entry",
           {{"todoId", added.value("todoId", "")},
            {"checkIndex", 0},
            {"kind", "geometry"},
-           {"justification", "Not needed"}},
+           {"justification", "Connector presence is proved by the plane intersection gate"}},
           harness.cancellation);
 
         // Assert
-        EXPECT_FALSE(refused.value("success", true)) << refused.dump();
-        EXPECT_NE(refused.value("error", "").find("only available"), std::string::npos)
-          << refused.dump();
-        EXPECT_EQ(harness.todos.items()[0].checklist[0].kind, ChecklistKind::Visual);
+        ASSERT_TRUE(promoted.value("success", false)) << promoted.dump();
+        EXPECT_EQ(harness.todos.items()[0].checklist[0].kind, ChecklistKind::Geometry);
     }
 
     TEST(FinishDesign_VisualChecklistWithoutVision, ToolCall_ReturnsReclassificationRemediation)
@@ -1173,8 +1173,9 @@ namespace gladius::design::tests
         EXPECT_NE(rejected.value("error", "").find("reference image"), std::string::npos)
           << rejected.dump();
 
-        // Act 2: judge passes
+        // Act 2: the model was repaired, so the cached rejection no longer applies
         shouldPass = true;
+        ctx.cache.invalidate();
         auto const accepted = executor.executeSync("finish_design", nlohmann::json::object(), cancel);
         EXPECT_TRUE(accepted.value("success", false)) << accepted.dump();
     }

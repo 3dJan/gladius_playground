@@ -470,6 +470,217 @@ namespace gladius::design::detail
         return out.str();
     }
 
+    namespace
+    {
+        /// @brief Rubric keys sort and dedupe so an unchanged rubric hashes to one key
+        [[nodiscard]] std::string rubricKeyOf(std::vector<std::string> const & rubric)
+        {
+            std::vector<std::string> sorted = rubric;
+            std::sort(sorted.begin(), sorted.end());
+            sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+            std::ostringstream key;
+            for (auto const & item : sorted)
+            {
+                key << item << '\n';
+            }
+            return key.str();
+        }
+    } // namespace
+
+    nlohmann::json visualVerdictAsJson(VisualJudgeResult const & verdict)
+    {
+        nlohmann::json json = {{"available", verdict.available},
+                               {"passes", verdict.passes},
+                               {"confidence", verdict.confidence},
+                               {"observed", verdict.observed},
+                               {"issues", verdict.issues},
+                               {"error", verdict.error},
+                               {"fromCache", verdict.fromCache},
+                               {"abortedNotRenderable", verdict.abortedNotRenderable}};
+        if (verdict.usage.isReported())
+        {
+            json["usage"] = {{"inputTokens", verdict.usage.inputTokens},
+                             {"outputTokens", verdict.usage.outputTokens},
+                             {"cacheReadTokens", verdict.usage.cacheReadTokens},
+                             {"cacheWriteTokens", verdict.usage.cacheWriteTokens}};
+        }
+        if (!verdict.hint.empty())
+        {
+            json["hint"] = verdict.hint;
+        }
+        if (!verdict.abortEvidence.empty())
+        {
+            json["abortEvidence"] = verdict.abortEvidence;
+        }
+        return json;
+    }
+
+    std::string visualReviewBlocker(DesignToolContext const & ctx, nlohmann::json & evidence)
+    {
+        if (ctx.document == nullptr)
+        {
+            // Nothing to measure: a host that still provides captures (a headless harness or a
+            // preview renderer) keeps its existing behaviour instead of being blocked here.
+            return {};
+        }
+        // Compile errors first: their messages and fix suggestions are the most specific guidance
+        // the caller can get, and any geometry rendered from them is stale.
+        nlohmann::json programErrors = nlohmann::json::object();
+        if (attachProgramValidationIfInvalid(ctx.document, programErrors))
+        {
+            evidence = {{"validationErrors", programErrors.value("validationErrors",
+                                                                nlohmann::json::array())}};
+            return programErrors.value("validationSummary",
+                                       std::string{"The program does not compile"});
+        }
+        auto const facts = collectRenderabilityFacts(ctx.document);
+        if (!facts.isRenderable())
+        {
+            nlohmann::json blockers = nlohmann::json::array();
+            for (auto const & blocker : facts.blockers)
+            {
+                blockers.push_back({{"code", blocker.code},
+                                    {"message", blocker.message},
+                                    {"fix", blocker.fix}});
+            }
+            evidence = {{"renderabilityBlockers", std::move(blockers)}};
+            return "The model does not render: " + facts.blockersAsText();
+        }
+        // The scene renders but its extent is not trustworthy, so every view would be framed on an
+        // unknown or clipped box and a verdict on it would be meaningless.
+        if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
+        {
+            evidence = nlohmann::json::array({{{"boundsWarning", failure->toText()}}});
+            return "The model has no usable bounding box: " + failure->toText();
+        }
+        return {};
+    }
+
+    coro::task<VisualJudgeResult> runVisualReview(DesignToolContext & ctx,
+                                                  std::vector<std::string> const & visualRubric)
+    {
+        VisualJudgeResult verdict;
+        if (!ctx.visualJudge || !ctx.captureViewport)
+        {
+            verdict.error = "Vision judge or viewport capture is unavailable";
+            co_return verdict;
+        }
+        // Abort before spending a vision call: an uncompilable or empty scene judges to nothing,
+        // and the caller already has the blockers and their fixes.
+        nlohmann::json blockerEvidence = nlohmann::json::array();
+        if (std::string const blocker = visualReviewBlocker(ctx, blockerEvidence);
+            !blocker.empty())
+        {
+            verdict.abortedNotRenderable = true;
+            verdict.error = blocker;
+            verdict.abortEvidence = std::move(blockerEvidence);
+            verdict.hint = "The model cannot be judged visually yet. Apply the named fix, verify "
+                           "with get_model_summary, then request the review again.";
+            co_return verdict;
+        }
+        std::string const rubricKey = rubricKeyOf(visualRubric);
+        std::size_t const refCount = ctx.graph.referenceImages().size();
+        for (auto const & entry : ctx.cache.verdictCache)
+        {
+            if (entry.revision == ctx.cache.assemblyRevision && entry.rubricKey == rubricKey
+                && entry.referenceCount == refCount)
+            {
+                VisualJudgeResult cached = entry.verdict;
+                cached.fromCache = true;
+                co_return cached;
+            }
+        }
+
+        std::vector<std::string> reqDescriptions;
+        reqDescriptions.reserve(ctx.graph.requirements().size());
+        for (auto const & req : ctx.graph.requirements())
+        {
+            reqDescriptions.push_back(req.description);
+        }
+        std::vector<std::pair<std::string, std::vector<std::byte>>> views;
+        std::vector<std::pair<std::string, nlohmann::json>> viewFraming;
+        for (char const * preset : {"isometric", "front", "top", "side"})
+        {
+            ViewportCaptureResult capture;
+            bool fromCache = false;
+            for (auto const & entry : ctx.cache.viewportCache)
+            {
+                if (entry.revision == ctx.cache.assemblyRevision && entry.width == 512
+                    && entry.height == 512 && entry.cameraPreset == preset
+                    && entry.projection == compute::ProjectionMode::Orthographic)
+                {
+                    capture = entry.result;
+                    fromCache = true;
+                    break;
+                }
+            }
+            if (!fromCache)
+            {
+                capture = co_await ctx.captureViewport(
+                  512, 512, preset, compute::ProjectionMode::Orthographic);
+                if (!capture.png.empty())
+                {
+                    ctx.cache.viewportCache.push_back({ctx.cache.assemblyRevision,
+                                                       512,
+                                                       512,
+                                                       preset,
+                                                       compute::ProjectionMode::Orthographic,
+                                                       capture});
+                }
+            }
+            if (!capture.png.empty())
+            {
+                views.emplace_back(preset, std::move(capture.png));
+                viewFraming.emplace_back(preset, std::move(capture.framing));
+            }
+        }
+        if (views.empty())
+        {
+            verdict.error = "Viewport capture produced no images";
+            co_return verdict;
+        }
+
+        ++ctx.visualReviewsUsed;
+        VisualJudgeResult const fresh = co_await ctx.visualJudge(ctx.graph.goal(),
+                                                                reqDescriptions,
+                                                                visualRubric,
+                                                                views,
+                                                                viewFraming,
+                                                                ctx.graph.referenceImages());
+        ctx.visualReviewUsage.accumulate(fresh.usage);
+        if (fresh.available)
+        {
+            ctx.cache.verdictCache.push_back(
+              {ctx.cache.assemblyRevision, rubricKey, refCount, fresh});
+        }
+        co_return fresh;
+    }
+
+    void recordVisualVerdict(DesignGraph & graph,
+                             std::string const & configurationId,
+                             VisualJudgeResult const & verdict)
+    {
+        if (!verdict.available)
+        {
+            return;
+        }
+        auto const & configs = graph.configurations();
+        auto cfgIt = configs.find(configurationId);
+        if (cfgIt == configs.end())
+        {
+            return;
+        }
+        Evaluation eval = cfgIt->second.evaluation;
+        eval.subjectiveNotes.push_back(
+          std::string("Visual judge ") + (verdict.passes ? "PASS" : "FAIL")
+          + " (confidence " + std::to_string(verdict.confidence) + "): " + verdict.observed);
+        for (auto const & issue : verdict.issues)
+        {
+            eval.subjectiveNotes.push_back("Visual judge issue: " + issue);
+        }
+        (void) graph.setConfigurationEvaluation(configurationId, std::move(eval));
+    }
+
     bool isGraphFinishReady(DesignGraph const & graph)
     {
         auto const active = graph.activeConfiguration();

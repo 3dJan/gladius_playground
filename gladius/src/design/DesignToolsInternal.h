@@ -343,6 +343,39 @@ namespace gladius::design::detail
     void notifyDesignStateChanged(DesignToolContext & ctx,
                                                 std::optional<DesignPhase> targetPhase = std::nullopt);
 
+    /**
+     * @brief Captures the standard orthographic views and judges them against the rubric.
+     * @details One judge call costs several viewport captures plus a separate vision completion,
+     *          so the verdict is memoised on the assembly revision and the rubric it was judged
+     *          against: re-judging unchanged geometry answers the same question twice.
+     *          The caller must have established that the design renders - judging broken geometry
+     *          is pure waste, since the deterministic gates already name the blockers.
+     */
+    coro::task<VisualJudgeResult> runVisualReview(DesignToolContext & ctx,
+                                                  std::vector<std::string> const & visualRubric);
+
+    /// @brief Serialises a verdict (or its abort evidence) for a tool response
+    [[nodiscard]] nlohmann::json visualVerdictAsJson(VisualJudgeResult const & verdict);
+
+    /**
+     * @brief Why the current document cannot be judged visually, empty when it can.
+     * @details Mirrors the plane-intersection policy: compile errors and an empty scene are
+     *          reported with their fixes rather than rendered and judged.
+     * @param evidence Structured blockers, program errors, or a bounds warning for the caller
+     */
+    [[nodiscard]] std::string visualReviewBlocker(DesignToolContext const & ctx,
+                                                  nlohmann::json & evidence);
+
+    /**
+     * @brief Stores a visual verdict on the active configuration's evaluation notes.
+     * @details "Agent assessment" renders subjectiveNotes, so without this the judge computes a
+     *          verdict that nothing ever displays. The prefix keeps the independent judge apart
+     *          from the model's own self-reported assertions.
+     */
+    void recordVisualVerdict(DesignGraph & graph,
+                             std::string const & configurationId,
+                             VisualJudgeResult const & verdict);
+
     /// @brief Register design graph and component structure tools
     void registerDesignGraphTools(tools::ToolRegistry & registry, DesignToolContext & ctx);
 

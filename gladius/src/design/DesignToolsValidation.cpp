@@ -744,6 +744,78 @@ namespace gladius::design::detail
           });
 
         design::registerCoroutineTool(registry,
+          {"request_visual_review",
+           "Ask the independent vision judge to assess the current model against the goal, requirements and unchecked visual checklist entries. Costs several viewport captures plus a separate vision call; the verdict is advisory unless a reference image or an explicit visual criterion exists. Returns the verdict as text only - no image enters this conversation.",
+           {{"type", "object"},
+            {"properties",
+             {{"focus",
+               {{"type", "string"},
+                {"description", "Optional question to add to the rubric, e.g. 'are the walls uniform'"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
+          {
+              if (!ctx.visualJudge || !ctx.captureViewport)
+              {
+                  co_return {{"success", false},
+                          {"error",
+                           "No vision judge or viewport capture is available; ask the user to sign "
+                           "off subjective criteria or convert them into measurable gates."}};
+              }
+              if (ctx.maxVisualReviews != 0 && ctx.visualReviewsUsed >= ctx.maxVisualReviews)
+              {
+                  co_return {{"success", false},
+                          {"error",
+                           "Visual review budget exhausted. Improve the model from the deterministic "
+                           "gates you already have, then call finish_design."}};
+              }
+              std::vector<std::string> rubric;
+              if (ctx.todos != nullptr)
+              {
+                  for (auto const & item : ctx.todos->items())
+                  {
+                      for (auto const & entry : item.checklist)
+                      {
+                          if (entry.kind == ChecklistKind::Visual && !entry.checked)
+                          {
+                              rubric.push_back(entry.label);
+                          }
+                      }
+                  }
+              }
+              // A caller may pass no arguments at all, which arrives as a null json rather than an
+              // object, and value() on null throws.
+              std::string const focus =
+                args.is_object() ? args.value("focus", std::string{}) : std::string{};
+              if (!focus.empty())
+              {
+                  rubric.push_back(focus);
+              }
+              auto const verdict = co_await detail::runVisualReview(ctx, rubric);
+              if (verdict.abortedNotRenderable)
+              {
+                  co_return {{"success", false},
+                          {"abortedNotRenderable", true},
+                          {"error", verdict.error},
+                          {"hint", verdict.hint},
+                          {"abortEvidence", verdict.abortEvidence}};
+              }
+              if (auto const active = ctx.graph.activeConfiguration())
+              {
+                  detail::recordVisualVerdict(ctx.graph, active->id, verdict);
+              }
+              co_return {{"success", verdict.available},
+                         {"abortedNotRenderable", verdict.abortedNotRenderable},
+                         {"fromCache", verdict.fromCache},
+                         {"visualVerdict", detail::visualVerdictAsJson(verdict)},
+                         {"hint",
+                          verdict.available
+                            ? "Act on the issues with set_program_snippets, then call "
+                              "finish_design; a reference image or a visual checklist entry makes a "
+                              "failed verdict blocking."
+                            : verdict.hint}};
+          });
+
+        design::registerCoroutineTool(registry,
           {"finish_design",
            "Run final deterministic validation and mark the design complete if valid.",
            {{"type", "object"}, {"properties", nlohmann::json::object()}},
@@ -873,6 +945,9 @@ namespace gladius::design::detail
                           {"warnings", eval.deterministicWarnings}};
               }
               // A checklist entry is the definition of done, so completion is only allowed once a
+              // The verdict is worth reporting on the success path too, so it is declared outside
+              // the checklist block that normally produces it.
+              std::optional<VisualJudgeResult> visualVerdict;
               // deterministic gate has proved each one. The model cannot flip those flags itself.
               if (ctx.todos != nullptr)
               {
@@ -882,7 +957,6 @@ namespace gladius::design::detail
                       std::size_t index = 0;
                       std::string label;
                   };
-                  std::optional<VisualJudgeResult> visualVerdict;
                   std::function<GateResult(ChecklistEntry const &)> visualEvaluator;
                   std::vector<UnprovedVisualEntry> visualEntries;
                   std::vector<std::string> visualLabels;
@@ -929,33 +1003,17 @@ namespace gladius::design::detail
                                "A visual criterion that cannot be measured is a user decision, not a "
                                "gate: do not mark it checked yourself."}};
                   }
-                  if ((!visualEntries.empty() || !ctx.graph.referenceImages().empty())
-                      && ctx.visualJudge && ctx.captureViewport)
+                  // The judge runs whenever it can: the rubric may be empty, but a verdict the
+                  // owner can read is worth one call, and the result is memoised per revision so
+                  // a finish_design retry after an unchanged model costs nothing.
+                  if (ctx.visualJudge && ctx.captureViewport
+                      && (ctx.maxVisualReviews == 0 || ctx.visualReviewsUsed < ctx.maxVisualReviews))
                   {
-                      std::vector<std::string> reqDescriptions;
-                      reqDescriptions.reserve(ctx.graph.requirements().size());
-                      for (auto const & req : ctx.graph.requirements())
+                      visualVerdict = co_await detail::runVisualReview(ctx, visualLabels);
+                      if (active)
                       {
-                          reqDescriptions.push_back(req.description);
+                          detail::recordVisualVerdict(ctx.graph, active->id, *visualVerdict);
                       }
-                      std::vector<std::pair<std::string, std::vector<std::byte>>> views;
-                      std::vector<std::pair<std::string, nlohmann::json>> viewFraming;
-                      for (char const * preset : {"isometric", "front", "top", "side"})
-                      {
-                          auto capture = co_await ctx.captureViewport(
-                            512, 512, preset, compute::ProjectionMode::Orthographic);
-                          if (!capture.png.empty())
-                          {
-                              views.emplace_back(preset, std::move(capture.png));
-                              viewFraming.emplace_back(preset, std::move(capture.framing));
-                          }
-                      }
-                      visualVerdict = co_await ctx.visualJudge(ctx.graph.goal(),
-                                                      reqDescriptions,
-                                                      visualLabels,
-                                                      views,
-                                                      viewFraming,
-                                                      ctx.graph.referenceImages());
                       visualEvaluator = [&visualVerdict](ChecklistEntry const &) -> GateResult {
                           if (!visualVerdict.has_value() || !visualVerdict->available)
                           {
@@ -977,21 +1035,20 @@ namespace gladius::design::detail
                             std::move(ev));
                       };
 
-                      if (visualLabels.empty() && visualVerdict.has_value()
-                          && visualVerdict->available && !visualVerdict->passes)
+                      // An empty rubric leaves the judge grading pure subjective quality, so only a
+                      // reference image makes that verdict strong enough to block completion.
+                      if (visualLabels.empty() && !ctx.graph.referenceImages().empty()
+                          && visualVerdict.has_value() && visualVerdict->available
+                          && !visualVerdict->passes)
                       {
-                          co_return {{"success", false},
-                                  {"valid", false},
-                                  {"error",
-                                   "Visual inspection against reference image(s) failed: "
-                                     + visualVerdict->observed},
-                                  {"visualVerdict",
-                                   {{"available", visualVerdict->available},
-                                    {"passes", visualVerdict->passes},
-                                    {"confidence", visualVerdict->confidence},
-                                    {"observed", visualVerdict->observed},
-                                    {"issues", visualVerdict->issues},
-                                    {"error", visualVerdict->error}}}};
+                          nlohmann::json failure = {
+                            {"success", false},
+                            {"valid", false},
+                            {"error",
+                             "Visual inspection against reference image(s) failed: "
+                               + visualVerdict->observed},
+                            {"visualVerdict", detail::visualVerdictAsJson(*visualVerdict)}};
+                          co_return failure;
                       }
                   }
 
@@ -1066,12 +1123,7 @@ namespace gladius::design::detail
                          "again; passing gates checks the entries automatically."}};
                       if (visualVerdict.has_value())
                       {
-                          failure["visualVerdict"] = {{"available", visualVerdict->available},
-                                                      {"passes", visualVerdict->passes},
-                                                      {"confidence", visualVerdict->confidence},
-                                                      {"observed", visualVerdict->observed},
-                                                      {"issues", visualVerdict->issues},
-                                                      {"error", visualVerdict->error}};
+                          failure["visualVerdict"] = detail::visualVerdictAsJson(*visualVerdict);
                       }
                       co_return failure;
                   }
@@ -1091,6 +1143,12 @@ namespace gladius::design::detail
                                          {"valid", true},
                                          {"phase", toString(ctx.graph.phase())},
                                          {"passed", eval.deterministicPassed}};
+              // A verdict the agent never sees cannot improve the next design, so report it even
+              // when the design passed; the owner sees the same text under "Agent assessment".
+              if (visualVerdict.has_value())
+              {
+                  response["visualVerdict"] = detail::visualVerdictAsJson(*visualVerdict);
+              }
               if (!(ctx.visualJudge && ctx.captureViewport) && !ctx.graph.referenceImages().empty())
               {
                   response["warnings"] = nlohmann::json::array(
