@@ -289,4 +289,50 @@ namespace gladius::tests
         EXPECT_EQ(result, m_tempDir / "sphere_1.3mf");
     }
 
+    TEST(FileExists, WithOverlongComponent_ReturnsFalseInsteadOfThrowing)
+    {
+        // A component longer than NAME_MAX makes the throwing exists() overload
+        // raise filesystem_error ("File name too long").
+        auto const path = std::filesystem::path{"/tmp"} / std::string(100'000, 'A');
+        EXPECT_NO_THROW(EXPECT_FALSE(fileExists(path)));
+    }
+
+    TEST(FileExists, WithExistingFile_ReturnsTrue)
+    {
+        auto const sandbox = std::filesystem::temp_directory_path() / "gladius_file_exists_test";
+        createTestFile(sandbox / "model.3mf");
+        EXPECT_TRUE(fileExists(sandbox / "model.3mf"));
+        EXPECT_FALSE(fileExists(sandbox / "missing.3mf"));
+        std::filesystem::remove_all(sandbox);
+    }
+
+    TEST(IsValidFilename, WithDataUrlOrOversizedComponent_ReturnsFalse)
+    {
+        EXPECT_FALSE(isValidFilename("data:image/jpeg;base64,/9j/AAAA"));
+        EXPECT_FALSE(isValidFilename(std::filesystem::path{"/tmp"} / std::string(1000, 'A')));
+        EXPECT_FALSE(isValidFilename(std::filesystem::path{}));
+    }
+
+    TEST(IsValidFilename, WithNormalPath_ReturnsTrue)
+    {
+        EXPECT_TRUE(isValidFilename("/home/user/model.3mf"));
+        EXPECT_TRUE(isValidFilename("part.model.3mf"));
+    }
+
+    TEST(HasExtension, WithMixedCaseAndCompoundExtensions_MatchesLastExtension)
+    {
+        EXPECT_TRUE(hasExtension("model.3MF", {".3mf"}));
+        EXPECT_TRUE(hasExtension("part.model.3mf", {".3mf"}));
+        EXPECT_FALSE(hasExtension("part.3mf.model", {".3mf"}));
+        EXPECT_FALSE(hasExtension("photo.jpg", {".3mf", ".vdb"}));
+    }
+
+    TEST(IsSupportedDocumentFile, WithDataUrlFromDroppedImage_ReturnsFalse)
+    {
+        auto const dataUrl = "data:image/jpeg;base64," + std::string(100'000, 'A');
+        EXPECT_FALSE(isSupportedDocumentFile(dataUrl));
+        EXPECT_FALSE(isSupportedDocumentFile("photo.png"));
+        EXPECT_TRUE(isSupportedDocumentFile("/tmp/model.3mf"));
+    }
+
 } // namespace gladius::tests

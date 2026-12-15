@@ -1,7 +1,39 @@
 #include "RecentFilesManager.h"
 
+#include "FileSystemUtils.h"
+
+#include <algorithm>
+
 namespace gladius::ui
 {
+
+namespace
+{
+    /// @brief Returns true if a config entry is a usable recent-file record.
+    bool isUsableEntry(nlohmann::json const & entry)
+    {
+        if (!entry.is_object() || !entry.contains("path") || !entry["path"].is_string() ||
+            !entry.contains("timestamp") || !entry["timestamp"].is_number())
+        {
+            return false;
+        }
+        return isSupportedDocumentFile(entry["path"].get<std::string>());
+    }
+
+    /// @brief Removes entries that cannot be opened as documents.
+    nlohmann::json filterValidEntries(nlohmann::json const & recentFiles)
+    {
+        nlohmann::json validEntries = nlohmann::json::array();
+        for (auto const & entry : recentFiles)
+        {
+            if (isUsableEntry(entry))
+            {
+                validEntries.push_back(entry);
+            }
+        }
+        return validEntries;
+    }
+} // namespace
 
     RecentFilesManager::RecentFilesManager(ConfigManager * configManager)
         : m_configManager(configManager)
@@ -10,7 +42,7 @@ namespace gladius::ui
 
     void RecentFilesManager::addFile(std::filesystem::path const & filePath)
     {
-        if (!m_configManager)
+        if (!m_configManager || !isSupportedDocumentFile(filePath))
         {
             return;
         }
@@ -44,7 +76,7 @@ namespace gladius::ui
                 break;
             }
 
-            if (entry.is_object() && entry.contains("path") && entry["path"].is_string())
+            if (isUsableEntry(entry))
             {
                 std::string path = entry["path"].get<std::string>();
 
@@ -76,25 +108,30 @@ namespace gladius::ui
         nlohmann::json recentFiles =
           m_configManager->getValue<nlohmann::json>(kConfigSection, kConfigKey, nlohmann::json::array());
 
+        // Remove entries that can never be opened. A corrupted list repairs itself.
+        nlohmann::json validEntries = filterValidEntries(recentFiles);
+
+        if (validEntries.size() != recentFiles.size())
+        {
+            m_configManager->setValue(kConfigSection, kConfigKey, validEntries);
+            m_configManager->save();
+        }
+
         // Process each entry
-        for (auto & entry : recentFiles)
+        for (auto & entry : validEntries)
         {
             if (result.size() >= maxCount)
             {
                 break;
             }
 
-            if (entry.is_object() && entry.contains("path") && entry["path"].is_string() &&
-                entry.contains("timestamp") && entry["timestamp"].is_number())
-            {
-                std::string path = entry["path"].get<std::string>();
-                std::time_t timestamp = entry["timestamp"].get<std::time_t>();
+            std::string const path = entry["path"].get<std::string>();
+            std::time_t const timestamp = entry["timestamp"].get<std::time_t>();
 
-                // Only add if the file still exists
-                if (std::filesystem::exists(path))
-                {
-                    result.emplace_back(std::filesystem::path(path), timestamp);
-                }
+            // Only add if the file still exists
+            if (fileExists(path))
+            {
+                result.emplace_back(std::filesystem::path(path), timestamp);
             }
         }
 

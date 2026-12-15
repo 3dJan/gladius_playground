@@ -1,5 +1,7 @@
 #include "FileSystemUtils.h"
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <limits.h>
@@ -143,6 +145,72 @@ namespace gladius
         executablePath[len] = '\0';
 
         return std::filesystem::path{executablePath}.parent_path();
+#endif
+    }
+
+    bool fileExists(std::filesystem::path const & path)
+    {
+        std::error_code ec;
+        return std::filesystem::exists(path, ec) && !ec;
+    }
+
+    bool isValidFilename(std::filesystem::path const & path)
+    {
+        auto const asString = path.string();
+        if (asString.empty() || asString.starts_with("data:"))
+        {
+            return false;
+        }
+        if (path.filename().empty())
+        {
+            return false;
+        }
+#ifndef __EMSCRIPTEN__
+        // A component longer than the OS limit cannot be queried or opened and makes
+        // std::filesystem::status() fail with "File name too long".
+        for (auto const & component : path)
+        {
+            if (component.string().size() > static_cast<std::size_t>(NAME_MAX))
+            {
+                return false;
+            }
+        }
+#endif
+        return true;
+    }
+
+    bool hasExtension(std::filesystem::path const & path,
+                      std::vector<std::string> const & extensions)
+    {
+        auto actual = path.extension().string();
+        std::transform(actual.begin(), actual.end(), actual.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return std::any_of(extensions.begin(), extensions.end(),
+                           [&actual](std::string const & extension)
+                           {
+                               return extension.size() == actual.size() &&
+                                      std::equal(extension.begin(), extension.end(), actual.begin(),
+                                                 [](char lhs, char rhs)
+                                                 {
+                                                     return std::tolower(static_cast<unsigned char>(lhs)) == rhs;
+                                                 });
+                           });
+    }
+
+    bool isSupportedDocumentFile(std::filesystem::path const & path)
+    {
+        if (!isValidFilename(path))
+        {
+            return false;
+        }
+        if (hasExtension(path, {".3mf"}))
+        {
+            return true;
+        }
+#if defined(GLADIUS_ENABLE_OPENCL) && defined(GLADIUS_ENABLE_OPENVDB)
+        return hasExtension(path, {".vdb"});
+#else
+        return false;
 #endif
     }
 

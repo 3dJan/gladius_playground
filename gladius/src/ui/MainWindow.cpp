@@ -1340,7 +1340,7 @@ namespace gladius::ui
             // Process any pending file open from the welcome screen
             if (auto pendingPath = m_welcomeScreen.processFileOpen())
             {
-                if (std::filesystem::exists(*pendingPath))
+                if (fileExists(*pendingPath))
                 {
                     open(*pendingPath);
                 }
@@ -1904,7 +1904,7 @@ namespace gladius::ui
         {
             auto savePath = filename;
             savePath.replace_extension(".3mf");
-            if (std::filesystem::exists(savePath))
+            if (fileExists(savePath))
             {
                 m_pendingSaveAsPath = savePath;
                 m_showSaveAsOverwriteConfirmation = true;
@@ -2874,19 +2874,43 @@ namespace gladius::ui
 
     void MainWindow::handleFileDrop(std::filesystem::path const & path, ImVec2 screenPos)
     {
-        std::string ext = path.extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-        if (m_agentPanels.isVisible()
-            && (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp"))
+        if (hasExtension(path, {".png", ".jpg", ".jpeg", ".webp"}))
         {
-            (void) m_agentPanels.attachImageFile(path);
+            // A dropped image belongs to the agent prompt, never to the document.
+            if (m_agentPanels.attachImageFile(path))
+            {
+                if (m_logger)
+                {
+                    m_logger->addEvent({fmt::format("Attached image to agent prompt: {}",
+                                                    path.filename().string()),
+                                        events::Severity::Info});
+                }
+            }
+            else if (m_logger)
+            {
+                m_logger->addEvent({fmt::format("Could not attach image: {}",
+                                                path.filename().string()),
+                                    events::Severity::Warning});
+            }
             return;
         }
-        if (m_agentPanels.isVisible() && PromptInput::isSupportedTextFile(path))
+        if (PromptInput::isSupportedTextFile(path))
         {
-            (void) m_agentPanels.attachPromptTextFile(path);
+            if (m_agentPanels.attachPromptTextFile(path))
+            {
+                if (m_logger)
+                {
+                    m_logger->addEvent({fmt::format("Attached text file to agent prompt: {}",
+                                                    path.filename().string()),
+                                        events::Severity::Info});
+                }
+            }
+            else if (m_logger)
+            {
+                m_logger->addEvent({fmt::format("Could not attach text file: {}",
+                                                path.filename().string()),
+                                    events::Severity::Warning});
+            }
             return;
         }
         if (m_agentPanels.isDocumentLocked())
@@ -2897,11 +2921,20 @@ namespace gladius::ui
             !m_doc->isLoadingInProgress())
         {
             m_modelEditor.importStlDrop(path, screenPos);
+            return;
         }
-        else
+        if (!isSupportedDocumentFile(path))
         {
-            open(path);
+            if (m_logger)
+            {
+                m_logger->addEvent({fmt::format("Unsupported dropped file: {} (only .3mf files, images "
+                                                "and text files can be dropped here)",
+                                                path.filename().string()),
+                                    events::Severity::Warning});
+            }
+            return;
         }
+        open(path);
     }
 
 #ifdef __EMSCRIPTEN__

@@ -1,8 +1,41 @@
 #pragma once
 #include <filesystem>
+#include <string>
+#include <vector>
 
 namespace gladius
 {
+    /// @brief Checks whether a path exists without throwing.
+    /// Paths that the operating system cannot query (for example a component longer
+    /// than the maximum filename length) are reported as non-existing instead of
+    /// raising std::filesystem::filesystem_error.
+    /// @param path Path to test.
+    /// @return true if the path exists.
+    bool fileExists(std::filesystem::path const & path);
+
+    /// @brief Checks whether a path is a valid filename that can be handled by the OS.
+    /// Rejects empty paths, path components longer than the maximum filename length
+    /// and data URLs, which are never files on disk.
+    /// @param path Path to test.
+    /// @return true if the path can be used as a filename.
+    bool isValidFilename(std::filesystem::path const & path);
+
+    /// @brief Checks whether a filename has one of the given extensions.
+    /// Comparison is case-insensitive and uses the last extension of the filename
+    /// (".model.3mf" therefore matches ".3mf").
+    /// @param path Path or filename to test.
+    /// @param extensions Extensions to accept, each including the leading dot.
+    /// @return true if the filename has one of the given extensions.
+    bool hasExtension(std::filesystem::path const & path,
+                      std::vector<std::string> const & extensions);
+
+    /// @brief Checks whether a file can be loaded as a document.
+    /// Accepts 3MF files and, in builds with OpenCL/OpenVDB support, VDB files.
+    /// Invalid filenames are never supported.
+    /// @param path Path to test.
+    /// @return true if the file can be loaded as a document.
+    bool isSupportedDocumentFile(std::filesystem::path const & path);
+
     /// @brief Returns the directory containing the running executable.
     std::filesystem::path getAppDir();
 

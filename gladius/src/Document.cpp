@@ -4179,7 +4179,7 @@ namespace gladius
         }
 
         // Check if file exists before attempting to load
-        if (!std::filesystem::exists(filename))
+        if (!fileExists(filename))
         {
             if (logger)
             {

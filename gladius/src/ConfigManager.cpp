@@ -1,5 +1,6 @@
 #include "ConfigManager.h"
 #include "exceptions.h"
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -33,7 +34,11 @@ namespace gladius
         // store. Native platform-folder discovery is not available there.
         m_configDir = std::filesystem::path{"/gladius"};
 #else
-        m_configDir = sago::getConfigHome() / std::filesystem::path{"gladius"};
+        // Tests and sandboxes can redirect the whole configuration store.
+        char const * const override = std::getenv("GLADIUS_CONFIG_DIR");
+        m_configDir = override != nullptr && *override != '\0'
+          ? std::filesystem::path{override}
+          : sago::getConfigHome() / std::filesystem::path{"gladius"};
 #endif
         m_configFilePath = m_configDir / "settings.json";
 
