@@ -324,6 +324,11 @@ namespace gladius::ui
                 renderExecutionLimits();
         }
 
+        if (ImGui::CollapsingHeader("Knowledge Base"))
+        {
+            renderKnowledgeBase();
+        }
+
         if (ImGui::CollapsingHeader("Per-request Tunables"))
         {
             struct ContextPreset

@@ -395,6 +395,8 @@ namespace gladius::ui
         void continueAfterLimit(bool unlimitedFromNow);
         /// @brief "Execution Limits" rows of the settings panel, all unlimited-capable
         void renderExecutionLimits();
+        /// @brief "Knowledge Base" rows: what the agent has learned, per-entry pruning and clear-all
+        void renderKnowledgeBase();
         /// @brief The provider failure in user terms, empty when nothing failed
         [[nodiscard]] std::string errorSummary() const;
         /// @brief Right-aligned autonomy chip: shows the mode and switches it
@@ -541,6 +543,14 @@ namespace gladius::ui
         ///        holds the secret, and it keeps the model combos off the OS keychain every frame.
         std::unordered_set<std::string> m_profilesWithCredential;
         agent::KnowledgeStore m_knowledge;
+        /// @brief Filter text of the knowledge list in the settings panel
+        std::array<char, 128> m_knowledgeFilter{};
+        /// @brief Id of the knowledge entry whose full summary is expanded, empty when none
+        std::string m_knowledgeExpanded;
+        /// @brief Set while "Clear all" waits for the confirming second click
+        bool m_knowledgeClearArmed = false;
+        /// @brief Last knowledge clear that was refused because no backup could be written
+        bool m_knowledgeBackupFailed = false;
         agent::SkillLoader m_skills;
         /// @brief Cached library metadata shared by the library tools of this panel
         design::LibraryIndex m_libraryIndex;

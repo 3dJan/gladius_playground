@@ -72,4 +72,96 @@ namespace gladius::agent::tests
         EXPECT_EQ(found->summary, "Smooth union blend radius controls the fillet.");
         EXPECT_FALSE(missing.has_value());
     }
+
+    TEST(KnowledgeStore_Clear, EntriesStayGoneAfterReload)
+    {
+        // Arrange
+        KnowledgeStore store(sandboxPath("gladius_knowledge_clear.json"));
+        store.clear();
+        (void) store.store("Gyroid walls", "patterns", {}, "Wall thickness halves the offset.");
+        ASSERT_EQ(store.count(), 1u);
+
+        // Act
+        store.clear();
+        KnowledgeStore reloaded(store.storagePath());
+        (void) reloaded.load();
+
+        // Assert: clear must persist, otherwise the entries reappear on the next start
+        EXPECT_EQ(store.count(), 0u);
+        EXPECT_TRUE(reloaded.listAll().empty());
+    }
+
+    TEST(KnowledgeStore_NormaliseCategories, AliasesFoldOntoOneSpelling)
+    {
+        // Arrange
+        KnowledgeStore store(sandboxPath("gladius_knowledge_categories.json"));
+        store.clear();
+        (void) store.store("No ternary", "gladius-snippet-language", {}, "Use clamp instead.");
+        (void) store.store("Colour chain", "snippet-authoring", {}, "Keep mix chains flat.");
+        (void) store.store("Loft axis", "geometry-convention", {}, "Match the existing loft.");
+        (void) store.store("Keep this", "thermal", {}, "Fin pitch of 3 mm.");
+
+        // Act
+        auto const rewritten = store.normaliseCategories();
+        KnowledgeStore reloaded(store.storagePath());
+        (void) reloaded.load();
+
+        // Assert
+        EXPECT_EQ(rewritten, 3u);
+        auto const entries = reloaded.listAll();
+        ASSERT_EQ(entries.size(), 4u);
+        EXPECT_EQ(entries[0].category, "snippet-language");
+        EXPECT_EQ(entries[1].category, "snippet-language");
+        EXPECT_EQ(entries[2].category, "geometry-pattern");
+        EXPECT_EQ(entries[3].category, "thermal");
+        EXPECT_EQ(store.normaliseCategories(), 0u);
+    }
+
+    TEST(KnowledgeStore_FindSuspectPairs, TwoWriteUpsOfOneLesson_AreFlagged)
+    {
+        // Arrange
+        KnowledgeStore store(sandboxPath("gladius_knowledge_pairs.json"));
+        store.clear();
+        (void) store.store("SDF boolean polarity: max is intersection",
+                           "snippet-language",
+                           {},
+                           "In Gladius snippets the solid is negative, so max(a,b) is intersection "
+                           "and min(a,b) is union. A cavity must be max(solid, -cavity).");
+        (void) store.store("Gladius SDF booleans: min union max intersection",
+                           "snippet-language",
+                           {},
+                           "Because the solid is the negative region, max(a,b) is intersection, "
+                           "min(a,b) is union, and every cavity is max(solid, -cavity).");
+        (void) store.store("AM4 fan envelope",
+                           "thermal",
+                           {},
+                           "A 92 mm fan frame needs 92 mm of the height axis.");
+
+        // Act
+        auto const pairs = store.findSuspectPairs();
+
+        // Assert
+        ASSERT_EQ(pairs.size(), 1u);
+        EXPECT_EQ(pairs.front().first, "know_1");
+        EXPECT_EQ(pairs.front().second, "know_2");
+    }
+
+    TEST(KnowledgeStore_WriteBackup, BackupCopiesEntriesBesideStore)
+    {
+        // Arrange
+        KnowledgeStore store(sandboxPath("gladius_knowledge_backup.json"));
+        store.clear();
+        (void) store.store("Gyroid walls", "patterns", {}, "Wall thickness halves the offset.");
+
+        // Act
+        auto const backup = store.writeBackup();
+        store.clear();
+
+        // Assert
+        ASSERT_FALSE(backup.empty());
+        KnowledgeStore restored(backup);
+        ASSERT_TRUE(restored.load());
+        EXPECT_EQ(restored.count(), 1u);
+        std::filesystem::remove(backup);
+    }
 } // namespace gladius::agent::tests

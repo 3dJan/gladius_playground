@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gladius::agent
@@ -60,7 +61,23 @@ namespace gladius::agent
         /// @brief One entry by id, for reading a full summary after a capped search hit
         [[nodiscard]] std::optional<KnowledgeEntry> get(std::string const & id) const;
 
+        [[nodiscard]] std::size_t count() const;
+
+        /// @brief Drop every entry and persist the empty store
         void clear();
+
+        /// @brief Fold known category aliases onto one spelling and persist when anything changed
+        /// @return number of entries whose category was rewritten
+        std::size_t normaliseCategories();
+
+        /// @brief Copy the current store next to itself with a timestamp suffix
+        /// @return the backup path, empty when the platform or the write did not allow it
+        [[nodiscard]] std::filesystem::path writeBackup() const;
+
+        /// @brief Pairs of entries that talk about the same thing in different words
+        /// @details Diagnostic only: the store never merges or deletes on its own, because only a
+        ///          human can tell which side of a contradiction is the correct one.
+        [[nodiscard]] std::vector<std::pair<std::string, std::string>> findSuspectPairs() const;
 
       private:
         mutable std::mutex m_mutex;
@@ -69,5 +86,12 @@ namespace gladius::agent
         std::size_t m_nextId = 1;
 
         static std::string currentIsoTimestamp();
+        static std::string compactTimestamp(std::string const & isoTimestamp);
+
+        /// @brief Serialize the entries currently held; caller must hold the mutex
+        [[nodiscard]] nlohmann::json toJsonLocked() const;
+        bool writeJsonTo(std::filesystem::path const & path) const;
+        /// @brief Fold category aliases; caller must hold the mutex. Returns entries rewritten
+        std::size_t normaliseCategoriesLocked();
     };
 } // namespace gladius::agent

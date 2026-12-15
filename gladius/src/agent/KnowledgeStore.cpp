@@ -8,7 +8,6 @@
 #include <ctime>
 #include <fstream>
 #include <iomanip>
-#include <set>
 #include <sstream>
 
 #ifndef __EMSCRIPTEN__
@@ -111,12 +110,51 @@ namespace gladius::agent
                 }
             }
             m_nextId = root.value("nextId", m_entries.size() + 1);
+            if (normaliseCategoriesLocked())
+            {
+                (void) writeJsonTo(m_storagePath);
+            }
             return true;
         }
         catch (...)
         {
             return false;
         }
+    }
+
+    nlohmann::json KnowledgeStore::toJsonLocked() const
+    {
+        nlohmann::json arr = nlohmann::json::array();
+        for (auto const & e : m_entries)
+        {
+            arr.push_back({
+              {"id", e.id},
+              {"title", e.title},
+              {"category", e.category},
+              {"tags", e.tags},
+              {"summary", e.summary},
+              {"createdAt", e.createdAt},
+              {"updatedAt", e.updatedAt},
+              {"useCount", e.useCount}});
+        }
+        return {{"version", 2}, {"nextId", m_nextId}, {"entries", std::move(arr)}};
+    }
+
+    bool KnowledgeStore::writeJsonTo(std::filesystem::path const & path) const
+    {
+        std::error_code ec;
+        auto const parent = path.parent_path();
+        if (!parent.empty() && !std::filesystem::exists(parent, ec))
+        {
+            std::filesystem::create_directories(parent, ec);
+        }
+        std::ofstream out(path, std::ios::trunc);
+        if (!out)
+        {
+            return false;
+        }
+        out << toJsonLocked().dump(2);
+        return static_cast<bool>(out);
     }
 
     bool KnowledgeStore::save() const
@@ -128,33 +166,7 @@ namespace gladius::agent
         }
         try
         {
-            std::error_code ec;
-            auto const parent = m_storagePath.parent_path();
-            if (!parent.empty() && !std::filesystem::exists(parent, ec))
-            {
-                std::filesystem::create_directories(parent, ec);
-            }
-            nlohmann::json arr = nlohmann::json::array();
-            for (auto const & e : m_entries)
-            {
-                arr.push_back({
-                  {"id", e.id},
-                  {"title", e.title},
-                  {"category", e.category},
-                  {"tags", e.tags},
-                  {"summary", e.summary},
-                  {"createdAt", e.createdAt},
-                  {"updatedAt", e.updatedAt},
-                  {"useCount", e.useCount}});
-            }
-            nlohmann::json root = {{"version", 1}, {"nextId", m_nextId}, {"entries", std::move(arr)}};
-            std::ofstream out(m_storagePath, std::ios::trunc);
-            if (!out)
-            {
-                return false;
-            }
-            out << root.dump(2);
-            return static_cast<bool>(out);
+            return writeJsonTo(m_storagePath);
         }
         catch (...)
         {
@@ -343,10 +355,20 @@ namespace gladius::agent
         return *it;
     }
 
-    void KnowledgeStore::clear()
+    std::size_t KnowledgeStore::count() const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_entries.clear();
-        m_nextId = 1;
+        return m_entries.size();
     }
+
+    void KnowledgeStore::clear()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_entries.clear();
+            m_nextId = 1;
+        }
+        (void) save();
+    }
+
 } // namespace gladius::agent
