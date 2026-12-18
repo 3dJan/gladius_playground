@@ -1,5 +1,6 @@
 #include "GLView.h"
 #include "Theme.h"
+#include "FontGlyphRanges.h"
 #include "../IconFontCppHeaders/IconsFontAwesome5.h"
 #if defined(GLADIUS_UI_BACKEND_OPENGL)
 #include <glad/glad.h>
@@ -491,9 +492,13 @@ namespace gladius
         auto const font_scaling_factor = 2.f;
         auto const font_size_in_pixels = 16.f;
 
+        ui::buildCommonUiGlyphRanges(*io.Fonts, m_uiGlyphRanges);
+
         // Load main font with fallback
         if (!io.Fonts->AddFontFromFileTTF("misc/fonts/Roboto-Medium.ttf",
-                                          font_size_in_pixels * font_scaling_factor))
+                                          font_size_in_pixels * font_scaling_factor,
+                                          nullptr,
+                                          m_uiGlyphRanges.Data))
         {
             std::cerr << "Warning: Could not load Roboto-Medium.ttf, using default font\n";
             io.Fonts->AddFontDefault();

@@ -319,6 +319,9 @@ namespace gladius
         bool m_layoutOverrideFromEnvironment{false};
         ThemeId m_currentTheme{ThemeId::Modern}; // active theme
         
+        /// ImGui retains this pointer until it builds the font atlas.
+        ImVector<ImWchar> m_uiGlyphRanges;
+
 #ifdef ENABLE_UI_TESTING
         ImGuiTestEngine* m_testEngine = nullptr;
 #endif
