@@ -323,6 +323,10 @@ namespace gladius::ui
         m_requirementEdits.applyTo(m_graph);
         agent::DesignContextSnapshot snap;
         snap.autonomy = m_policy.autonomy();
+        if (m_toolCtx != nullptr)
+        {
+            snap.goalSummary = m_toolCtx->userRequest;
+        }
         // Continuing a conversation is the only signal that earlier turns are relevant. The
         // presence of template functions is not: every document has them.
         snap.isIncremental = m_conversation.size() > 1;
@@ -373,7 +377,8 @@ namespace gladius::ui
         for (auto const & req : m_graph.requirements())
         {
             snap.requirementsSummary += "- " + req.id + " [" + req.category
-                                        + (req.mandatory ? ", mandatory" : ", optional") + "] \""
+                                        + (req.mandatory ? ", mandatory" : ", optional")
+                                        + (req.derivedByAi ? ", AI-derived" : ", user-stated") + "] \""
                                         + req.description + "\"\n";
         }
         for (auto const & ch : m_graph.consumePendingRequirementChanges())

@@ -94,17 +94,20 @@ namespace gladius::agent
                   "   existing model, preserve and extend existing functions unless asked to replace them.\n"
                   "2. A new user message is never already solved. Even if an earlier request completed and was\n"
                   "   validated, treat every new message as a change request and iterate again.\n"
-                  "3. Capture quantified requirements with add_requirement: extract numerical values, units, and\n"
-                  "   tolerances from natural language (e.g. capacity -> required surface area, flow rate, wall\n"
-                  "   thickness, envelope) with explicit engineering assumptions. Also capture aesthetic,\n"
-                  "   topological, or AM-showcasing intent (e.g. organic/branching load paths, TPMS/gyroid lattices,\n"
-                  "   reference-image fidelity) as explicit Visual/Geometry requirements and checklist items.\n"
-                  "4. Turn each requirement into an acceptance checklist item (create_todo_list / add_todo_item) and\n"
-                  "   track progress with update_todo_item. Select the target manufacturing process\n"
-                  "   (set_manufacturing_process) when the user specifies one (e.g. dmls_alsi10mg, sls_pa12, fdm)\n"
-                  "   so printability gates match the process. Use process \"unconstrained\" when the user asks\n"
-                  "   for a design without manufacturing limits: no DfAM rule applies and printability metrics\n"
-                  "   are not measured.\n"
+                  "3. Treat the user's original request as the source of truth. Capture its explicit goals and constraints,\n"
+                  "   plus direct mathematical consequences of stated values (for example, diameter from an explicit\n"
+                  "   radius). Do not invent dimensions, tolerances, performance targets, materials, process limits,\n"
+                  "   topology, or quality criteria from product type or engineering convention. Preserve explicitly\n"
+                  "   requested aesthetic, topological, or reference-image fidelity intent as qualitative criteria; do not\n"
+                  "   infer an unrequested morphology or numeric target. If a missing decision materially changes the\n"
+                  "   design, use ask_user when interaction is allowed; otherwise leave it unresolved rather than claiming\n"
+                  "   the guess was requested.\n"
+                  "4. Add requirements and acceptance checklist items only for user-stated criteria or their direct,\n"
+                  "   necessary consequences. Pass `mandatory` explicitly: true only for those criteria and false for\n"
+                  "   any nonbinding assumption. Never make a best-practice assumption a requirement or finish gate.\n"
+                  "   Track checklist progress with update_todo_item. Select a manufacturing\n"
+                  "   process (set_manufacturing_process) only when the user specifies one; otherwise use process\n"
+                  "   \"unconstrained\" so no DfAM rule is implied.\n"
                   "DECOMPOSE\n"
                   "5. Inventory required parts with add_function (only use parentNodeId for true containment under a\n"
                   "   system/function_group; siblings in an assembly share the same parentNodeId — never chain\n"
@@ -191,30 +194,43 @@ namespace gladius::agent
         case AgentRole::Requirements:
             out +=
               "ROLE - REQUIREMENT ENGINEER:\n"
-              "Turn the user's wish into an explicit, quantified, verifiable requirement set and "
-              "one acceptance checklist.\n"
+              "Turn the user's request into a concise, verifiable requirement set and one acceptance "
+              "checklist. The original request is the source of truth for intent.\n"
               "- add_requirement per atomic requirement (functional / aesthetic / manufacturing), "
-              "mandatory only where the\n"
-              "  user actually insisted; it is the only write you need besides create_todo_list.\n"
-              "- Extract every numerical value, unit, and tolerance from natural language (e.g. "
-              "capacity in kW/W, flow\n"
-              "  rate in L/min, pressure in bar/kPa, load in N/kN, span in mm) and derive the "
-              "implied geometric and\n"
-              "  physical requirements (required heat-transfer surface area in mm^2, hydraulic "
-              "channel cross-section,\n"
-              "  minimum wall thickness, envelope bounds, port diameters) with explicit "
-              "engineering assumptions.\n"
-              "- Every requirement must be checkable on an implicit field: a dimension, a "
-              "tolerance, a topology property,\n"
-              "  or a look. Vague wishes and aesthetic/AM-showcasing intent (e.g. branching load "
-              "paths, TPMS/gyroid\n"
-              "  structures, or reference-image morphology) must be captured as explicit "
-              "Visual/Geometry requirements\n"
-              "  rather than dropped.\n"
+              "  and set mandatory explicitly: true only for what the user stated or what follows "
+              "directly by mathematics;\n"
+              "  false for any nonbinding assumption. This is the only design-graph write you need "
+              "besides the checklist.\n"
+              "- Record explicit user goals, quantities, units, tolerances, and constraints. Add "
+              "only direct mathematical\n"
+              "  consequences needed to express them (for example, diameter = 2 x an explicitly "
+              "requested radius).\n"
+              "  Engineering knowledge may guide implementation, but does not create user "
+              "requirements.\n"
+              "- Do not infer extra performance targets, dimensions, materials, manufacturing "
+              "limits, tolerances, topology,\n"
+              "  or quality criteria from a product category, best practice, or vague adjective. "
+              "In particular, do not\n"
+              "  turn capacity, flow, or load into a surface-area, channel-size, or wall-thickness "
+              "acceptance target unless\n"
+              "  the user specified that target or it follows without additional assumptions.\n"
+              "- Preserve aesthetic, AM-showcasing, and reference-image intent that the user "
+              "explicitly expressed as\n"
+              "  Visual/Geometry requirements, but keep qualitative intent qualitative. Do not "
+              "invent a particular\n"
+              "  morphology or numeric criterion to make a vague wish seem measurable.\n"
+              "- If a missing choice materially changes the design, use ask_user when interaction "
+              "is allowed. If the user\n"
+              "  cannot reply, leave the choice unresolved; do not turn a guess into a requirement "
+              "or acceptance gate.\n"
               "- Then create_todo_list with one checklist item per acceptance criterion, naming "
-              "the concrete measurement\n"
-              "  (span in mm, surface area in mm^2, wall thickness, void volume, surface pattern) "
-              "instead of \"looks right\".\n"
+              "a concrete measurement only when it represents a stated criterion or its direct "
+              "consequence\n"
+              "  (for example, an explicit span in mm or a user-specified wall thickness, void "
+              "volume, or surface pattern) instead of \"looks right\". Include only criteria "
+              "supported by the request or direct "
+              "mathematical consequences;\n"
+              "  do not gate completion on assumptions or engineering preferences.\n"
               "  For every internal feature (wall thickness at a location, bore or channel "
               "cross-section, lattice density,\n"
               "  enclosed void volume) add a checklist entry with kind \"plane_intersection\" and "
@@ -227,24 +243,24 @@ namespace gladius::agent
               "be verified.\n"
               "- PROPORTIONALITY: size the requirement set to the request. A single primitive with "
               "explicit numbers\n"
-              "  needs 1-3 requirements; do not derive tolerances, isotropy, topology, "
-              "surface-quality or manufacturing\n"
-              "  requirements the user did not ask for. State an assumption inside the requirement "
-              "text instead of\n"
-              "  adding a requirement per derivation.\n"
+              "  needs 1-3 requirements; do not add tolerances, isotropy, topology, surface-quality, "
+              "or manufacturing\n"
+              "  requirements the user did not ask for. Do not create a requirement for each "
+              "implementation assumption.\n"
               "- Every checklist entry must catch a distinct failure mode. No mirrored entries "
               "(xy/xz/yz measuring the\n"
               "  same thing) unless isotropy is an explicit requirement, and only use gate kinds a "
               "gate actually\n"
               "  evaluates. A simple part needs a handful of entries, not dozens.\n"
-              "- Do not invent numeric tolerances the user did not state; when one is needed, "
-              "state it once as an\n"
-              "  assumption and derive the acceptance band from it once.\n"
-              "- Keep the user's own counts and units verbatim: if the request says 4x8 studs, a "
-              "requirement must not\n"
-              "  silently become 2x4. Cross-check counts against pitch-derived dimensions (N "
-              "studs x 8 mm) and state\n"
-              "  any reinterpretation as an explicit assumption.\n"
+              "- Do not invent numeric tolerances or acceptance bands. If an implementation choice "
+              "needs a tolerance,\n"
+              "  keep it nonbinding and out of the acceptance checklist; ask the user if it "
+              "materially changes the result.\n"
+              "- Keep the user's own counts and units verbatim. Do not silently reinterpret counts "
+              "or apply an unstated\n"
+              "  pitch or industry convention. If a convention materially affects the geometry, "
+              "ask_user when allowed;\n"
+              "  otherwise preserve the stated count and leave the derived size unspecified.\n"
               "- Do not design geometry, do not write snippets, do not decompose. Report and "
               "stop.\n";
             break;
@@ -624,10 +640,13 @@ namespace gladius::agent
         {
             sys << "\nAUTONOMOUS MODE ACTIVE:\n"
                    "The user is away and will NOT reply. Do NOT ask questions, do NOT ask for "
-                   "confirmation or permission to continue, and do NOT stop to check in. Make "
-                   "reasonable engineering assumptions, state them concisely, execute all steps "
-                   "(library check, import/create, set_program_snippet, capture_viewport), and call "
-                   "finish_design.\n";
+                   "confirmation or permission to continue, and do NOT stop to check in. Use only "
+                   "the minimum, reversible implementation choices needed to satisfy explicit user "
+                   "intent. Engineering assumptions may guide implementation, but must never become "
+                   "requirements or acceptance criteria or override the original request. When a "
+                   "material detail is unspecified, do not invent a target; implement only what the "
+                   "request supports and state any necessary unresolved assumption. Execute the "
+                   "required steps and call finish_design when the stated intent is met.\n";
         }
         if (snapshot.isIncremental)
         {
@@ -679,13 +698,13 @@ namespace gladius::agent
         std::ostringstream live;
         // A scoped run sees only its own component: the rest of the tree is cost without signal.
         bool const scoped = !snapshot.scopeNodeId.empty();
-        live << "CURRENT STATE (authoritative, most recent):\n"
+        live << "CURRENT STATE (authoritative for model state; USER GOAL is authoritative for intent):\n"
              << "- Design phase: " << snapshot.designPhase << "\n";
 
         if (!snapshot.goalSummary.empty())
         {
-            live << "- User goal: "
-                 << capSection(snapshot.goalSummary, 1000, "get_design_summary");
+            live << "- User goal (source of truth): "
+                 << capSection(snapshot.goalSummary, 4000, "the original request in conversation");
         }
 
         if (scoped)
@@ -699,11 +718,13 @@ namespace gladius::agent
             }
             if (!snapshot.componentRequirementsSummary.empty())
             {
-                live << "- Requirements this component must satisfy (AI-derived marks agent "
-                        "assumptions, not user statements):\n"
+                live << "- Requirements for this component (AI-derived entries are interpretations, "
+                        "not user statements):\n"
                      << capSection(snapshot.componentRequirementsSummary,
                                    2000,
                                    "get_design_summary");
+                live << "  Check these against the User goal. Do not let an unsupported AI-derived "
+                        "item add scope or override the user's stated intent.\n";
             }
             if (!snapshot.functionInventorySummary.empty())
             {
@@ -750,14 +771,21 @@ namespace gladius::agent
 
         if (!snapshot.requirementsSummary.empty())
         {
-            live << "- Requirements:\n"
+            live << "- Requirements: structured interpretations (AI-derived entries are not "
+                    "user-stated):\n"
                  << capSection(snapshot.requirementsSummary, 4000, "get_design_summary");
+            if (!snapshot.goalSummary.empty())
+            {
+                live << "  Check every requirement and checklist item against the User goal. "
+                        "Do not implement an unsupported or conflicting AI-derived criterion; "
+                        "revise it or leave it nonbinding instead of changing the user's intent.\n";
+            }
         }
         // Re-surfaced every turn on purpose: the plan is what the loop is supposed to recall, and
         // a model that has to remember it from a pruned history is exactly the failure it prevents.
         if (!scoped && !snapshot.designPlanSummary.empty())
         {
-            live << "- DESIGN PLAN (authoritative, keep it current):\n"
+            live << "- DESIGN PLAN (working plan; subordinate to the User goal, keep it current):\n"
                  << capSection(snapshot.designPlanSummary, 1200, "get_design_plan");
         }
         // Live state, not system text: the constraints change when the agent picks a process,

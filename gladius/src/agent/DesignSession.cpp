@@ -796,11 +796,13 @@ namespace gladius::agent
                   snap.autonomy = autonomy;
                   snap.supportsVision = m_ctx.supportsVision;
                   snap.designPhase = design::toString(m_graph.phase());
+                  snap.goalSummary = m_ctx.userRequest;
                   for (auto const & requirement : m_graph.requirements())
                   {
                       snap.requirementsSummary += "- " + requirement.id + " ["
                                                   + requirement.category
                                                   + (requirement.mandatory ? ", mandatory" : ", optional")
+                                                  + (requirement.derivedByAi ? ", AI-derived" : ", user-stated")
                                                   + "] \"" + requirement.description + "\"\n";
                   }
                   snap.designGraphSummary = m_graph.summarize();
@@ -849,8 +851,10 @@ namespace gladius::agent
                   "get_bounding_box, search_library_items. Do not guess numbers you can read.\n"
                   "2. Call create_design_plan with the intent, 3-6 ordered milestones (each with an "
                   "observable doneWhen), at least one invariant, and the approaches you reject.\n"
-                  "3. Give every mandatory requirement id in CURRENT STATE to a milestone's "
-                  "addressesRequirements, and give every milestone a verification anchor (a "
+                     "3. Treat the User goal as authoritative. Give only supported, user-stated "
+                     "mandatory requirement ids to a milestone's addressesRequirements; do not plan "
+                     "around an AI-derived assumption that adds or conflicts with user intent. Give "
+                     "every milestone a verification anchor (a "
                   "checklist entry label or kind, or a deterministic tool such as check_printability, "
                   "get_bounding_box, inspect_plane_intersection, measure_thickness or "
                   "validate_program_snippet).\n"
@@ -927,12 +931,13 @@ namespace gladius::agent
                   // A distinct label, not the graph phase: the statistics group turns by this
                   // value, and the cost of planning must be visible as its own line.
                   snap.designPhase = "Concept";
-                  snap.goalSummary = m_graph.goal();
+                  snap.goalSummary = m_graph.goal().empty() ? m_ctx.userRequest : m_graph.goal();
                   for (auto const & requirement : m_graph.requirements())
                   {
                       snap.requirementsSummary += "- " + requirement.id + " ["
                                                   + requirement.category
                                                   + (requirement.mandatory ? ", mandatory" : ", optional")
+                                                  + (requirement.derivedByAi ? ", AI-derived" : ", user-stated")
                                                   + "] \"" + requirement.description + "\"\n";
                   }
                   snap.designGraphSummary = m_graph.summarize();
@@ -1132,7 +1137,10 @@ namespace gladius::agent
             std::ostringstream prompt;
             prompt << userRequest
                    << "\n\nPHASE: DEVELOP & VALIDATE. Requirements and the acceptance checklist "
-                      "have been established (see CURRENT STATE).\n"
+                      "are available in CURRENT STATE as working interpretations of this request. "
+                      "The original request is authoritative: do not satisfy unsupported or "
+                      "conflicting AI-derived requirements by changing the requested design; "
+                      "revise or leave those criteria nonbinding.\n"
                       "Build and compose all parts incrementally in the live `main` assembly so "
                       "every bounds, cross-section, and viewport check evaluates the real model in "
                       "one shared coordinate frame. Call `finish_design` once the geometry and "
@@ -1186,17 +1194,19 @@ namespace gladius::agent
                 .isDesignComplete =
                   [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
                 .snapshotProvider =
-                  [this, autonomy = config.autonomy]()
+                  [this, autonomy = config.autonomy, userGoal = userRequest]()
                   {
                       DesignContextSnapshot snap;
                       snap.autonomy = autonomy;
                       snap.supportsVision = m_ctx.supportsVision;
                       snap.designPhase = design::toString(m_graph.phase());
+                      snap.goalSummary = userGoal;
                       for (auto const & requirement : m_graph.requirements())
                       {
                           snap.requirementsSummary += "- " + requirement.id + " ["
                                                       + requirement.category
                                                       + (requirement.mandatory ? ", mandatory" : ", optional")
+                                                      + (requirement.derivedByAi ? ", AI-derived" : ", user-stated")
                                                       + "] \"" + requirement.description + "\"\n";
                       }
                       snap.designGraphSummary = m_graph.summarize();

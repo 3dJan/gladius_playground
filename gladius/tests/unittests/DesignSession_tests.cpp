@@ -810,11 +810,18 @@ namespace gladius::agent::tests
           harness.graph, harness.catalogue, harness.transactions, harness.checkpoints, &targetDoc};
         ctx.todos = &harness.todos;
 
+        bool sawUserGoalInDevelopContext = false;
+        bool sawAiDerivedRequirementInDevelopContext = false;
+
         class ContinuousProvider final : public IAiProvider
         {
           public:
-            explicit ContinuousProvider(std::size_t & step)
-              : m_step(step)
+            ContinuousProvider(std::size_t & step,
+                               bool & sawUserGoal,
+                               bool & sawAiDerivedRequirement)
+              : m_step(step),
+                m_sawUserGoal(sawUserGoal),
+                m_sawAiDerivedRequirement(sawAiDerivedRequirement)
             {
             }
             std::string name() const override { return "continuous-mock"; }
@@ -823,13 +830,18 @@ namespace gladius::agent::tests
                                                     io::CancellationToken const &) override
             {
                 std::string userText;
-                if (!req.messages.empty())
+                std::string allText;
+                for (std::size_t messageIndex = 0; messageIndex < req.messages.size(); ++messageIndex)
                 {
-                    for (auto const & part : req.messages.front().parts)
+                    for (auto const & part : req.messages[messageIndex].parts)
                     {
                         if (auto const * t = std::get_if<TextContent>(&part))
                         {
-                            userText += t->text;
+                            allText += t->text;
+                            if (messageIndex == 0)
+                            {
+                                userText += t->text;
+                            }
                         }
                     }
                 }
@@ -867,6 +879,12 @@ namespace gladius::agent::tests
                       true,
                       ""};
                 }
+                m_sawUserGoal = allText.find(
+                                  "User goal (source of truth): Design a 5mm sphere")
+                                != std::string::npos;
+                m_sawAiDerivedRequirement
+                  = allText.find("req_1 [functional, mandatory, AI-derived]")
+                    != std::string::npos;
                 co_return CompletionResponse{
                   "Finish",
                   {ToolCall{"f1", "finish_design", nlohmann::json::object()}},
@@ -876,12 +894,17 @@ namespace gladius::agent::tests
             }
           private:
             std::size_t & m_step;
+            bool & m_sawUserGoal;
+            bool & m_sawAiDerivedRequirement;
         };
 
         std::size_t step = 0;
         DesignSession session(ctx, harness.graph, harness.todos, &targetDoc);
         session.setProviderFactory(
-          [&]() -> std::unique_ptr<IAiProvider> { return std::make_unique<ContinuousProvider>(step); });
+          [&]() -> std::unique_ptr<IAiProvider> {
+              return std::make_unique<ContinuousProvider>(
+                step, sawUserGoalInDevelopContext, sawAiDerivedRequirementInDevelopContext);
+          });
 
         DesignSessionConfig config;
         config.continuousDevelop = true;
@@ -896,6 +919,8 @@ namespace gladius::agent::tests
         EXPECT_GT(result.requirementsTurns, 0u);
         EXPECT_EQ(result.decompositionTurns, 0u);
         EXPECT_GT(result.developTurns, 0u);
+        EXPECT_TRUE(sawUserGoalInDevelopContext);
+        EXPECT_TRUE(sawAiDerivedRequirementInDevelopContext);
         EXPECT_EQ(harness.graph.phase(), design::DesignPhase::Complete);
     }
 

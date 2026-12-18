@@ -135,6 +135,29 @@ namespace gladius::design::tests
         EXPECT_TRUE(it->derivedByAi);
     }
 
+    TEST(AddRequirement_DefaultMandatory, OmittedFlag_DoesNotPromoteRequirement)
+    {
+        // Arrange
+        ToolHarness harness;
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "add_requirement",
+          {{"description", "Possible wall-thickness assumption"}},
+          harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        std::string const id = result.value("requirementId", "");
+        auto const & requirements = harness.graph.requirements();
+        auto const it = std::find_if(
+          requirements.begin(),
+          requirements.end(),
+          [&](Requirement const & requirement) { return requirement.id == id; });
+        ASSERT_NE(it, requirements.end());
+        EXPECT_FALSE(it->mandatory);
+    }
+
     TEST(StoreKnowledge_SingleStringTags, ToolCall_SucceedsWithOneTag)
     {
         ToolHarness harness;

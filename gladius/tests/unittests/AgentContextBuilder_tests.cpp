@@ -26,7 +26,7 @@ namespace agent::tests
             DesignContextSnapshot snap;
             snap.autonomy = AutonomyLevel::WorkAutonomously;
             snap.designPhase = "BuildModel";
-            snap.requirementsSummary = "- r1 [geometry, mandatory] \"sphere r=5mm\"\n";
+            snap.requirementsSummary = "- r1 [geometry, mandatory, AI-derived] \"sphere r=5mm\"\n";
             snap.designGraphSummary = "functions: helper_sphere_9\n";
             snap.todoSummary = todoState;
             return snap;
@@ -541,14 +541,43 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         auto const live = liveContextText(request, request.messages.size() - 1);
 
         // Assert: the goal and the requirement provenance reach the leaf, unlike before
-        EXPECT_NE(live.find("User goal: Design a 4x8 LEGO brick"), std::string::npos);
-        EXPECT_NE(live.find("Requirements this component must satisfy"), std::string::npos);
+        EXPECT_NE(live.find("User goal (source of truth): Design a 4x8 LEGO brick"), std::string::npos);
+        EXPECT_NE(live.find("Requirements for this component"), std::string::npos);
         EXPECT_NE(live.find("req_2"), std::string::npos);
         EXPECT_NE(live.find("AI-derived"), std::string::npos);
         EXPECT_NE(live.find("body envelope 64 x 32 x 9.6 mm"), std::string::npos);
         // The compact inventory names what already exists without the full program listing
         EXPECT_NE(live.find("Functions already in the document"), std::string::npos);
         EXPECT_NE(live.find("box(b: vec3, pos: vec3) -> float"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, LiveContext_PrioritizesUserGoalOverAiDerivedRequirements)
+    {
+        // Arrange
+        ContextBuilder builder;
+        Conversation conversation;
+        conversation.appendUserText("Create only a sphere with a 5 mm radius.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        auto snapshot = makeSnapshot("0/2 done");
+        snapshot.goalSummary = "Create only a sphere with a 5 mm radius.";
+        snapshot.requirementsSummary =
+          "- req_1 [geometry, mandatory, AI-derived] \"Add a gyroid lattice\"\n";
+        snapshot.designPlanSummary = "working plan";
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, snapshot);
+        auto const live = liveContextText(request, request.messages.size() - 1);
+
+        // Assert
+        EXPECT_NE(live.find("User goal (source of truth): Create only a sphere with a 5 mm radius."),
+                  std::string::npos);
+        EXPECT_NE(live.find("AI-derived entries are not user-stated"), std::string::npos);
+        EXPECT_NE(live.find("Do not implement an unsupported or conflicting AI-derived criterion"),
+                  std::string::npos);
+        EXPECT_NE(live.find("working plan; subordinate to the User goal"), std::string::npos);
+        EXPECT_NE(request.systemPrompt.find("must never become requirements or acceptance criteria"),
+                  std::string::npos);
     }
 
     TEST(ContextBuilder, ScopedSnapshot_ShowOnlyAssignedChecklist)
@@ -846,7 +875,10 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(prompt.find("NOT built-in snippet keywords"), std::string::npos);
         EXPECT_NE(prompt.find("set_manufacturing_process"), std::string::npos);
         EXPECT_NE(prompt.find("reference-image fidelity"), std::string::npos);
+        EXPECT_NE(prompt.find("original request as the source of truth"), std::string::npos);
         EXPECT_NE(reqPrompt.find("Visual/Geometry requirements"), std::string::npos);
+        EXPECT_NE(reqPrompt.find("The original request is the source of truth"), std::string::npos);
+        EXPECT_NE(reqPrompt.find("Do not infer extra performance"), std::string::npos);
     }
 
     TEST(ContextBuilder, NoVisionSnapshot_AddsNumericVerificationAndOverridesVisualInstructions)
@@ -891,6 +923,7 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(requirements.find("PROPORTIONALITY"), std::string::npos);
         EXPECT_NE(requirements.find("1-3 requirements"), std::string::npos);
         EXPECT_NE(requirements.find("distinct failure mode"), std::string::npos);
+        EXPECT_NE(requirements.find("do not gate completion on assumptions"), std::string::npos);
         // A determined primitive has one variant; an envelope is not a solution principle
         EXPECT_NE(decomposition.find("exactly one variant"), std::string::npos);
         EXPECT_NE(decomposition.find("Never create an \"envelope\""), std::string::npos);

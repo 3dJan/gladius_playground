@@ -652,6 +652,7 @@ namespace gladius::agent::bench
               agent::DesignContextSnapshot snap;
               snap.autonomy = m_policy.autonomy();
               snap.designPhase = design::toString(m_graph.phase());
+              snap.goalSummary = m_graph.goal();
               if (m_document != nullptr)
               {
                   auto const facts = design::collectRenderabilityFacts(m_document.get());
@@ -676,8 +677,9 @@ namespace gladius::agent::bench
               for (auto const & req : m_graph.requirements())
               {
                   snap.requirementsSummary += "- " + req.id + " [" + req.category
-                                              + (req.mandatory ? ", mandatory" : ", optional") + "] \""
-                                              + req.description + "\"\n";
+                                              + (req.mandatory ? ", mandatory" : ", optional")
+                                              + (req.derivedByAi ? ", AI-derived" : ", user-stated")
+                                              + "] \"" + req.description + "\"\n";
               }
               return snap;
             },

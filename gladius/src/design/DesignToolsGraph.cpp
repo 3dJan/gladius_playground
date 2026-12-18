@@ -29,13 +29,16 @@ namespace gladius::design::detail
 
         registry.registerSyncTool(
           {"add_requirement",
-           "Add a functional or manufacturing requirement to the design graph.",
+           "Add a user-requested or directly entailed requirement. Do not add implementation assumptions as requirements.",
            {{"type", "object"},
             {"required", {"description"}},
             {"properties",
              {{"description", {{"type", "string"}}},
               {"category", {{"type", "string"}}},
-              {"mandatory", {{"type", "boolean"}}}}}},
+              {"mandatory",
+               {{"type", "boolean"},
+                {"description",
+                 "True only for a user-stated requirement or direct mathematical consequence; otherwise false."}}}}}},
            tools::ToolPolicy::DesignGraphModification},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
           {
@@ -47,7 +50,7 @@ namespace gladius::design::detail
               std::string const id = ctx.graph.addRequirement(
                 desc,
                 args.value("category", "functional"),
-                args.value("mandatory", true),
+                args.value("mandatory", false),
                 /*derivedByAi=*/true);
               notifyDesignStateChanged(ctx);
               return {{"success", true}, {"requirementId", id}};
