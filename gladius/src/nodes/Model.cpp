@@ -69,6 +69,8 @@ namespace gladius::nodes
     {
         m_outPorts.clear();
         m_inputParameter.clear();
+        m_inputParameterIdsByPtr.clear();
+        m_maxOutPortId = 9999;
         m_nodes.clear();
 
         auto cloneNode = [&](auto & node)
@@ -88,6 +90,7 @@ namespace gladius::nodes
             for (auto & port : node.second->getOutputs())
             {
                 m_outPorts[port.second.getId()] = (&(port.second));
+                m_maxOutPortId = std::max(m_maxOutPortId, port.second.getId());
             }
 
             registerInputs(*node.second);
@@ -276,21 +279,20 @@ namespace gladius::nodes
 
     void Model::registerInput(VariantParameter & parameter)
     {
-        for (auto iter = m_inputParameter.begin(); iter != m_inputParameter.end();)
+        auto const existingIter = m_inputParameterIdsByPtr.find(&parameter);
+        if (existingIter != m_inputParameterIdsByPtr.end())
         {
-            if (iter->second == &parameter)
+            if (existingIter->second == parameter.getId())
             {
-                if (iter->first == parameter.getId())
-                {
-                    return;
-                }
+                return;
+            }
 
-                iter = m_inputParameter.erase(iter);
-            }
-            else
+            auto const staleIter = m_inputParameter.find(existingIter->second);
+            if (staleIter != m_inputParameter.end() && staleIter->second == &parameter)
             {
-                ++iter;
+                m_inputParameter.erase(staleIter);
             }
+            m_inputParameterIdsByPtr.erase(existingIter);
         }
 
         if (parameter.getId() < 1)
@@ -299,24 +301,18 @@ namespace gladius::nodes
         }
 
         m_inputParameter[parameter.getId()] = &parameter;
+        m_inputParameterIdsByPtr[&parameter] = parameter.getId();
     }
 
     void Model::registerOutput(Port & port)
     {
         if (port.getId() < 1)
         {
-            const auto uppderBound =
-              std::max_element(std::begin(m_outPorts),
-                               std::end(m_outPorts),
-                               [](auto & lhs, auto & rhs) { return lhs.first < rhs.first; });
-            if (uppderBound != std::end(m_outPorts))
-            {
-                port.setId(std::max(10000, uppderBound->first + 1));
-            }
-            else
-            {
-                port.setId(10000 + static_cast<int>(m_outPorts.size()));
-            }
+            port.setId(++m_maxOutPortId);
+        }
+        else
+        {
+            m_maxOutPortId = std::max(m_maxOutPortId, port.getId());
         }
         m_outPorts[port.getId()] = (&port);
     }
@@ -394,6 +390,7 @@ namespace gladius::nodes
         {
             m_numericWidgetLayoutModes.erase(it->second.getId());
             m_vectorDisplayModes.erase(it->second.getId());
+            m_inputParameterIdsByPtr.erase(&it->second);
             m_inputParameter.erase(it->second.getId());
             params.erase(it);
         }
@@ -510,6 +507,7 @@ namespace gladius::nodes
         {
             m_numericWidgetLayoutModes.erase(it->second.getId());
             m_vectorDisplayModes.erase(it->second.getId());
+            m_inputParameterIdsByPtr.erase(&it->second);
             m_inputParameter.erase(it->second.getId());
             params.erase(it);
         }
@@ -934,12 +932,14 @@ namespace gladius::nodes
                     }
                     if (paramIter != std::end(m_inputParameter) && paramIter->second == &param)
                     {
+                        m_inputParameterIdsByPtr.erase(&param);
                         m_inputParameter.erase(paramIter);
                     }
                     continue; // Skip this parameter instead of throwing
                 }
                 if (paramIter != std::end(m_inputParameter) && paramIter->second == &param)
                 {
+                    m_inputParameterIdsByPtr.erase(&param);
                     m_inputParameter.erase(paramIter);
                 }
             }
@@ -973,6 +973,7 @@ namespace gladius::nodes
                 auto const parameterIter = m_inputParameter.find(parameter.getId());
                 if (parameterIter != m_inputParameter.end() && parameterIter->second == &parameter)
                 {
+                    m_inputParameterIdsByPtr.erase(&parameter);
                     m_inputParameter.erase(parameterIter);
                 }
             }
@@ -1307,6 +1308,8 @@ namespace gladius::nodes
     {
         m_outPorts.clear();
         m_inputParameter.clear();
+        m_inputParameterIdsByPtr.clear();
+        m_maxOutPortId = 9999;
         for (auto & [nodeId, node] : m_nodes)
         {
             (void) nodeId;
@@ -1460,6 +1463,7 @@ namespace gladius::nodes
         m_nodes.clear();
         m_outPorts.clear();
         m_inputParameter.clear();
+        m_inputParameterIdsByPtr.clear();
 
         // Reset node pointers
         m_beginNode = nullptr;
@@ -1467,6 +1471,7 @@ namespace gladius::nodes
 
         // Reset IDs
         m_lastParameterId = 0;
+        m_maxOutPortId = 9999;
         m_lastId = 1;
 
         // Reset graph

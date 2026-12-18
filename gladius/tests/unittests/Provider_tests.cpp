@@ -652,6 +652,35 @@ namespace gladius::agent::tests
         EXPECT_TRUE(allRes.metadata[0].supportsVision);
     }
 
+    TEST(ModelDiscovery, FetchModels_NullTypedMetadataFields_AreIgnoredWithoutThrowing)
+    {
+        // Arrange: OpenRouter publishes null for some top_provider limits and modalities
+        MockHttpTransport mock;
+        mock.nextResponse = HttpResponse{200,
+                                         R"({"data":[
+                {"id":"openrouter/auto","name":null,"context_length":null,
+                 "top_provider":{"max_completion_tokens":null},
+                 "architecture":{"modality":null},
+                 "pricing":{"prompt":null,"completion":null}}]})",
+                                         "",
+                                         false};
+        ProviderProfile prof{
+          "or", "OpenRouter", ApiType::OpenAiCompatible, "https://openrouter.ai/api/v1", {}};
+        io::CancellationToken cancel;
+
+        // Act
+        auto const res = ModelDiscovery::fetchModels(prof, "sk-or-test", mock, cancel);
+
+        // Assert
+        ASSERT_TRUE(res.success);
+        ASSERT_EQ(res.models.size(), 1u);
+        EXPECT_EQ(res.metadata[0].id, "openrouter/auto");
+        EXPECT_EQ(res.metadata[0].name, "openrouter/auto");
+        EXPECT_EQ(res.metadata[0].contextLength, 0);
+        EXPECT_EQ(res.metadata[0].maxOutputTokens, 0);
+        EXPECT_FALSE(res.metadata[0].supportsVision);
+    }
+
     TEST(ModelDiscovery, FetchModels_EndpointRejected401_CarriesFriendlyError)
     {
         // Arrange
@@ -705,7 +734,7 @@ namespace gladius::agent::tests
         ASSERT_EQ(res.models.size(), 1u);
         EXPECT_EQ(res.models[0], "gyro-gyro-m");
         EXPECT_EQ(res.metadata[0].isFree, true);
-        EXPECT_EQ(mock.lastRequest.url, "http://127.0.0.1:47831/v1/models");
+        EXPECT_EQ(mock.lastRequest.url, "http://127.0.0.1:47831/v1/models?limit=1000");
     }
 
     TEST(ModelDiscovery, FetchModels_AnthropicMessagesEndpoint_RediscoversOnRoot)
@@ -721,7 +750,7 @@ namespace gladius::agent::tests
 
         // Assert
         ASSERT_TRUE(res.success);
-        EXPECT_EQ(mock.lastRequest.url, "http://127.0.0.1:47831/v1/models");
+        EXPECT_EQ(mock.lastRequest.url, "http://127.0.0.1:47831/v1/models?limit=1000");
     }
 
     TEST(ModelDiscovery, FetchModels_RemoteAnthropicWithoutKey_ReportsMissingApiKey)

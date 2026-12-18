@@ -88,11 +88,18 @@ namespace gladius::agent
             if (ctx->sseParser != nullptr)
             {
                 ctx->sseParser->feed(std::string(ptr, total));
+                // Only the error path needs the raw body alongside a stream: keep a bounded prefix.
+                if (ctx->responseBody != nullptr
+                    && ctx->responseBody->size() < kMaxCapturedBodyBytes)
+                {
+                    std::size_t const room = kMaxCapturedBodyBytes - ctx->responseBody->size();
+                    ctx->responseBody->append(ptr, std::min(total, room));
+                }
             }
-            if (ctx->responseBody != nullptr && ctx->responseBody->size() < kMaxCapturedBodyBytes)
+            else if (ctx->responseBody != nullptr)
             {
-                std::size_t const room = kMaxCapturedBodyBytes - ctx->responseBody->size();
-                ctx->responseBody->append(ptr, std::min(total, room));
+                // Plain JSON responses (e.g. the provider model list) must be complete to parse.
+                ctx->responseBody->append(ptr, total);
             }
             return total;
         }

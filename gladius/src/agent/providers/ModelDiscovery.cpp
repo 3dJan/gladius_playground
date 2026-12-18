@@ -23,6 +23,30 @@ namespace gladius::agent
             return url;
         }
 
+        /// @brief Reads a string member, tolerating a missing or null-typed value
+        std::string stringValue(nlohmann::json const & obj,
+                                char const * key,
+                                std::string fallback = {})
+        {
+            auto const it = obj.find(key);
+            if (it == obj.end() || !it->is_string())
+            {
+                return fallback;
+            }
+            return it->get<std::string>();
+        }
+
+        /// @brief Reads an integer member, tolerating a missing or null-typed value
+        int intValue(nlohmann::json const & obj, char const * key, int fallback = 0)
+        {
+            auto const it = obj.find(key);
+            if (it == obj.end() || !it->is_number())
+            {
+                return fallback;
+            }
+            return static_cast<int>(it->get<double>());
+        }
+
         double parsePricePerMillion(nlohmann::json const & val)
         {
             try
@@ -54,25 +78,25 @@ namespace gladius::agent
         ModelMetadata parseModelMetadata(nlohmann::json const & entry, bool localEndpoint)
         {
             ModelMetadata meta;
-            meta.id = entry.value("id", "");
-            meta.name = entry.value("name", meta.id);
-            meta.contextLength = entry.value("context_length", 0);
+            meta.id = stringValue(entry, "id");
+            meta.name = stringValue(entry, "name", meta.id);
+            meta.contextLength = intValue(entry, "context_length");
             if (meta.contextLength <= 0)
             {
-                meta.contextLength = entry.value("max_context_length", 0);
+                meta.contextLength = intValue(entry, "max_context_length");
             }
             // The completion ceiling is model metadata too: a manually configured output
             // budget above it is rejected by the endpoint.
-            meta.maxOutputTokens = entry.value("max_output_tokens", 0);
+            meta.maxOutputTokens = intValue(entry, "max_output_tokens");
             if (meta.maxOutputTokens <= 0)
             {
-                meta.maxOutputTokens = entry.value("max_completion_tokens", 0);
+                meta.maxOutputTokens = intValue(entry, "max_completion_tokens");
             }
             if (meta.maxOutputTokens <= 0 && entry.contains("top_provider") &&
                 entry["top_provider"].is_object())
             {
                 // OpenRouter's shape: the serving provider's limits live under top_provider
-                meta.maxOutputTokens = entry["top_provider"].value("max_completion_tokens", 0);
+                meta.maxOutputTokens = intValue(entry["top_provider"], "max_completion_tokens");
             }
 
             if (entry.contains("pricing") && entry["pricing"].is_object())
@@ -104,7 +128,7 @@ namespace gladius::agent
                         }
                     }
                 }
-                std::string const modality = arch.value("modality", "");
+                std::string const modality = stringValue(arch, "modality");
                 if (!modality.empty())
                 {
                     meta.visionKnown = true;
@@ -189,6 +213,8 @@ namespace gladius::agent
                 {
                     outReq.url = outBase + "/v1/models";
                 }
+                // Anthropic pages the model list (20 by default); ask for the maximum page.
+                outReq.url += "?limit=1000";
                 if (!apiKey.empty())
                 {
                     outReq.headers.emplace_back("x-api-key: " + apiKey);

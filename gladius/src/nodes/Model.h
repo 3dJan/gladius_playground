@@ -317,10 +317,12 @@ namespace gladius::nodes
         NodeRegistry m_nodes;
         PortRegistry m_outPorts;
         InputParameterRegistry m_inputParameter;
+        std::unordered_map<IParameter *, ParameterId> m_inputParameterIdsByPtr;
         Begin * m_beginNode{nullptr};
         End * m_endNode{nullptr};
 
         ParameterId m_lastParameterId{};
+        PortId m_maxOutPortId{9999};
 
         NodeId m_lastId = {1};
 

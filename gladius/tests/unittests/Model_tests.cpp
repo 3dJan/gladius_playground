@@ -578,4 +578,37 @@ namespace gladius_tests
         EXPECT_EQ(helper::countNumberOfNodesOfType<nodes::End>(model), 1);
     }
 
+    TEST_F(Model, RegisterInput_ChangedParameterId_RemovesStaleEntry)
+    {
+        nodes::Model model;
+        auto * add = model.create<nodes::Addition>();
+        auto & param = add->parameter().at(nodes::FieldNames::A);
+        auto const oldId = param.getId();
+        ASSERT_GT(oldId, 0);
+        EXPECT_EQ(model.getParameterRegistry().at(oldId), &param);
+
+        param.setId(0);
+        model.registerInput(param);
+        auto const newId = param.getId();
+
+        EXPECT_NE(newId, oldId);
+        EXPECT_EQ(model.getParameterRegistry().find(oldId), model.getParameterRegistry().end());
+        EXPECT_EQ(model.getParameterRegistry().at(newId), &param);
+    }
+
+    TEST_F(Model, RegisterOutput_UnassignedPortIds_AssignsSequentialIds)
+    {
+        nodes::Model model;
+        auto * add1 = model.create<nodes::Addition>();
+        auto * add2 = model.create<nodes::Addition>();
+
+        auto const id1 = add1->getOutputs().at(nodes::FieldNames::Result).getId();
+        auto const id2 = add2->getOutputs().at(nodes::FieldNames::Result).getId();
+
+        EXPECT_GE(id1, 10000);
+        EXPECT_EQ(id2, id1 + 1);
+        EXPECT_EQ(model.getPortRegistry().at(id1), &add1->getOutputs().at(nodes::FieldNames::Result));
+        EXPECT_EQ(model.getPortRegistry().at(id2), &add2->getOutputs().at(nodes::FieldNames::Result));
+    }
+
 }
