@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <limits.h>
@@ -35,6 +36,14 @@ namespace gladius
     {
         constexpr char const * EMBEDDED_LIBRARY_ROOT = "library";
         constexpr char const * EMBEDDED_EXAMPLES_ROOT = "examples";
+
+#ifdef _WIN32
+        /// @brief Longest single filename component the Windows file systems accept.
+        /// Windows has no NAME_MAX, so the NTFS/FAT limit is used instead.
+        constexpr std::size_t MAX_FILENAME_COMPONENT = 255;
+#else
+        constexpr std::size_t MAX_FILENAME_COMPONENT = static_cast<std::size_t>(NAME_MAX);
+#endif
 
         std::size_t syncEmbeddedThreeMfFiles(std::string const & resourceRoot,
                                              std::filesystem::path const & target)
@@ -170,7 +179,7 @@ namespace gladius
         // std::filesystem::status() fail with "File name too long".
         for (auto const & component : path)
         {
-            if (component.string().size() > static_cast<std::size_t>(NAME_MAX))
+            if (component.string().size() > MAX_FILENAME_COMPONENT)
             {
                 return false;
             }
