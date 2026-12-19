@@ -4,6 +4,7 @@
 #include "Mesh.h"
 #include "MeshRepair.h"
 #include "MeshSdfMethod.h"
+#include "PreviewRenderTarget.h"
 #include "nodes/Assembly.h"
 #include "nodes/Model.h"
 
@@ -112,6 +113,29 @@ namespace gladius::io
          * @param doc The document to add the loaded build items to.
          */
         void loadBuildItems(Lib3MF::PModel model, Document & doc);
+
+        /**
+         * @brief Enumerates selectable preview render targets from a 3MF model.
+         *
+         * Returns FullDocument followed by each BuildItem and recursively nested Components.
+         * Cyclic component references are guarded against.
+         */
+        [[nodiscard]] static std::vector<PreviewRenderTargetOption>
+        enumeratePreviewRenderTargets(Lib3MF::PModel const & model);
+
+        /**
+         * @brief Builds a preview-only assembly model for the specified render target.
+         *
+         * Leaves @p doc's canonical assembly untouched while reusing its loaded resources
+         * and function models. World transforms along the build-item/component path are
+         * composed and inverted once at each leaf object.
+         *
+         * @return true if the target was resolved and populated into @p previewModel.
+         */
+        bool buildPreviewAssembly(Lib3MF::PModel model,
+                                  Document & doc,
+                                  PreviewRenderTarget const & target,
+                                  nodes::Model & previewModel);
 
         /**
          * @brief Loads all implicit functions from a 3MF model and adds them to the document.
@@ -387,6 +411,8 @@ namespace gladius::io
         /// @return Set of model resource IDs that should be skipped during mesh loading.
         std::set<Lib3MF_uint32> collectBboxOnlyMeshIds(Lib3MF::PModel const & model) const;
 
+        [[nodiscard]] nodes::Model & targetAssemblyModel(Document & doc) const;
+
         void collectBooleanReferencedMeshIds(Lib3MF::PModel const & model,
                                              Lib3MF::PBooleanObject const & booleanObject,
                                              std::set<Lib3MF_uint32> & meshIds,
@@ -399,6 +425,8 @@ namespace gladius::io
         events::SharedLogger m_eventLogger;
 
         NodeMaps m_nodeMaps;
+
+        nodes::Model * m_targetAssemblyModel = nullptr;
 
         mesh_repair::MeshRepairConfig m_meshRepairConfig{};
         MeshSdfEvaluationConfig m_meshSdfEvaluationConfig{};

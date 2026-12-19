@@ -4,6 +4,7 @@
 #include "BitmapChannel.h"
 #include "Mesh.h"
 #include "MeshSdfMethod.h"
+#include "PreviewRenderTarget.h"
 #include "compute/AsyncTask.h"
 #include "compute/BoundingBoxContracts.h"
 #include "compute/BoundsFailure.h"
@@ -342,6 +343,19 @@ namespace gladius
         void invalidatePrimitiveData();
         nodes::SharedAssembly getAssembly() const;
         nodes::SharedAssembly getFlatAssembly() const;
+        /// @brief Returns the assembly to render in the preview window (filtered when a preview target is active).
+        [[nodiscard]] nodes::SharedAssembly getPreviewAssembly() const;
+        /// @brief Returns the flattened assembly to render in the preview window (filtered when a preview target is active).
+        [[nodiscard]] nodes::SharedAssembly getPreviewFlatAssembly() const;
+        /// @brief Returns all selectable preview render targets for the current 3MF document.
+        [[nodiscard]] std::vector<PreviewRenderTargetOption> getPreviewRenderTargetOptions() const;
+        /// @brief Returns the currently active preview render target.
+        [[nodiscard]] PreviewRenderTarget getPreviewRenderTarget() const;
+        /// @brief Selects which portion of the 3MF document is shown in the preview window.
+        /// Keeps the canonical assembly, saving, exporting, and slicing on the full document.
+        void setPreviewRenderTarget(PreviewRenderTarget const & target);
+        /// @brief Re-enumerates selectable preview render targets from the current 3MF model.
+        void refreshPreviewRenderTargetOptions();
         /// @brief Copy runtime numeric values into the cached flattened model without rebuilding its graph.
         void updateFlatAssemblyParameterValues();
 
@@ -663,6 +677,9 @@ namespace gladius
         std::size_t queueMeshSdfEvaluationConfigUpdate(MeshSdfEvaluationConfig const & cfg);
 
         void updateFlatAssembly();
+        [[nodiscard]] nodes::SharedAssembly flattenAssembly(nodes::Assembly const & source) const;
+        void rebuildPreviewAssemblyLocked(NanoVdbBuildPolicy const & nanoVdbBuildPolicy);
+        void refreshPreviewRenderTargetOptionsLocked();
 
       private:
 #if defined(GLADIUS_ENABLE_WEBGPU)
@@ -721,6 +738,12 @@ namespace gladius
 #endif
         nodes::SharedAssembly m_assembly;
         nodes::SharedAssembly m_flatAssembly;
+
+        mutable std::mutex m_previewTargetMutex;
+        PreviewRenderTarget m_previewRenderTarget{};
+        std::vector<PreviewRenderTargetOption> m_previewRenderTargetOptions{};
+        nodes::SharedAssembly m_previewAssembly;
+        nodes::SharedAssembly m_previewFlatAssembly;
 
         std::filesystem::path m_modelFileName;
         std::optional<std::filesystem::path> m_currentAssemblyFileName;

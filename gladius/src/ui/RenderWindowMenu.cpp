@@ -4,6 +4,7 @@
 #include <string>
 
 #include <IconsFontAwesome5.h>
+#include "Document.h"
 #include "OverflowMenuBar.h"
 #include "ShortcutManager.h"
 #include "Widgets.h"
@@ -66,6 +67,68 @@ namespace gladius::ui
                               ImGui::EndMenu();
                           }
                       });
+
+        if (m_document != nullptr)
+        {
+            auto const options = m_document->getPreviewRenderTargetOptions();
+            auto const activeTarget = m_document->getPreviewRenderTarget();
+
+            std::string displayLabel = activeTarget.label.empty() ? "Full Document" : activeTarget.label;
+            constexpr std::size_t maxLabelLength = 28;
+            if (displayLabel.size() > maxLabelLength)
+            {
+                displayLabel = displayLabel.substr(0, maxLabelLength - 3) + "...";
+            }
+            std::string const menuLabel = "Preview: " + displayLabel + "###preview_target_menu";
+
+            overflow.item(
+              menuLabel.c_str(),
+              [&]
+              {
+                  bool const hasSelectableItems = options.size() > 1;
+                  if (ImGui::BeginMenu(menuLabel.c_str(), hasSelectableItems))
+                  {
+                      for (std::size_t i = 0; i < options.size(); ++i)
+                      {
+                          auto const & option = options[i];
+                          if (i == 1)
+                          {
+                              ImGui::Separator();
+                          }
+
+                          std::string itemLabel;
+                          if (option.depth > 0)
+                          {
+                              itemLabel.append(option.depth * 2, ' ');
+                          }
+                          itemLabel += option.label;
+                          itemLabel += "##preview_target_" + std::to_string(i);
+
+                          bool const isSelected = option.target.matchesSelection(activeTarget);
+                          if (ImGui::MenuItem(itemLabel.c_str(), nullptr, isSelected))
+                          {
+                              if (!isSelected)
+                              {
+                                  m_document->setPreviewRenderTarget(option.target);
+                                  invalidateViewDuetoModelUpdate();
+                              }
+                          }
+                      }
+                      ImGui::EndMenu();
+                  }
+                  else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                  {
+                      if (!hasSelectableItems)
+                      {
+                          ImGui::SetTooltip("No selectable objects or components in document");
+                      }
+                      else if (!activeTarget.label.empty())
+                      {
+                          ImGui::SetTooltip("Preview target: %s", activeTarget.label.c_str());
+                      }
+                  }
+              });
+        }
 
         auto const projectionLabel =
           m_camera.getProjectionMode() == compute::ProjectionMode::Perspective

@@ -535,10 +535,10 @@ namespace gladius::ui
                             m_uiFpsBenchmarkStageTimingEnabled
                                 ? &m_uiFpsBenchmarkStageTimings.sceneSynchronizationMs
                                 : nullptr};
-            auto const assembly = m_document->getAssembly();
+            auto const assembly = m_document->getPreviewAssembly();
             if (assembly && assembly->assemblyModel())
             {
-                auto const flattenedAssembly = m_document->getFlatAssembly();
+                auto const flattenedAssembly = m_document->getPreviewFlatAssembly();
                 bool const hasFlattenedAssembly =
                   flattenedAssembly && flattenedAssembly->assemblyModel();
                 auto snapshot = hasFlattenedAssembly

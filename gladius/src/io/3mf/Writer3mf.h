@@ -105,6 +105,15 @@ namespace gladius::io
         /// @brief Updates a Lib3MF model from an independent save snapshot.
         void updateModel(SaveSnapshot const & snapshot);
 
+        /**
+         * @brief Updates a Lib3MF model from an assembly, returning false if any function failed.
+         * @param model3mf Target 3MF model to mutate.
+         * @param assembly Source assembly containing the implicit functions.
+         * @return true when all eligible functions were serialized without error.
+         */
+        [[nodiscard]] bool tryUpdateModel(Lib3MF::PModel model3mf,
+                                          nodes::Assembly const & assembly);
+
       private:
         /**
          * @brief Adds the function to the 3MF model.

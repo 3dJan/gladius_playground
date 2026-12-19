@@ -836,6 +836,44 @@ namespace gladius
 #endif
     }
 
+    nodes::SharedAssembly Document::flattenAssembly(nodes::Assembly const & source) const
+    {
+        nodes::Assembly assemblyToFlat{source};
+        for (auto const & [modelId, model] : assemblyToFlat.getFunctions())
+        {
+            if (!model)
+            {
+                continue;
+            }
+            for (auto const & [parameterId, parameter] : model->getParameterRegistry())
+            {
+                if (parameter != nullptr && parameter->getId() == parameterId)
+                {
+                    parameter->setOrigin(nodes::ParameterOrigin{modelId, parameterId});
+                }
+            }
+        }
+
+        nodes::LowerFunctionGradient gradientLowering{assemblyToFlat, getSharedLogger()};
+        gradientLowering.run();
+
+        nodes::LowerNormalizeDistanceField normalizeLowering{assemblyToFlat,
+                                                              getSharedLogger()};
+        normalizeLowering.run();
+
+        nodes::OptimizeOutputs optimizer{&assemblyToFlat};
+        optimizer.optimize();
+
+        // Pass a stable dependency graph snapshot to the flattener if available.
+        auto dependencyGraph = getResourceDependencyGraphSnapshot();
+        nodes::GraphFlattener flattener =
+          dependencyGraph
+            ? nodes::GraphFlattener(assemblyToFlat, dependencyGraph.get())
+            : nodes::GraphFlattener(assemblyToFlat);
+
+        return std::make_shared<nodes::Assembly>(flattener.flatten());
+    }
+
     void Document::updateFlatAssembly()
     {
         ProfileFunction;
@@ -853,40 +891,10 @@ namespace gladius
 
         try
         {
-            nodes::Assembly assemblyToFlat{*m_assembly};
-            for (auto const & [modelId, model] : assemblyToFlat.getFunctions())
-            {
-                if (!model)
-                {
-                    continue;
-                }
-                for (auto const & [parameterId, parameter] : model->getParameterRegistry())
-                {
-                    if (parameter != nullptr && parameter->getId() == parameterId)
-                    {
-                        parameter->setOrigin(nodes::ParameterOrigin{modelId, parameterId});
-                    }
-                }
-            }
-
-            nodes::LowerFunctionGradient gradientLowering{assemblyToFlat, getSharedLogger()};
-            gradientLowering.run();
-
-            nodes::LowerNormalizeDistanceField normalizeLowering{assemblyToFlat,
-                                                                  getSharedLogger()};
-            normalizeLowering.run();
-
-            nodes::OptimizeOutputs optimizer{&assemblyToFlat};
-            optimizer.optimize();
-
-            // Pass a stable dependency graph snapshot to the flattener if available.
-            auto dependencyGraph = getResourceDependencyGraphSnapshot();
-            nodes::GraphFlattener flattener =
-              dependencyGraph
-                ? nodes::GraphFlattener(assemblyToFlat, dependencyGraph.get())
-                : nodes::GraphFlattener(assemblyToFlat);
-
-            m_flatAssembly = std::make_shared<nodes::Assembly>(flattener.flatten());
+            m_flatAssembly = flattenAssembly(*m_assembly);
+            NanoVdbBuildPolicy policy{};
+            policy.failurePolicy = m_nanovdbFailurePolicy.load(std::memory_order_relaxed);
+            rebuildPreviewAssemblyLocked(policy);
         }
         catch (std::exception const & e)
         {
@@ -899,7 +907,13 @@ namespace gladius
 
     void Document::updateFlatAssemblyParameterValues()
     {
-        if (!m_assembly || !m_flatAssembly)
+        nodes::SharedAssembly previewFlatAssembly;
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            previewFlatAssembly = m_previewFlatAssembly;
+        }
+
+        if (!m_assembly || (!m_flatAssembly && !previewFlatAssembly))
         {
             return;
         }
@@ -938,38 +952,49 @@ namespace gladius
             }
         }
 
-        for (auto const & [modelId, model] : m_flatAssembly->getFunctions())
+        auto applyValues = [&](nodes::SharedAssembly const & targetAssembly)
         {
-            (void) modelId;
-            if (!model)
+            if (!targetAssembly)
             {
-                continue;
+                return;
             }
 
-            for (auto const & [parameterId, parameter] : model->getParameterRegistry())
+            for (auto const & [modelId, model] : targetAssembly->getFunctions())
             {
-                (void) parameterId;
-                if (parameter == nullptr || parameter->getConstSource().has_value() ||
-                    !parameter->getOrigin().has_value())
+                (void) modelId;
+                if (!model)
                 {
                     continue;
                 }
 
-                auto const sourceValue = valuesByOrigin.find(*parameter->getOrigin());
-                if (sourceValue == valuesByOrigin.end())
+                for (auto const & [parameterId, parameter] : model->getParameterRegistry())
                 {
-                    continue;
-                }
+                    (void) parameterId;
+                    if (parameter == nullptr || parameter->getConstSource().has_value() ||
+                        !parameter->getOrigin().has_value())
+                    {
+                        continue;
+                    }
 
-                auto * variantParameter = dynamic_cast<nodes::VariantParameter *>(parameter);
-                if (variantParameter != nullptr &&
-                    std::type_index(nodes::getVariantType(variantParameter->getValue())) ==
-                      std::type_index(nodes::getVariantType(sourceValue->second)))
-                {
-                    variantParameter->setValue(sourceValue->second);
+                    auto const sourceValue = valuesByOrigin.find(*parameter->getOrigin());
+                    if (sourceValue == valuesByOrigin.end())
+                    {
+                        continue;
+                    }
+
+                    auto * variantParameter = dynamic_cast<nodes::VariantParameter *>(parameter);
+                    if (variantParameter != nullptr &&
+                        std::type_index(nodes::getVariantType(variantParameter->getValue())) ==
+                          std::type_index(nodes::getVariantType(sourceValue->second)))
+                    {
+                        variantParameter->setValue(sourceValue->second);
+                    }
                 }
             }
-        }
+        };
+
+        applyValues(m_flatAssembly);
+        applyValues(previewFlatAssembly);
     }
 
     void Document::updateMemoryOffsets()
@@ -1138,6 +1163,13 @@ namespace gladius
             m_assembly->assemblyModel()->createBeginEndWithDefaultInAndOuts();
             m_modelFileName.clear();
             m_3mfmodel.reset();
+            {
+                std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+                m_previewRenderTarget = PreviewRenderTarget{};
+                m_previewRenderTargetOptions.clear();
+                m_previewAssembly.reset();
+                m_previewFlatAssembly.reset();
+            }
         }
         setAgentSessionJson("");
         {
@@ -1157,10 +1189,13 @@ namespace gladius
 #endif
         }
         resetGeneratorContext();
-        if (!m_core)
         {
             auto assemblyToken = waitForAssemblyToken();
-            updateFlatAssembly();
+            refreshPreviewRenderTargetOptionsLocked();
+            if (!m_core)
+            {
+                updateFlatAssembly();
+            }
         }
     }
 
@@ -2944,15 +2979,112 @@ namespace gladius
         }
 
         auto const wrapper = io::loadLib3mfScoped();
-        auto const writer = m_3mfmodel->QueryWriter("3mf");
-        std::vector<Lib3MF_uint8> buffer;
-        writer->WriteToBuffer(buffer);
+        Lib3MF::PModel modelCopy;
+        auto assemblyCopy = std::make_shared<nodes::Assembly>(*m_assembly);
 
-        auto modelCopy = wrapper->CreateModel();
-        auto reader = modelCopy->QueryReader("3mf");
-        reader->ReadFromBuffer(buffer);
+        auto cloneLiveModel = [&](bool stripAgentMetadata) -> Lib3MF::PModel
+        {
+            std::vector<Lib3MF_uint8> buffer;
+            if (stripAgentMetadata)
+            {
+                auto metaGroup = m_3mfmodel->GetMetaDataGroup();
+                std::vector<std::string> removedValues;
+                if (metaGroup)
+                {
+                    for (Lib3MF_uint32 i = metaGroup->GetMetaDataCount(); i > 0; --i)
+                    {
+                        auto meta = metaGroup->GetMetaData(i - 1);
+                        if (meta && meta->GetNameSpace() == "gladius"
+                            && meta->GetName() == "agent-session")
+                        {
+                            removedValues.push_back(meta->GetValue());
+                            metaGroup->RemoveMetaDataByIndex(i - 1);
+                        }
+                    }
+                }
+                struct RestoreMetaGuard
+                {
+                    Lib3MF::PMetaDataGroup group;
+                    std::vector<std::string> values;
+                    ~RestoreMetaGuard()
+                    {
+                        if (!group)
+                        {
+                            return;
+                        }
+                        for (auto const & value : values)
+                        {
+                            try
+                            {
+                                group->AddMetaData("gladius", "agent-session", value, "xs:string", true);
+                            }
+                            catch (...)
+                            {
+                            }
+                        }
+                    }
+                } restoreGuard{metaGroup, std::move(removedValues)};
 
-        std::string const agentJson = getAgentSessionJson();
+                auto const writer = m_3mfmodel->QueryWriter("3mf");
+                writer->WriteToBuffer(buffer);
+            }
+            else
+            {
+                auto const writer = m_3mfmodel->QueryWriter("3mf");
+                writer->WriteToBuffer(buffer);
+            }
+
+            auto copy = wrapper->CreateModel();
+            auto reader = copy->QueryReader("3mf");
+            reader->ReadFromBuffer(buffer);
+            return copy;
+        };
+
+        bool recoveredFromAssembly = false;
+        try
+        {
+            modelCopy = cloneLiveModel(false);
+        }
+        catch (std::exception const & firstError)
+        {
+            try
+            {
+                modelCopy = cloneLiveModel(true);
+                if (getSharedLogger())
+                {
+                    getSharedLogger()->addEvent(
+                      {fmt::format("Live 3MF snapshot required stripping embedded agent-session "
+                                   "metadata: {}",
+                                   firstError.what()),
+                       events::Severity::Warning});
+                }
+            }
+            catch (std::exception const & secondError)
+            {
+                modelCopy = wrapper->CreateModel();
+                io::Writer3mf recoveryWriter(getSharedLogger());
+                if (!recoveryWriter.tryUpdateModel(modelCopy, *assemblyCopy))
+                {
+                    throw std::runtime_error(
+                      fmt::format("Failed to clone live 3MF model ({}) and could not cleanly "
+                                  "rebuild snapshot from assembly ({})",
+                                  firstError.what(),
+                                  secondError.what()));
+                }
+                recoveredFromAssembly = true;
+                if (getSharedLogger())
+                {
+                    getSharedLogger()->addEvent(
+                      {fmt::format("Recovered save snapshot by rebuilding implicit functions from "
+                                   "the live assembly because the live 3MF model could not be "
+                                   "serialized ({}). Non-implicit 3MF data may have been omitted.",
+                                   secondError.what()),
+                       events::Severity::Warning});
+                }
+            }
+        }
+
+        std::string const agentJson = recoveredFromAssembly ? std::string{} : getAgentSessionJson();
         if (!agentJson.empty())
         {
             auto metaGroup = modelCopy->GetMetaDataGroup();
@@ -2979,7 +3111,7 @@ namespace gladius
         }
 
         io::SaveSnapshot snapshot;
-        snapshot.assembly = std::make_shared<nodes::Assembly>(*m_assembly);
+        snapshot.assembly = std::move(assemblyCopy);
         snapshot.model = std::move(modelCopy);
         snapshot.documentIdentity = documentIdentity();
         snapshot.version = saveVersion();
@@ -3024,6 +3156,178 @@ namespace gladius
     nodes::SharedAssembly Document::getFlatAssembly() const
     {
         return m_flatAssembly;
+    }
+
+    nodes::SharedAssembly Document::getPreviewAssembly() const
+    {
+        std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+        if (m_previewAssembly && !m_previewRenderTarget.isFullDocument())
+        {
+            return m_previewAssembly;
+        }
+        return m_assembly;
+    }
+
+    nodes::SharedAssembly Document::getPreviewFlatAssembly() const
+    {
+        std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+        if (m_previewFlatAssembly && !m_previewRenderTarget.isFullDocument())
+        {
+            return m_previewFlatAssembly;
+        }
+        return m_flatAssembly;
+    }
+
+    std::vector<PreviewRenderTargetOption> Document::getPreviewRenderTargetOptions() const
+    {
+        std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+        return m_previewRenderTargetOptions;
+    }
+
+    PreviewRenderTarget Document::getPreviewRenderTarget() const
+    {
+        std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+        return m_previewRenderTarget;
+    }
+
+    void Document::refreshPreviewRenderTargetOptionsLocked()
+    {
+        auto options = io::Importer3mf::enumeratePreviewRenderTargets(m_3mfmodel);
+        std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+        m_previewRenderTargetOptions = std::move(options);
+
+        // Validate current selection against the refreshed options.
+        bool found = m_previewRenderTarget.isFullDocument();
+        if (!found)
+        {
+            for (auto const & option : m_previewRenderTargetOptions)
+            {
+                if (option.target.matchesSelection(m_previewRenderTarget) &&
+                    option.target.resourceId == m_previewRenderTarget.resourceId)
+                {
+                    m_previewRenderTarget.label = option.target.label;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found)
+        {
+            m_previewRenderTarget = PreviewRenderTarget{};
+            m_previewAssembly.reset();
+            m_previewFlatAssembly.reset();
+        }
+    }
+
+    void Document::refreshPreviewRenderTargetOptions()
+    {
+        auto assemblyToken = waitForAssemblyToken();
+        refreshPreviewRenderTargetOptionsLocked();
+    }
+
+    void Document::rebuildPreviewAssemblyLocked(NanoVdbBuildPolicy const & nanoVdbBuildPolicy)
+    {
+        PreviewRenderTarget activeTarget;
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            activeTarget = m_previewRenderTarget;
+        }
+
+        if (activeTarget.isFullDocument() || !m_3mfmodel || !m_assembly)
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            m_previewAssembly.reset();
+            m_previewFlatAssembly.reset();
+            return;
+        }
+
+        // Clone the canonical assembly so function models are available without mutating m_assembly.
+        auto previewAssembly = std::make_shared<nodes::Assembly>(*m_assembly);
+        auto const assemblyModelId = previewAssembly->getAssemblyModelId();
+        auto newPreviewModel = std::make_shared<nodes::Model>();
+        newPreviewModel->setResourceId(assemblyModelId);
+        newPreviewModel->createBeginEndWithDefaultInAndOuts();
+
+        io::Importer3mf importer{getSharedLogger()};
+        importer.setMeshRepairConfig(m_meshRepairConfig);
+        importer.setMeshSdfEvaluationConfig(m_meshSdfEvaluationConfig);
+        importer.setNanoVdbBuildPolicy(nanoVdbBuildPolicy);
+
+        bool const built = importer.buildPreviewAssembly(
+          m_3mfmodel, *this, activeTarget, *newPreviewModel);
+        if (!built)
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            m_previewRenderTarget = PreviewRenderTarget{};
+            m_previewAssembly.reset();
+            m_previewFlatAssembly.reset();
+            return;
+        }
+
+        previewAssembly->getFunctions()[assemblyModelId] = newPreviewModel;
+        previewAssembly->updateInputsAndOutputs();
+
+        auto previewFlat = flattenAssembly(*previewAssembly);
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            m_previewAssembly = std::move(previewAssembly);
+            m_previewFlatAssembly = std::move(previewFlat);
+        }
+    }
+
+    void Document::setPreviewRenderTarget(PreviewRenderTarget const & target)
+    {
+        PreviewRenderTarget resolvedTarget;
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            if (target.isFullDocument())
+            {
+                resolvedTarget = PreviewRenderTarget{};
+            }
+            else
+            {
+                bool found = false;
+                for (auto const & option : m_previewRenderTargetOptions)
+                {
+                    if (option.target.matchesSelection(target))
+                    {
+                        resolvedTarget = option.target;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    resolvedTarget = PreviewRenderTarget{};
+                }
+            }
+
+            if (m_previewRenderTarget.matchesSelection(resolvedTarget))
+            {
+                return;
+            }
+            m_previewRenderTarget = resolvedTarget;
+        }
+
+        auto const nanoVdbBuildPolicy = getNanoVdbBuildPolicy();
+        {
+            auto assemblyToken = waitForAssemblyToken();
+            rebuildPreviewAssemblyLocked(nanoVdbBuildPolicy);
+        }
+
+#if defined(GLADIUS_ENABLE_OPENCL)
+        if (m_core)
+        {
+            nodes::SharedAssembly previewFlat;
+            bool isFull = true;
+            {
+                std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+                isFull = m_previewRenderTarget.isFullDocument();
+                previewFlat = m_previewFlatAssembly;
+            }
+            m_core->setPreviewOnlyAssembly(isFull ? nullptr : previewFlat);
+        }
+#endif
     }
 
     std::optional<std::filesystem::path> Document::getCurrentAssemblyFilename() const
@@ -3970,6 +4274,7 @@ namespace gladius
 
     nodes::Model & Document::createNewFunction()
     {
+        std::lock_guard<std::mutex> lock(m_assemblyMutex);
         if (!m_3mfmodel)
         {
             throw std::runtime_error("No 3mf model loaded");
@@ -3978,7 +4283,6 @@ namespace gladius
         auto const new3mfFunc = m_3mfmodel->AddImplicitFunction();
         auto const modelId = new3mfFunc->GetModelResourceID();
 
-        std::lock_guard<std::mutex> lock(m_assemblyMutex);
         m_assembly->addModelIfNotExisting(modelId);
         auto & model = *m_assembly->getFunctions().at(modelId);
         model.createBeginEnd();
@@ -3987,6 +4291,7 @@ namespace gladius
 
     nodes::Model & Document::createLevelsetFunction(std::string const & name)
     {
+        std::lock_guard<std::mutex> lock(m_assemblyMutex);
         if (!m_3mfmodel)
         {
             throw std::runtime_error("No 3mf model loaded");
@@ -3995,7 +4300,6 @@ namespace gladius
         auto const new3mfFunc = m_3mfmodel->AddImplicitFunction();
         auto const modelId = new3mfFunc->GetModelResourceID();
 
-        std::lock_guard<std::mutex> lock(m_assemblyMutex);
         m_assembly->addModelIfNotExisting(modelId);
         auto & model = *m_assembly->getFunctions().at(modelId);
 
@@ -4025,6 +4329,7 @@ namespace gladius
     nodes::Model & Document::copyFunction(nodes::Model const & sourceModel,
                                           std::string const & name)
     {
+        std::lock_guard<std::mutex> lock(m_assemblyMutex);
         if (!m_3mfmodel)
         {
             throw std::runtime_error("No 3mf model loaded");
@@ -4033,7 +4338,6 @@ namespace gladius
         auto const new3mfFunc = m_3mfmodel->AddImplicitFunction();
         auto const modelId = new3mfFunc->GetModelResourceID();
 
-        std::lock_guard<std::mutex> lock(m_assemblyMutex);
         m_assembly->addModelIfNotExisting(modelId);
         auto & model = *m_assembly->getFunctions().at(modelId);
 
@@ -4048,6 +4352,7 @@ namespace gladius
     nodes::Model & Document::wrapExistingFunction(nodes::Model & sourceModel,
                                                   std::string const & name)
     {
+        std::lock_guard<std::mutex> lock(m_assemblyMutex);
         if (!m_3mfmodel)
         {
             throw std::runtime_error("No 3mf model loaded");
@@ -4056,7 +4361,6 @@ namespace gladius
         auto const new3mfFunc = m_3mfmodel->AddImplicitFunction();
         auto const modelId = new3mfFunc->GetModelResourceID();
 
-        std::lock_guard<std::mutex> lock(m_assemblyMutex);
         m_assembly->addModelIfNotExisting(modelId);
         auto & model = *m_assembly->getFunctions().at(modelId);
 
@@ -4233,7 +4537,14 @@ namespace gladius
 
             try
             {
+                {
+                    std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+                    m_previewRenderTarget = PreviewRenderTarget{};
+                    m_previewAssembly.reset();
+                    m_previewFlatAssembly.reset();
+                }
                 io::loadFrom3mfFile(filename, *this);
+                refreshPreviewRenderTargetOptions();
             }
             catch (NanoVdbBuildRejectedError const &)
             {
@@ -4441,28 +4752,34 @@ namespace gladius
 #if defined(GLADIUS_ENABLE_OPENVDB)
     ResourceKey Document::addMeshResource(vdb::TriangleMesh && mesh, std::string const & name)
     {
-        if (!m_3mfmodel)
+        ResourceId meshResourceId = 0;
         {
-            throw std::runtime_error("No 3mf model loaded");
+            std::lock_guard<std::mutex> lock(m_assemblyMutex);
+            if (!m_3mfmodel)
+            {
+                throw std::runtime_error("No 3mf model loaded");
+            }
+
+            auto const new3mfMesh = m_3mfmodel->AddMeshObject();
+            new3mfMesh->SetName(name);
+
+            for (auto & vertex : mesh.vertices)
+            {
+                new3mfMesh->AddVertex({vertex.x(), vertex.y(), vertex.z()});
+            }
+
+            for (auto & triangle : mesh.indices)
+            {
+                new3mfMesh->AddTriangle({triangle[0], triangle[1], triangle[2]});
+            }
+
+            meshResourceId = new3mfMesh->GetModelResourceID();
         }
 
-        auto const new3mfMesh = m_3mfmodel->AddMeshObject();
-        new3mfMesh->SetName(name);
-
-        for (auto & vertex : mesh.vertices)
-        {
-            new3mfMesh->AddVertex({vertex.x(), vertex.y(), vertex.z()});
-        }
-
-        for (auto & triangle : mesh.indices)
-        {
-            new3mfMesh->AddTriangle({triangle[0], triangle[1], triangle[2]});
-        }
+        ResourceKey key(meshResourceId, ResourceType::Mesh);
+        key.setDisplayName(name);
 
         auto & resourceManager = getGeneratorContext().resourceManager;
-
-        ResourceKey key = ResourceKey(new3mfMesh->GetModelResourceID(), ResourceType::Mesh);
-        key.setDisplayName(name);
 
         // Build spatial mesh data using BVH for fast SDF queries
         std::vector<float4> vertices;
@@ -4495,10 +4812,8 @@ namespace gladius
 
     void Document::deleteResource(ResourceId id)
     {
-        {
-            auto assemblyToken = waitForAssemblyToken();
-            m_assembly->deleteModel(id); // will just return if not a function
-        }
+        auto assemblyToken = waitForAssemblyToken();
+        m_assembly->deleteModel(id); // will just return if not a function
 
         if (m_3mfmodel)
         {
@@ -4531,10 +4846,8 @@ namespace gladius
 
     void Document::deleteFunction(ResourceId id)
     {
-        {
-            auto assemblyToken = waitForAssemblyToken();
-            m_assembly->deleteModel(id);
-        }
+        auto assemblyToken = waitForAssemblyToken();
+        m_assembly->deleteModel(id);
 
         if (m_3mfmodel)
         {
@@ -4902,9 +5215,54 @@ namespace gladius
 
     void Document::update3mfModel()
     {
-        io::Writer3mf writer(getSharedLogger());
         auto assemblyToken = waitForAssemblyToken();
-        writer.updateModel(*this);
+        if (!m_3mfmodel || !m_assembly)
+        {
+            return;
+        }
+
+        auto const logger = getSharedLogger();
+        Lib3MF::PModel stagedModel;
+        try
+        {
+            auto const wrapper = io::loadLib3mfScoped();
+            auto const writer3mf = m_3mfmodel->QueryWriter("3mf");
+            std::vector<Lib3MF_uint8> buffer;
+            writer3mf->WriteToBuffer(buffer);
+
+            stagedModel = wrapper->CreateModel();
+            auto const reader3mf = stagedModel->QueryReader("3mf");
+            reader3mf->ReadFromBuffer(buffer);
+        }
+        catch (std::exception const & error)
+        {
+            if (logger)
+            {
+                logger->addEvent(
+                  {fmt::format("Could not stage live 3MF model for update; leaving current 3MF "
+                               "model unchanged: {}",
+                               error.what()),
+                   events::Severity::Error});
+            }
+            return;
+        }
+
+        io::Writer3mf writer(logger);
+        if (!writer.tryUpdateModel(stagedModel, *m_assembly))
+        {
+            if (logger)
+            {
+                logger->addEvent(
+                  {"Skipped updating live 3MF model because one or more functions failed to "
+                   "serialize; keeping the previous valid 3MF model.",
+                   events::Severity::Warning});
+            }
+            return;
+        }
+
+        m_3mfmodel = std::move(stagedModel);
+        std::lock_guard<std::mutex> lock(m_resourceDependencyGraphMutex);
+        m_resourceDependencyGraph.reset();
     }
 
     void Document::updateDocumentFrom3mfModel(bool skipImplicitFunctions)
@@ -4936,6 +5294,9 @@ namespace gladius
 
             m_assembly->updateInputsAndOutputs();
         }
+
+        refreshPreviewRenderTargetOptionsLocked();
+        rebuildPreviewAssemblyLocked(nanoVdbBuildPolicy);
     }
 
     void Document::rebuildResourceDependencyGraph()

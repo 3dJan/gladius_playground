@@ -565,14 +565,14 @@ namespace gladius::ui
               m_uiFpsBenchmarkStageTimingEnabled
                 ? &m_uiFpsBenchmarkStageTimings.sceneSynchronizationMs
                 : nullptr};
-            auto const assembly = m_document->getAssembly();
+            auto const assembly = m_document->getPreviewAssembly();
             if (!assembly || !assembly->assemblyModel())
             {
                 return false;
             }
 
             std::string materializationError;
-            auto const flattenedAssembly = m_document->getFlatAssembly();
+            auto const flattenedAssembly = m_document->getPreviewFlatAssembly();
             auto snapshot = flattenedAssembly && flattenedAssembly->assemblyModel()
                               ? compute::ComputeRendererFactory::materializeRuntimeFlatScene(
                                   *flattenedAssembly,

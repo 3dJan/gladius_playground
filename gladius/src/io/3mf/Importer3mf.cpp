@@ -1673,13 +1673,13 @@ namespace gladius::io
         {
             auto volume = mesh->GetVolumeData();
             float const units_per_mm = computeUnitsPerMM(model);
+            auto & target = targetAssemblyModel(doc);
             auto coordinateSystemPort = builder.addTransformationToInputCs(
-              *doc.getAssembly()->assemblyModel(), trafo, units_per_mm);
+              target, trafo, units_per_mm);
 
             if (requiresMesh)
             {
-                builder.addResourceRef(
-                  *doc.getAssembly()->assemblyModel(), key, coordinateSystemPort);
+                builder.addResourceRef(target, key, coordinateSystemPort);
             }
 
             if (volume)
@@ -1706,8 +1706,9 @@ namespace gladius::io
             if (beamLattice && beamLattice->GetBeamCount() > 0)
             {
                 float const units_per_mm = computeUnitsPerMM(model);
+                auto & target = targetAssemblyModel(doc);
                 auto coordinateSystemPort = builder.addTransformationToInputCs(
-                  *doc.getAssembly()->assemblyModel(), trafo, units_per_mm);
+                  target, trafo, units_per_mm);
 
                 // Read clipping information from beam lattice
                 Lib3MF::eBeamLatticeClipMode clippingMode =
@@ -1736,8 +1737,7 @@ namespace gladius::io
                 if (clippingMode == Lib3MF::eBeamLatticeClipMode::NoClipMode)
                 {
                     // No clipping - use the current behavior
-                    builder.addBeamLatticeRef(
-                      *doc.getAssembly()->assemblyModel(), key, coordinateSystemPort);
+                    builder.addBeamLatticeRef(target, key, coordinateSystemPort);
                 }
                 else
                 {
@@ -1757,13 +1757,12 @@ namespace gladius::io
                                gladius::events::Severity::Error});
                         }
                         // Fallback to no clipping
-                        builder.addBeamLatticeRef(
-                          *doc.getAssembly()->assemblyModel(), key, coordinateSystemPort);
+                        builder.addBeamLatticeRef(target, key, coordinateSystemPort);
                     }
                     else
                     {
                         // Apply clipping
-                        builder.addBeamLatticeWithClipping(*doc.getAssembly()->assemblyModel(),
+                        builder.addBeamLatticeWithClipping(target,
                                                            key,
                                                            clippingMeshKey,
                                                            static_cast<int>(clippingMode),
@@ -1840,7 +1839,7 @@ namespace gladius::io
         {
             auto transform = matrix4x4From3mfTransform(color->GetTransform());
             builder.appendFunctionForColorOutput(
-              *doc.getAssembly()->assemblyModel(), *colorFunction, coordinateSystemPort, transform);
+              targetAssemblyModel(doc), *colorFunction, coordinateSystemPort, transform);
         }
         catch (const std::exception & e)
         {
@@ -1874,7 +1873,7 @@ namespace gladius::io
             channelName = nodes::FieldNames::Translucency;
         }
 
-        auto * assemblyModel = doc.getAssembly()->assemblyModel().get();
+        auto * assemblyModel = &targetAssemblyModel(doc);
         auto * endNode = assemblyModel->getEndNode();
         auto * translucencySink =
           endNode ? endNode->getParameter(nodes::FieldNames::Translucency) : nullptr;
@@ -2205,7 +2204,7 @@ namespace gladius::io
         }
 
         nodes::Builder builder;
-        auto & target = *doc.getAssembly()->assemblyModel();
+        auto & target = targetAssemblyModel(doc);
         float const units_per_mm = computeUnitsPerMM(model);
         auto & coordinateSystemPort = builder.addTransformationToInputCs(target, trafo, units_per_mm);
         auto & booleanSdf = buildBooleanSdf(model, booleanObject, coordinateSystemPort, target, doc);
@@ -2282,14 +2281,15 @@ namespace gladius::io
             }
 
             float const units_per_mm = computeUnitsPerMM(model);
+            auto & target = targetAssemblyModel(doc);
             auto buildItemCoordinateSystemPort = builder.addTransformationToInputCs(
-              *doc.getAssembly()->assemblyModel(), trafo, units_per_mm);
+              target, trafo, units_per_mm);
 
             auto levelSetTransform = levelSet->GetTransform();
             auto levelSetTrafo = matrix4x4From3mfTransform(levelSetTransform);
 
             auto levelSetCoordinateSystemPort =
-              builder.insertTransformation(*doc.getAssembly()->assemblyModel(),
+              builder.insertTransformation(target,
                                            buildItemCoordinateSystemPort,
                                            levelSetTrafo,
                                            1.0f);
@@ -2323,14 +2323,17 @@ namespace gladius::io
 
             // Use the new method that creates a complete level set operation:
             // (function ∩ bounding_box) and unions it with existing level sets
-            builder.addLevelSetWithDomain(*doc.getAssembly()->assemblyModel(),
+            builder.addLevelSetWithDomain(target,
                                           *gladiusFunction,
                                           levelSetCoordinateSystemPort,
                                           channelName,
                                           bbox,
                                           buildItemCoordinateSystemPort);
 
-            doc.getAssembly()->setFallbackValueLevelSet((levelSet->GetFallBackValue()));
+            if (m_targetAssemblyModel == nullptr)
+            {
+                doc.getAssembly()->setFallbackValueLevelSet((levelSet->GetFallBackValue()));
+            }
 
             auto volumeData = levelSet->GetVolumeData();
 
@@ -2339,7 +2342,10 @@ namespace gladius::io
                 addVolumeData(volumeData, model, doc, builder, levelSetCoordinateSystemPort);
             }
 
-            doc.getAssembly()->updateInputsAndOutputs();
+            if (m_targetAssemblyModel == nullptr)
+            {
+                doc.getAssembly()->updateInputsAndOutputs();
+            }
         }
     }
 
@@ -2468,6 +2474,401 @@ namespace gladius::io
                 std::cerr << "Error while loading image stack: " << e.what() << std::endl;
             }
         }
+    }
+
+    namespace
+    {
+        nodes::Matrix4x4 multiplyRowMajorMatrices(nodes::Matrix4x4 const & lhs,
+                                                  nodes::Matrix4x4 const & rhs)
+        {
+            nodes::Matrix4x4 result = zeroMatrix();
+            for (int row = 0; row < 4; ++row)
+            {
+                for (int col = 0; col < 4; ++col)
+                {
+                    float sum = 0.0f;
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        sum += lhs[row][k] * rhs[k][col];
+                    }
+                    result[row][col] = sum;
+                }
+            }
+            return result;
+        }
+
+        std::string formatPreviewObjectLabel(Lib3MF::PObject const & objectRes,
+                                             std::string const & fallbackPrefix,
+                                             std::size_t index)
+        {
+            if (!objectRes)
+            {
+                return fmt::format("{} {}", fallbackPrefix, index);
+            }
+            auto const modelId = objectRes->GetModelResourceID();
+            std::string const name = objectRes->GetName();
+            if (!name.empty())
+            {
+                return fmt::format("{} (#{})", name, modelId);
+            }
+            return fmt::format("{} {} (#{})", fallbackPrefix, index, modelId);
+        }
+
+        ResourceKey makeObjectResourceKey(Lib3MF::PModel const & model,
+                                          Lib3MF::PObject const & objectRes)
+        {
+            ResourceKey key{static_cast<uint32_t>(objectRes->GetModelResourceID()),
+                            ResourceType::Mesh};
+            key.setDisplayName(objectRes->GetName());
+
+            if (objectRes->IsMeshObject())
+            {
+                auto mesh = model->GetMeshObjectByID(objectRes->GetUniqueResourceID());
+                if (mesh && mesh->BeamLattice())
+                {
+                    key = ResourceKey{static_cast<uint32_t>(objectRes->GetModelResourceID()),
+                                      ResourceType::BeamLattice};
+                    key.setDisplayName(objectRes->GetName() + "_BeamLattice");
+                }
+            }
+            return key;
+        }
+
+        void enumerateComponentsRecursive(Lib3MF::PModel const & model,
+                                          Lib3MF::PObject const & objectRes,
+                                          std::size_t buildItemIndex,
+                                          std::vector<std::size_t> & path,
+                                          std::size_t depth,
+                                          std::set<Lib3MF_uint32> & activeStack,
+                                          std::vector<PreviewRenderTargetOption> & options)
+        {
+            if (!objectRes || !objectRes->IsComponentsObject())
+            {
+                return;
+            }
+
+            auto const uniqueId = objectRes->GetUniqueResourceID();
+            if (activeStack.count(uniqueId) != 0u)
+            {
+                return;
+            }
+            auto compObj = model->GetComponentsObjectByID(uniqueId);
+            if (!compObj)
+            {
+                return;
+            }
+
+            activeStack.insert(uniqueId);
+            auto const count = compObj->GetComponentCount();
+            for (Lib3MF_uint32 i = 0; i < count; ++i)
+            {
+                auto component = compObj->GetComponent(i);
+                if (!component)
+                {
+                    continue;
+                }
+                auto childRes = component->GetObjectResource();
+                if (!childRes)
+                {
+                    continue;
+                }
+
+                path.push_back(static_cast<std::size_t>(i));
+                bool const isComponents = childRes->IsComponentsObject();
+
+                PreviewRenderTargetOption option;
+                option.target.kind = PreviewRenderTarget::Kind::Component;
+                option.target.buildItemIndex = buildItemIndex;
+                option.target.componentPath = path;
+                option.target.resourceId = childRes->GetModelResourceID();
+                option.label = formatPreviewObjectLabel(childRes, "Component", i);
+                option.target.label = option.label;
+                option.depth = depth;
+                option.isLeaf = !isComponents;
+                options.push_back(std::move(option));
+
+                if (isComponents)
+                {
+                    enumerateComponentsRecursive(
+                      model, childRes, buildItemIndex, path, depth + 1, activeStack, options);
+                }
+
+                path.pop_back();
+            }
+            activeStack.erase(uniqueId);
+        }
+
+        class TargetAssemblyModelGuard
+        {
+          public:
+            TargetAssemblyModelGuard(nodes::Model *& slot, nodes::Model * target)
+                : m_slot(slot)
+                , m_previous(slot)
+            {
+                m_slot = target;
+            }
+
+            ~TargetAssemblyModelGuard()
+            {
+                m_slot = m_previous;
+            }
+
+            TargetAssemblyModelGuard(TargetAssemblyModelGuard const &) = delete;
+            TargetAssemblyModelGuard & operator=(TargetAssemblyModelGuard const &) = delete;
+
+          private:
+            nodes::Model *& m_slot;
+            nodes::Model * m_previous;
+        };
+    } // namespace
+
+    nodes::Model & Importer3mf::targetAssemblyModel(Document & doc) const
+    {
+        if (m_targetAssemblyModel != nullptr)
+        {
+            return *m_targetAssemblyModel;
+        }
+        return *doc.getAssembly()->assemblyModel();
+    }
+
+    std::vector<PreviewRenderTargetOption>
+    Importer3mf::enumeratePreviewRenderTargets(Lib3MF::PModel const & model)
+    {
+        std::vector<PreviewRenderTargetOption> options;
+
+        PreviewRenderTargetOption fullDoc;
+        fullDoc.target.kind = PreviewRenderTarget::Kind::FullDocument;
+        fullDoc.target.label = "Full Document";
+        fullDoc.label = "Full Document";
+        fullDoc.depth = 0;
+        fullDoc.isLeaf = false;
+        options.push_back(std::move(fullDoc));
+
+        if (!model)
+        {
+            return options;
+        }
+
+        auto buildItemIterator = model->GetBuildItems();
+        std::size_t buildItemIndex = 0;
+        while (buildItemIterator->MoveNext())
+        {
+            auto currentBuildItem = buildItemIterator->GetCurrent();
+            if (!currentBuildItem)
+            {
+                ++buildItemIndex;
+                continue;
+            }
+
+            auto objectRes = currentBuildItem->GetObjectResource();
+            if (!objectRes)
+            {
+                ++buildItemIndex;
+                continue;
+            }
+
+            bool const isComponents = objectRes->IsComponentsObject();
+            PreviewRenderTargetOption itemOption;
+            itemOption.target.kind = PreviewRenderTarget::Kind::BuildItem;
+            itemOption.target.buildItemIndex = buildItemIndex;
+            itemOption.target.resourceId = objectRes->GetModelResourceID();
+            itemOption.label = formatPreviewObjectLabel(objectRes, "BuildItem", buildItemIndex);
+            itemOption.target.label = itemOption.label;
+            itemOption.depth = 0;
+            itemOption.isLeaf = !isComponents;
+            options.push_back(std::move(itemOption));
+
+            if (isComponents)
+            {
+                std::vector<std::size_t> path;
+                std::set<Lib3MF_uint32> activeStack;
+                enumerateComponentsRecursive(
+                  model, objectRes, buildItemIndex, path, 1, activeStack, options);
+            }
+
+            ++buildItemIndex;
+        }
+
+        return options;
+    }
+
+    bool Importer3mf::buildPreviewAssembly(Lib3MF::PModel model,
+                                           Document & doc,
+                                           PreviewRenderTarget const & target,
+                                           nodes::Model & previewModel)
+    {
+        if (!model)
+        {
+            return false;
+        }
+
+        previewModel.setManaged(true);
+        TargetAssemblyModelGuard guard(m_targetAssemblyModel, &previewModel);
+
+        std::function<bool(Lib3MF::PObject const &,
+                           nodes::Matrix4x4 const &,
+                           std::set<Lib3MF_uint32> &)>
+          appendObjectLeaves = [&](Lib3MF::PObject const & objectRes,
+                                   nodes::Matrix4x4 const & worldTransform,
+                                   std::set<Lib3MF_uint32> & activeStack) -> bool
+        {
+            if (!objectRes)
+            {
+                return false;
+            }
+
+            if (objectRes->IsComponentsObject())
+            {
+                auto const uniqueId = objectRes->GetUniqueResourceID();
+                if (activeStack.count(uniqueId) != 0u)
+                {
+                    return false;
+                }
+                auto compObj = model->GetComponentsObjectByID(uniqueId);
+                if (!compObj)
+                {
+                    return false;
+                }
+
+                activeStack.insert(uniqueId);
+                bool addedAny = false;
+                for (Lib3MF_uint32 i = 0; i < compObj->GetComponentCount(); ++i)
+                {
+                    auto component = compObj->GetComponent(i);
+                    if (!component)
+                    {
+                        continue;
+                    }
+                    auto childRes = component->GetObjectResource();
+                    if (!childRes)
+                    {
+                        continue;
+                    }
+
+                    nodes::Matrix4x4 childWorld = worldTransform;
+                    if (component->HasTransform())
+                    {
+                        auto const localTransform =
+                          matrix4x4From3mfTransform(component->GetTransform());
+                        childWorld = multiplyRowMajorMatrices(localTransform, worldTransform);
+                    }
+                    addedAny |= appendObjectLeaves(childRes, childWorld, activeStack);
+                }
+                activeStack.erase(uniqueId);
+                return addedAny;
+            }
+
+            auto key = makeObjectResourceKey(model, objectRes);
+            nodes::Matrix4x4 const invTrafo = inverseMatrix(worldTransform);
+            createObject(*objectRes, model, key, invTrafo, doc);
+            return true;
+        };
+
+        auto buildItemIterator = model->GetBuildItems();
+        std::size_t currentIndex = 0;
+        bool populated = false;
+
+        while (buildItemIterator->MoveNext())
+        {
+            auto currentBuildItem = buildItemIterator->GetCurrent();
+            if (!currentBuildItem)
+            {
+                ++currentIndex;
+                continue;
+            }
+
+            auto objectRes = currentBuildItem->GetObjectResource();
+            if (!objectRes)
+            {
+                ++currentIndex;
+                continue;
+            }
+
+            nodes::Matrix4x4 const buildItemWorld =
+              matrix4x4From3mfTransform(currentBuildItem->GetObjectTransform());
+
+            if (target.isFullDocument())
+            {
+                std::set<Lib3MF_uint32> activeStack;
+                populated |= appendObjectLeaves(objectRes, buildItemWorld, activeStack);
+                ++currentIndex;
+                continue;
+            }
+
+            if (currentIndex != target.buildItemIndex)
+            {
+                ++currentIndex;
+                continue;
+            }
+
+            if (target.kind == PreviewRenderTarget::Kind::BuildItem)
+            {
+                std::set<Lib3MF_uint32> activeStack;
+                populated = appendObjectLeaves(objectRes, buildItemWorld, activeStack);
+                break;
+            }
+
+            // Navigate down componentPath while composing world transforms.
+            Lib3MF::PObject currentObj = objectRes;
+            nodes::Matrix4x4 currentWorld = buildItemWorld;
+            std::set<Lib3MF_uint32> activeStack;
+            bool pathValid = true;
+
+            for (std::size_t stepIndex : target.componentPath)
+            {
+                if (!currentObj || !currentObj->IsComponentsObject())
+                {
+                    pathValid = false;
+                    break;
+                }
+                auto const uniqueId = currentObj->GetUniqueResourceID();
+                if (activeStack.count(uniqueId) != 0u)
+                {
+                    pathValid = false;
+                    break;
+                }
+                auto compObj = model->GetComponentsObjectByID(uniqueId);
+                if (!compObj || stepIndex >= compObj->GetComponentCount())
+                {
+                    pathValid = false;
+                    break;
+                }
+                auto component = compObj->GetComponent(static_cast<Lib3MF_uint32>(stepIndex));
+                if (!component)
+                {
+                    pathValid = false;
+                    break;
+                }
+                auto childRes = component->GetObjectResource();
+                if (!childRes)
+                {
+                    pathValid = false;
+                    break;
+                }
+
+                activeStack.insert(uniqueId);
+                if (component->HasTransform())
+                {
+                    auto const localTransform =
+                      matrix4x4From3mfTransform(component->GetTransform());
+                    currentWorld = multiplyRowMajorMatrices(localTransform, currentWorld);
+                }
+                currentObj = childRes;
+            }
+
+            if (pathValid && currentObj)
+            {
+                populated = appendObjectLeaves(currentObj, currentWorld, activeStack);
+            }
+            break;
+        }
+
+        if (populated)
+        {
+            nodes::Builder::applyDistanceNormalization(previewModel, computeUnitsPerMM(model));
+        }
+
+        return populated;
     }
 
     void Importer3mf::loadBuildItems(Lib3MF::PModel model, Document & doc)

@@ -1467,6 +1467,40 @@ namespace gladius
         }
     }
 
+    void ComputeCore::setPreviewOnlyAssembly(nodes::SharedAssembly assembly)
+    {
+        ProfileFunction;
+
+        m_boundingBox.reset();
+        invalidatePreCompSdf("setPreviewOnlyAssembly");
+
+        if (!assembly || !assembly->assemblyModel() || assembly->assemblyModel()->getSize() == 0u)
+        {
+            m_programs->setRenderOnlyModelSource(std::nullopt);
+            m_programs->recompileIfRequired();
+            return;
+        }
+
+        for (auto & [resourceId, model] : assembly->getFunctions())
+        {
+            (void) resourceId;
+            if (model)
+            {
+                (void) nodes::GraphOptimizer::optimize(*model);
+            }
+        }
+
+        std::stringstream optimizedKernelStream;
+        nodes::ToOclVisitor visitor;
+        assembly->visitNodes(visitor);
+        visitor.write(optimizedKernelStream);
+        auto const translucencyKernel = nodes::createTranslucencyKernelSource(*assembly);
+
+        m_programs->setRenderOnlyModelSource(optimizedKernelStream.str() +
+                                             translucencyKernel.source);
+        m_programs->recompileIfRequired();
+    }
+
     void ComputeCore::tryRefreshProgramProtected(nodes::SharedAssembly assembly)
     {
         std::lock_guard<std::recursive_mutex> lock(m_computeMutex);

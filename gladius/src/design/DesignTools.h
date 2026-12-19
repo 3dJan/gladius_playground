@@ -256,6 +256,8 @@ namespace gladius::design
         std::unordered_map<std::string, ComponentReport> componentReports;
         /// @brief Called immediately when a design tool mutates the graph, phase, or todo store
         std::function<void()> onDesignStateChanged{};
+        /// @brief Optional hook invoked after a committed edit/transaction to capture a safe snapshot
+        std::function<void(std::string const & label)> onSnapshotRequested{};
         /// @brief Optional interactive rubric vision judge evaluated during finish_design
         VisualJudgeCallback visualJudge{};
         /// @brief False when the active model cannot see images

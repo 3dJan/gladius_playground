@@ -161,6 +161,10 @@ namespace gladius
     {
         ProfileFunction std::lock_guard<std::recursive_mutex> lock(m_computeMutex);
         invalidateCachedBestRenderProgram();
+        {
+            std::lock_guard<std::mutex> modelLock(m_modelSourceMutex);
+            m_renderOnlyModelSource.reset();
+        }
         m_renderState.signalCompilationRequired();
         m_previewRenderState.signalCompilationRequired();
         m_slicerState.signalCompilationRequired();
@@ -205,7 +209,8 @@ namespace gladius
     {
         ProfileFunction std::lock_guard<std::mutex> lock(m_modelSourceMutex);
         std::lock_guard<std::recursive_mutex> lockCompute(m_computeMutex);
-        if (!m_previewRenderProgram || !m_hasPreviewModelSource || m_previewModelSource.empty())
+        if (!m_previewRenderProgram || !m_hasPreviewModelSource || m_previewModelSource.empty() ||
+            m_renderOnlyModelSource.has_value())
         {
             return;
         }
@@ -224,7 +229,11 @@ namespace gladius
         ProfileFunction std::lock_guard<std::mutex> lock(m_modelSourceMutex);
         std::lock_guard<std::recursive_mutex> lockCompute(m_computeMutex);
         LOG_LOCATION
-        if (!m_compileOptimizedRenderProgram || m_modelSource.empty())
+        std::string const & renderSource =
+          m_renderOnlyModelSource.has_value() ? *m_renderOnlyModelSource : m_modelSource;
+        bool const shouldCompileRender =
+          m_renderOnlyModelSource.has_value() || m_compileOptimizedRenderProgram;
+        if (!shouldCompileRender || renderSource.empty())
         {
             return;
         }
@@ -233,8 +242,8 @@ namespace gladius
         {
             LOG_LOCATION
             m_optimizedRenderProgram->setEnableVdb(m_isVdbActive);
-            m_optimizedRenderProgram->setModelKernel(m_modelSource);
-            if (m_dualContouringSamplingProgram)
+            m_optimizedRenderProgram->setModelKernel(renderSource);
+            if (!m_renderOnlyModelSource.has_value() && m_dualContouringSamplingProgram)
             {
                 m_dualContouringSamplingProgram->setModelKernel(m_modelSource);
             }
@@ -405,7 +414,7 @@ namespace gladius
         std::lock_guard<std::recursive_mutex> lock(m_computeMutex);
         propagateVdbActivationLocked();
 
-        if (m_hasPreviewModelSource && m_previewRenderProgram)
+        if (m_hasPreviewModelSource && m_previewRenderProgram && !m_renderOnlyModelSource.has_value())
         {
             m_previewRenderState.signalCompilationStarted();
             m_previewRenderProgram->setModelKernel(m_previewModelSource);
@@ -413,10 +422,13 @@ namespace gladius
             m_previewRenderState.signalCompilationFinished();
         }
 
-        if (m_compileOptimizedRenderProgram && m_optimizedRenderProgram)
+        if ((m_renderOnlyModelSource.has_value() || m_compileOptimizedRenderProgram) &&
+            m_optimizedRenderProgram)
         {
+            std::string const & renderSource =
+              m_renderOnlyModelSource.has_value() ? *m_renderOnlyModelSource : m_modelSource;
             m_renderState.signalCompilationStarted();
-            m_optimizedRenderProgram->setModelKernel(m_modelSource);
+            m_optimizedRenderProgram->setModelKernel(renderSource);
             m_optimizedRenderProgram->recompileBlocking();
             m_renderState.signalCompilationFinished();
         }
@@ -840,7 +852,7 @@ namespace gladius
             return {m_optimizedRenderProgram.get(), RenderBackend::Optimized};
         }
 
-        if (m_hasPreviewModelSource && m_previewRenderProgram)
+        if (m_hasPreviewModelSource && m_previewRenderProgram && !m_renderOnlyModelSource.has_value())
         {
             return {m_previewRenderProgram.get(), RenderBackend::CommandStream};
         }
@@ -986,6 +998,29 @@ namespace gladius
         if (compileSlicerProgram)
         {
             m_slicerState.signalCompilationRequired();
+        }
+    }
+
+    void ProgramManager::setRenderOnlyModelSource(std::optional<std::string> source)
+    {
+        std::lock_guard<std::mutex> lock(m_modelSourceMutex);
+        invalidateCachedBestRenderProgram();
+        m_renderOnlyModelSource = std::move(source);
+
+        if (m_renderOnlyModelSource.has_value())
+        {
+            m_renderState.signalCompilationRequired();
+        }
+        else
+        {
+            if (m_compileOptimizedRenderProgram && !m_modelSource.empty())
+            {
+                m_renderState.signalCompilationRequired();
+            }
+            if (m_hasPreviewModelSource && !m_previewModelSource.empty())
+            {
+                m_previewRenderState.signalCompilationRequired();
+            }
         }
     }
 

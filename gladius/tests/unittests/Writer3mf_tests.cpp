@@ -3,6 +3,7 @@
 #include "EventLogger.h"
 #include "ExpressionParser.h"
 #include "ProgramSnippetApplier.h"
+#include "agent/SafeSnapshotWriter.h"
 #include "io/3mf/Writer3mf.h"
 #include "nodes/types.h"
 #include "nodes/utils.h"
@@ -10,6 +11,7 @@
 #include <gmock/gmock.h>
 
 #include <algorithm>
+#include <filesystem>
 
 namespace gladius_tests
 {
@@ -168,5 +170,112 @@ namespace gladius_tests
         EXPECT_TRUE(std::filesystem::exists(tempFile));
 
         std::filesystem::remove(tempFile);
+    }
+
+    TEST(Writer3mfTest, UpdateModel_WithUnresolvableOutputLink_PreservesPreviousLive3mfModel)
+    {
+        // Arrange: build a valid model and sync it into the live 3MF model.
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document doc{logger};
+        doc.newModel();
+        doc.update3mfModel();
+        auto const previousModel = doc.get3mfModel();
+        ASSERT_NE(previousModel, nullptr);
+
+        auto assembly = doc.getAssembly();
+        ASSERT_NE(assembly, nullptr);
+        auto model = assembly->assemblyModel();
+        ASSERT_NE(model, nullptr);
+        auto * const endNode = model->getEndNode();
+        ASSERT_NE(endNode, nullptr);
+        auto & shapeParam = endNode->parameter().at(nodes::FieldNames::Shape);
+        auto const originalSource = shapeParam.getSource();
+
+        // Corrupt the output source to point to a non-existent port id.
+        nodes::Source dangling{};
+        dangling.portId = 999999;
+        dangling.nodeId = 999999;
+        dangling.shortName = "missing";
+        dangling.uniqueName = "missing.out";
+        shapeParam.setSource(dangling);
+
+        // Act: attempt to update the live 3MF model.
+        auto const before = logger->size();
+        doc.update3mfModel();
+
+        // Assert: the previous valid live 3MF model is preserved and save snapshots still succeed.
+        EXPECT_EQ(doc.get3mfModel(), previousModel);
+        EXPECT_FALSE(collectErrors(logger, before).empty());
+        EXPECT_NO_THROW({
+            auto const snapshot = doc.createSaveSnapshot();
+            EXPECT_NE(snapshot.model, nullptr);
+        });
+
+        // Restoring the valid link allows subsequent updates to swap cleanly again.
+        shapeParam.setSource(originalSource);
+        doc.update3mfModel();
+        EXPECT_NE(doc.get3mfModel(), nullptr);
+    }
+
+    TEST(Writer3mfTest, ResolveSnapshotDirectory_UsesBesideDocumentOrFallback)
+    {
+        auto const fallbackDir =
+          std::filesystem::temp_directory_path() / "gladius_snapshot_fallback_dir";
+        auto const docPath = std::filesystem::path{"/tmp/project/design.implicit.3mf"};
+
+        EXPECT_EQ(agent::resolveSnapshotDirectory(docPath, fallbackDir),
+                  std::filesystem::path{"/tmp/project/snapshots"});
+        EXPECT_EQ(agent::resolveSnapshotDirectory(std::nullopt, fallbackDir), fallbackDir);
+    }
+
+    TEST(Writer3mfTest, RollingSnapshotRecorder_WritesAtomicallyAndPrunesToMaxKeep)
+    {
+        auto const tempRoot =
+          std::filesystem::temp_directory_path() / "gladius_rolling_snapshot_test";
+        std::filesystem::remove_all(tempRoot);
+
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document doc{logger};
+        doc.newModel();
+        doc.markFileAsChanged();
+        auto const originalFilename = doc.getCurrentAssemblyFilename();
+        bool const originalChanged = doc.isFileChanged();
+
+        {
+            agent::RollingSnapshotRecorder recorder(logger, 2, tempRoot);
+            for (int i = 0; i < 4; ++i)
+            {
+                auto const path = recorder.captureAndWrite(doc, "commit_" + std::to_string(i));
+                ASSERT_FALSE(path.empty());
+            }
+            recorder.flush();
+            EXPECT_EQ(recorder.writtenCount(), 4u);
+        }
+
+        // Snapshot writes must not mutate live document filename or dirty state.
+        EXPECT_EQ(doc.getCurrentAssemblyFilename(), originalFilename);
+        EXPECT_EQ(doc.isFileChanged(), originalChanged);
+
+        std::vector<std::string> snapshotFiles;
+        std::vector<std::string> tempFiles;
+        for (auto const & entry : std::filesystem::directory_iterator(tempRoot))
+        {
+            auto const ext = entry.path().extension().string();
+            if (ext == ".3mf")
+            {
+                snapshotFiles.push_back(entry.path().filename().string());
+            }
+            else if (ext == ".tmp")
+            {
+                tempFiles.push_back(entry.path().filename().string());
+            }
+        }
+        std::sort(snapshotFiles.begin(), snapshotFiles.end());
+        EXPECT_TRUE(tempFiles.empty());
+        ASSERT_EQ(snapshotFiles.size(), 2u);
+        EXPECT_EQ(snapshotFiles[0], "untitled.snap-000003.3mf");
+        EXPECT_EQ(snapshotFiles[1], "untitled.snap-000004.3mf");
+
+        std::filesystem::remove_all(tempRoot);
     }
 } // namespace gladius_tests

@@ -526,6 +526,14 @@ namespace gladius::io
 
                 auto const sourcePath =
                   m_currentModel->getSourceName(input.getSource().value().portId);
+                if (sourcePath.empty())
+                {
+                    throw std::runtime_error(fmt::format(
+                      "Could not resolve source port {} for input {}.{}",
+                      input.getSource().value().portId,
+                      node.getUniqueName(),
+                      portName));
+                }
                 auto const targetPath = fmt::format("{}.{}", node.getUniqueName(), portName);
                 m_targetFunc->AddLinkByNames(sourcePath, targetPath);
             }
@@ -769,11 +777,16 @@ namespace gladius::io
 
     void Writer3mf::updateModel(Lib3MF::PModel model3mf, nodes::Assembly const & assembly)
     {
+        (void) tryUpdateModel(model3mf, assembly);
+    }
+
+    bool Writer3mf::tryUpdateModel(Lib3MF::PModel model3mf, nodes::Assembly const & assembly)
+    {
         m_logger->logInfo("Starting updateModel operation");
         if (!model3mf)
         {
             m_logger->addEvent({"No 3MF model to update.", events::Severity::Error});
-            return;
+            return false;
         }
 
         m_logger->logInfo("Retrieved 3MF model for update");
@@ -828,6 +841,7 @@ namespace gladius::io
         }
 
         m_implicitFunctions = createMissingFunctions(model3mf, functionsToWrite);
+        bool allSucceeded = true;
 
         for (auto const & model : functionsToWrite)
         {
@@ -840,7 +854,22 @@ namespace gladius::io
                 if (newFunction != m_implicitFunctions.end())
                 {
                     m_logger->logInfo(fmt::format("Adding new function: {}", name));
-                    addFunctionTo3mf(*model, model3mf, newFunction->second);
+                    try
+                    {
+                        addFunctionTo3mf(*model, model3mf, newFunction->second);
+                    }
+                    catch (...)
+                    {
+                        try
+                        {
+                            model3mf->RemoveResource(
+                              std::static_pointer_cast<Lib3MF::CResource>(newFunction->second));
+                        }
+                        catch (...)
+                        {
+                        }
+                        throw;
+                    }
                     m_logger->logInfo(fmt::format("Successfully added new function: {}", name));
                     continue;
                 }
@@ -862,12 +891,14 @@ namespace gladius::io
             }
             catch (const std::exception & e)
             {
+                allSucceeded = false;
                 m_logger->addEvent(
                   {fmt::format("Failed to process function '{}': {}", name, e.what()),
                    events::Severity::Error});
             }
         }
         m_logger->logInfo("updateModel operation completed");
+        return allSucceeded;
     }
 
     std::map<nodes::ResourceId, Lib3MF::PImplicitFunction> Writer3mf::createMissingFunctions(
@@ -959,6 +990,13 @@ namespace gladius::io
                 m_logger->logInfo(fmt::format("Added output port: {}", portName));
 
                 auto const sourcePath = model.getSourceName(output.getSource().value().portId);
+                if (sourcePath.empty())
+                {
+                    throw std::runtime_error(fmt::format(
+                      "Could not resolve source port {} for output '{}'",
+                      output.getSource().value().portId,
+                      portName));
+                }
                 auto const targetPath = fmt::format("outputs.{}", portName);
                 function->AddLinkByNames(sourcePath, targetPath);
                 m_logger->logInfo(fmt::format("Linked output: {} -> {}", sourcePath, targetPath));

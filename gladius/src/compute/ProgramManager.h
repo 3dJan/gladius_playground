@@ -135,6 +135,9 @@ namespace gladius
         void setOptimizedModelSource(std::string optimizedSource,
                    bool compileOptimizedRenderProgram,
                    bool compileSlicerProgram);
+        /// @brief Overrides only the optimized render program source (preview-only filtering).
+        /// Slicer and dual-contouring programs continue using the full-document model source.
+        void setRenderOnlyModelSource(std::optional<std::string> source);
 
         void setVdbRequired(bool required);
         [[nodiscard]] bool isVdbSupported() const;
@@ -224,6 +227,7 @@ namespace gladius
         mutable std::mutex m_modelSourceMutex;
         std::string m_modelSource;
         std::string m_previewModelSource;
+        std::optional<std::string> m_renderOnlyModelSource;
         bool m_hasPreviewModelSource = false;
         bool m_compileOptimizedRenderProgram = true;
         bool m_deferOptimizedRenderCompilation = false;

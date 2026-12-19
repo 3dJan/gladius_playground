@@ -519,6 +519,9 @@ namespace gladius
 
         void refreshProgram(nodes::SharedAssembly assembly);
         void tryRefreshProgramProtected(nodes::SharedAssembly assembly);
+        /// @brief Compiles only the render program from @p assembly without affecting slicing/export.
+        /// Passing nullptr clears the override and restores the full-document render program.
+        void setPreviewOnlyAssembly(nodes::SharedAssembly assembly);
 
         /// Return whether the currently selected render program can produce frames.
         /// Unlike isRendererReady(), this intentionally ignores broader model/SDF refresh state

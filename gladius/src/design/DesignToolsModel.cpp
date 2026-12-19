@@ -654,8 +654,15 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "No active document assembly"}};
               }
-              auto const assemblyToken = ctx.document->waitForAssemblyToken();
-              bool const ok = ctx.transactions.commitEdit(*ctx.document->getAssembly());
+              bool ok = false;
+              {
+                  auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                  ok = ctx.transactions.commitEdit(*ctx.document->getAssembly());
+              }
+              if (ok && ctx.onSnapshotRequested)
+              {
+                  ctx.onSnapshotRequested("commit_edit");
+              }
               return ok ? nlohmann::json{{"success", true}}
                         : nlohmann::json{{"success", false}, {"error", "No active transaction"}};
           });
