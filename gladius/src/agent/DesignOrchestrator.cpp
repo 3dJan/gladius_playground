@@ -18,6 +18,7 @@
 #include "../tools/TransactionManager.h"
 #include "../ExpressionToGraphConverter.h"
 #include "KnowledgeStore.h"
+#include "SafeSnapshotWriter.h"
 #include "SkillLoader.h"
 
 #include <algorithm>
@@ -613,7 +614,28 @@ namespace gladius::agent
             mainSource = ExpressionToGraphConverter::convertProgramToSnippet(
               *m_targetDocument->getAssembly());
         }
-        m_targetDocument->saveAs(modelPath, /*writeThumbnail=*/false);
+        bool snapshotSaved = false;
+        try
+        {
+            auto const snapshot = m_targetDocument->createSaveSnapshot();
+            snapshotSaved = writeSnapshotAtomically(
+              modelPath, snapshot, m_targetDocument->getSharedLogger());
+        }
+        catch (std::exception const & error)
+        {
+            if (auto const logger = m_targetDocument->getSharedLogger())
+            {
+                logger->addEvent(
+                  {fmt::format("Failed to write iteration snapshot '{}': {}",
+                               modelPath.string(),
+                               error.what()),
+                   events::Severity::Warning});
+            }
+        }
+        if (!snapshotSaved)
+        {
+            return {};
+        }
 
         nlohmann::json manifest = m_graph.toJson();
         manifest["iteration"] = iteration;

@@ -5,6 +5,7 @@
 #include "../tools/ToolExecutor.h"
 #include "../tools/ToolRegistry.h"
 #include "KnowledgeStore.h"
+#include "SafeSnapshotWriter.h"
 #include "SkillLoader.h"
 
 #include <algorithm>
@@ -1087,6 +1088,41 @@ namespace gladius::agent
 
         if (config.continuousDevelop)
         {
+            RollingSnapshotRecorder snapshotRecorder(
+              m_targetDocument != nullptr ? m_targetDocument->getSharedLogger() : events::SharedLogger{},
+              kDefaultSnapshotRetention);
+            struct SnapshotHookGuard
+            {
+                design::DesignToolContext & ctx;
+                std::function<void(std::string const &)> previousSnapshotHook;
+                std::function<void()> previousModifiedHook;
+                ~SnapshotHookGuard()
+                {
+                    ctx.onSnapshotRequested = std::move(previousSnapshotHook);
+                    ctx.onDocumentModified = std::move(previousModifiedHook);
+                }
+            } const snapshotHookGuard{m_ctx,
+                                      m_ctx.onSnapshotRequested,
+                                      m_ctx.onDocumentModified};
+            if (m_targetDocument != nullptr)
+            {
+                auto * const targetDoc = m_targetDocument;
+                m_ctx.onSnapshotRequested = [&snapshotRecorder, targetDoc](std::string const & label)
+                {
+                    (void) snapshotRecorder.captureAndWrite(*targetDoc, label);
+                };
+                auto prevModified = m_ctx.onDocumentModified;
+                m_ctx.onDocumentModified =
+                  [&snapshotRecorder, targetDoc, prevModified = std::move(prevModified)]()
+                {
+                    if (prevModified)
+                    {
+                        prevModified();
+                    }
+                    (void) snapshotRecorder.captureAndWrite(*targetDoc, "document_modified");
+                };
+            }
+
             Conversation localConversation;
             Conversation & conversation =
               m_sharedRunConversation != nullptr ? *m_sharedRunConversation : localConversation;
@@ -1280,8 +1316,15 @@ namespace gladius::agent
             if (m_ctx.transactions.isActive() && m_targetDocument != nullptr
                 && m_targetDocument->getAssembly() != nullptr)
             {
-                auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
-                (void) m_ctx.transactions.commitEdit(*m_targetDocument->getAssembly());
+                bool committed = false;
+                {
+                    auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+                    committed = m_ctx.transactions.commitEdit(*m_targetDocument->getAssembly());
+                }
+                if (committed && m_ctx.onSnapshotRequested)
+                {
+                    m_ctx.onSnapshotRequested("final_commit");
+                }
             }
 
             session.planCreated = !m_graph.plan().empty();
