@@ -38,10 +38,59 @@ namespace gladius::ui
             ResourceId modelResourceId = 0;
         };
 
+        enum class FunctionChoiceFilter
+        {
+            LevelSet,
+            Color,
+            ScalarProperty
+        };
+
+        std::string pickPreferredScalarChannel(nodes::Model & model)
+        {
+            auto const names = nodes::collectScalarOutputChannelNames(model);
+            if (names.empty())
+            {
+                return "shape";
+            }
+            for (auto const & preferred : {"shape", "result"})
+            {
+                if (std::find(names.begin(), names.end(), preferred) != names.end())
+                {
+                    return preferred;
+                }
+            }
+            return names.front();
+        }
+
+        std::string pickPreferredColorChannel(nodes::Model & model)
+        {
+            auto * endNode = model.getEndNode();
+            if (!endNode)
+            {
+                return "color";
+            }
+            std::string firstVectorName;
+            for (auto const & [name, param] : endNode->parameter())
+            {
+                if (param.getTypeIndex() != nodes::ParameterTypeIndex::Float3)
+                {
+                    continue;
+                }
+                if (name == "color")
+                {
+                    return name;
+                }
+                if (firstVectorName.empty())
+                {
+                    firstVectorName = name;
+                }
+            }
+            return firstVectorName.empty() ? "color" : firstVectorName;
+        }
+
         std::vector<FunctionChoice> collectFunctionChoices(SharedDocument const & document,
                                                            Lib3MF::PModel const & model3mf,
-                                                           bool colorOnly,
-                                                           bool scalarOnly)
+                                                           FunctionChoiceFilter filter)
         {
             std::vector<FunctionChoice> choices;
             if (!document || !model3mf || !document->getAssembly())
@@ -70,22 +119,29 @@ namespace gladius::ui
                 }
 
                 std::string channel = "shape";
-                if (colorOnly)
+                if (filter == FunctionChoiceFilter::LevelSet)
+                {
+                    if (!nodes::isQualifiedForLevelset(*model))
+                    {
+                        continue;
+                    }
+                    channel = pickPreferredScalarChannel(*model);
+                }
+                else if (filter == FunctionChoiceFilter::Color)
                 {
                     if (!nodes::isQualifiedForVolumeColor(*model))
                     {
                         continue;
                     }
-                    channel = "color";
+                    channel = pickPreferredColorChannel(*model);
                 }
-                else if (scalarOnly)
+                else
                 {
                     if (!nodes::isQualifiedForScalarPropertyChannel(*model))
                     {
                         continue;
                     }
-                    auto const names = nodes::collectScalarOutputChannelNames(*model);
-                    channel = names.empty() ? "shape" : names.front();
+                    channel = pickPreferredScalarChannel(*model);
                 }
 
                 std::string name = func->GetDisplayName();
@@ -290,10 +346,11 @@ namespace gladius::ui
         auto model3mf = document->get3mfModel();
         if (ImGui::BeginMenu("From Function..."))
         {
-            auto const choices = collectFunctionChoices(document, model3mf, false, true);
+            auto const choices =
+              collectFunctionChoices(document, model3mf, FunctionChoiceFilter::LevelSet);
             if (choices.empty())
             {
-                ImGui::TextDisabled("No functions with scalar output");
+                ImGui::TextDisabled("No functions with only 'pos' input and scalar output");
             }
             for (auto const & choice : choices)
             {
@@ -574,7 +631,8 @@ namespace gladius::ui
         // Color & Translucency (for mesh / level-set parts)
         if (objectRes->IsMeshObject() || objectRes->IsLevelSetObject())
         {
-            auto const colorChoices = collectFunctionChoices(document, model3mf, true, false);
+            auto const colorChoices =
+              collectFunctionChoices(document, model3mf, FunctionChoiceFilter::Color);
             auto volumeData = io::getObjectVolumeData(model3mf, objectRes);
             std::string currentColor = "None";
             if (volumeData)
@@ -643,7 +701,8 @@ namespace gladius::ui
                 ImGui::EndCombo();
             }
 
-            auto const scalarChoices = collectFunctionChoices(document, model3mf, false, true);
+            auto const scalarChoices =
+              collectFunctionChoices(document, model3mf, FunctionChoiceFilter::ScalarProperty);
             std::string currentTranslucency = "None";
             if (volumeData)
             {

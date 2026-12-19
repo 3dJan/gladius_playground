@@ -61,10 +61,10 @@ namespace gladius::nodes
             return false;
         }
 
-        // Check if Begin node has a "pos" input port of type float3
+        // Check for Begin node with ONLY a float3 "pos" output port
         const auto & inputs = beginNode->getOutputs();
         auto posPortIt = inputs.find(FieldNames::Pos);
-        if (posPortIt == inputs.end() ||
+        if (inputs.size() != 1 || posPortIt == inputs.end() ||
             posPortIt->second.getTypeIndex() != ParameterTypeIndex::Float3)
         {
             return false;
@@ -116,7 +116,7 @@ namespace gladius::nodes
         }
         auto const & outputs = beginNode->getOutputs();
         auto const posPortIt = outputs.find(FieldNames::Pos);
-        if (posPortIt == outputs.end() ||
+        if (outputs.size() != 1 || posPortIt == outputs.end() ||
             posPortIt->second.getTypeIndex() != ParameterTypeIndex::Float3)
         {
             return false;
@@ -133,7 +133,7 @@ namespace gladius::nodes
         }
         auto const & outputs = beginNode->getOutputs();
         auto const posPortIt = outputs.find(FieldNames::Pos);
-        if (posPortIt == outputs.end() ||
+        if (outputs.size() != 1 || posPortIt == outputs.end() ||
             posPortIt->second.getTypeIndex() != ParameterTypeIndex::Float3)
         {
             return false;

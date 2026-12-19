@@ -354,6 +354,14 @@ namespace gladius
         /// @brief Selects which portion of the 3MF document is shown in the preview window.
         /// Keeps the canonical assembly, saving, exporting, and slicing on the full document.
         void setPreviewRenderTarget(PreviewRenderTarget const & target);
+        /// @brief Returns true if @p target is currently hidden in the preview window.
+        [[nodiscard]] bool isPreviewTargetHidden(PreviewRenderTarget const & target) const;
+        /// @brief Shows or hides @p target in the preview window without affecting the document.
+        void setPreviewTargetHidden(PreviewRenderTarget const & target, bool hidden);
+        /// @brief Returns true if at least one preview target is hidden.
+        [[nodiscard]] bool hasHiddenPreviewTargets() const;
+        /// @brief Clears all hidden preview targets and resets to Full Document.
+        void showAllPreviewTargets();
         /// @brief Re-enumerates selectable preview render targets from the current 3MF model.
         void refreshPreviewRenderTargetOptions();
         /// @brief Copy runtime numeric values into the cached flattened model without rebuilding its graph.
@@ -741,6 +749,7 @@ namespace gladius
 
         mutable std::mutex m_previewTargetMutex;
         PreviewRenderTarget m_previewRenderTarget{};
+        std::vector<PreviewRenderTarget> m_previewHiddenTargets{};
         std::vector<PreviewRenderTargetOption> m_previewRenderTargetOptions{};
         nodes::SharedAssembly m_previewAssembly;
         nodes::SharedAssembly m_previewFlatAssembly;
