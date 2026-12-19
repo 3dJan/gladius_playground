@@ -68,29 +68,33 @@ namespace gladius::ui
                           }
                       });
 
+        std::vector<PreviewRenderTargetOption> previewOptions;
+        PreviewRenderTarget activePreviewTarget;
+        std::string previewMenuLabel;
         if (m_document != nullptr)
         {
-            auto const options = m_document->getPreviewRenderTargetOptions();
-            auto const activeTarget = m_document->getPreviewRenderTarget();
+            previewOptions = m_document->getPreviewRenderTargetOptions();
+            activePreviewTarget = m_document->getPreviewRenderTarget();
 
-            std::string displayLabel = activeTarget.label.empty() ? "Full Document" : activeTarget.label;
+            std::string displayLabel =
+              activePreviewTarget.label.empty() ? "Full Document" : activePreviewTarget.label;
             constexpr std::size_t maxLabelLength = 28;
             if (displayLabel.size() > maxLabelLength)
             {
                 displayLabel = displayLabel.substr(0, maxLabelLength - 3) + "...";
             }
-            std::string const menuLabel = "Preview: " + displayLabel + "###preview_target_menu";
+            previewMenuLabel = "Preview: " + displayLabel + "###preview_target_menu";
 
             overflow.item(
-              menuLabel.c_str(),
+              previewMenuLabel.c_str(),
               [&]
               {
-                  bool const hasSelectableItems = options.size() > 1;
-                  if (ImGui::BeginMenu(menuLabel.c_str(), hasSelectableItems))
+                  bool const hasSelectableItems = previewOptions.size() > 1;
+                  if (ImGui::BeginMenu(previewMenuLabel.c_str(), hasSelectableItems))
                   {
-                      for (std::size_t i = 0; i < options.size(); ++i)
+                      for (std::size_t i = 0; i < previewOptions.size(); ++i)
                       {
-                          auto const & option = options[i];
+                          auto const & option = previewOptions[i];
                           if (i == 1)
                           {
                               ImGui::Separator();
@@ -104,7 +108,8 @@ namespace gladius::ui
                           itemLabel += option.label;
                           itemLabel += "##preview_target_" + std::to_string(i);
 
-                          bool const isSelected = option.target.matchesSelection(activeTarget);
+                          bool const isSelected =
+                            option.target.matchesSelection(activePreviewTarget);
                           if (ImGui::MenuItem(itemLabel.c_str(), nullptr, isSelected))
                           {
                               if (!isSelected)
@@ -122,9 +127,10 @@ namespace gladius::ui
                       {
                           ImGui::SetTooltip("No selectable objects or components in document");
                       }
-                      else if (!activeTarget.label.empty())
+                      else if (!activePreviewTarget.label.empty())
                       {
-                          ImGui::SetTooltip("Preview target: %s", activeTarget.label.c_str());
+                          ImGui::SetTooltip("Preview target: %s",
+                                            activePreviewTarget.label.c_str());
                       }
                   }
               });

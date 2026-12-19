@@ -188,6 +188,8 @@ namespace gladius::ui
                   nullptr, &m_mainView, m_shortcutManager, m_configManager, m_runtime.get());
             #endif
         m_renderWindow.setRenderSettingsChangedCallback([this]() { saveRenderSettings(); });
+        m_modelEditor.setPreviewTargetChangedCallback(
+          [this]() { m_renderWindow.invalidateViewDuetoModelUpdate(); });
                 m_renderWindow.setSliceHeightChangedCallback(
                     [this](float const sliceHeight)
                     {

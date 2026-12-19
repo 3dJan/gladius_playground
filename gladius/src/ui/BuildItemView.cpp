@@ -13,6 +13,131 @@ namespace gladius::ui
 {
     namespace
     {
+        void logViewError(SharedDocument const & document, std::string const & message)
+        {
+            if (document)
+            {
+                if (auto logger = document->getSharedLogger())
+                {
+                    logger->addEvent({message, events::Severity::Error});
+                }
+            }
+        }
+
+        bool transformsEqual(Lib3MF::sTransform const & lhs, Lib3MF::sTransform const & rhs)
+        {
+            for (int row = 0; row < 4; ++row)
+            {
+                for (int col = 0; col < 3; ++col)
+                {
+                    if (lhs.m_Fields[row][col] != rhs.m_Fields[row][col])
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        std::optional<std::size_t> findBuildItemIndex(Lib3MF::PModel const & model3mf,
+                                                      Lib3MF::PBuildItem const & target)
+        {
+            if (!model3mf || !target)
+            {
+                return std::nullopt;
+            }
+            auto const targetObjId = target->GetObjectResourceID();
+            auto const targetPartNumber = target->GetPartNumber();
+            auto const targetTransform = target->GetObjectTransform();
+            auto iter = model3mf->GetBuildItems();
+            std::size_t index = 0;
+            while (iter->MoveNext())
+            {
+                auto current = iter->GetCurrent();
+                if (current && current->GetObjectResourceID() == targetObjId &&
+                    current->GetPartNumber() == targetPartNumber &&
+                    transformsEqual(current->GetObjectTransform(), targetTransform))
+                {
+                    return index;
+                }
+                ++index;
+            }
+            return std::nullopt;
+        }
+
+        Lib3MF::PBuildItem getBuildItemByIndex(Lib3MF::PModel const & model3mf,
+                                               std::size_t targetIndex)
+        {
+            if (!model3mf)
+            {
+                return nullptr;
+            }
+            auto iter = model3mf->GetBuildItems();
+            std::size_t index = 0;
+            while (iter->MoveNext())
+            {
+                if (index == targetIndex)
+                {
+                    return iter->GetCurrent();
+                }
+                ++index;
+            }
+            return nullptr;
+        }
+
+        Lib3MF::PObject findDefaultBuildItemObject(SharedDocument const & document,
+                                                   Lib3MF::PModel const & model3mf)
+        {
+            auto const & resourceManager = document->getGeneratorContext().resourceManager;
+            Lib3MF::PObject nonMeshFallback;
+            Lib3MF::PObject unloadedMeshFallback;
+            auto resourceIterator = model3mf->GetResources();
+            while (resourceIterator->MoveNext())
+            {
+                auto resource = resourceIterator->GetCurrent();
+                if (auto meshObject = std::dynamic_pointer_cast<Lib3MF::CMeshObject>(resource);
+                    meshObject && meshObject->GetType() == Lib3MF::eObjectType::Model)
+                {
+                    ResourceKey const meshKey{static_cast<uint32_t>(meshObject->GetModelResourceID()),
+                                              ResourceType::Mesh};
+                    if (resourceManager.hasResource(meshKey))
+                    {
+                        return std::static_pointer_cast<Lib3MF::CObject>(meshObject);
+                    }
+                    if (!unloadedMeshFallback)
+                    {
+                        unloadedMeshFallback = std::static_pointer_cast<Lib3MF::CObject>(meshObject);
+                    }
+                    continue;
+                }
+                if (!nonMeshFallback)
+                {
+                    if (auto object = std::dynamic_pointer_cast<Lib3MF::CObject>(resource);
+                        object && object->GetType() == Lib3MF::eObjectType::Model)
+                    {
+                        nonMeshFallback = object;
+                    }
+                }
+            }
+            return nonMeshFallback ? nonMeshFallback : unloadedMeshFallback;
+        }
+
+        Lib3MF::PObject findObjectByResourceId(Lib3MF::PModel const & model3mf,
+                                               Lib3MF_uint32 resourceId)
+        {
+            auto resourceIterator = model3mf->GetResources();
+            while (resourceIterator->MoveNext())
+            {
+                auto resource = resourceIterator->GetCurrent();
+                if (auto object = std::dynamic_pointer_cast<Lib3MF::CObject>(resource);
+                    object && object->GetResourceID() == resourceId)
+                {
+                    return object;
+                }
+            }
+            return nullptr;
+        }
+
         std::string getBuildItemName(const Lib3MF::PBuildItem & buildItem)
         {
             try
@@ -40,6 +165,7 @@ namespace gladius::ui
         }
 
         bool renderBuildItemProperties(const Lib3MF::PBuildItem & buildItem,
+                                       std::size_t buildItemIndex,
                                        SharedDocument document,
                                        Lib3MF::PModel model3mf)
         {
@@ -75,21 +201,28 @@ namespace gladius::ui
                             try
                             {
                                 document->update3mfModel();
-                                buildItem->SetPartNumber(partNumber);
-                                document->markFileAsChanged();
-
-                                // propertiesChanged = true;
+                                auto liveModel = document->get3mfModel();
+                                if (auto liveBuildItem =
+                                      getBuildItemByIndex(liveModel, buildItemIndex))
+                                {
+                                    liveBuildItem->SetPartNumber(partNumber);
+                                    document->markFileAsChanged();
+                                }
                             }
-                            catch (...)
+                            catch (std::exception const & e)
                             {
-                                // Handle errors silently
+                                logViewError(
+                                  document,
+                                  fmt::format("Failed to update build item part number: {}",
+                                              e.what()));
                             }
                         }
                     }
                 }
-                catch (...)
+                catch (std::exception const & e)
                 {
-                    // Handle errors silently
+                    logViewError(
+                      document, fmt::format("Failed to read build item part number: {}", e.what()));
                 }
 
                 ImGui::EndTable();
@@ -121,65 +254,28 @@ namespace gladius::ui
             try
             {
                 document->update3mfModel();
-                // Get default mesh object if available
-                Lib3MF::PMeshObject defaultObject;
-                auto resourceIterator = model3mf->GetResources();
-                while (resourceIterator->MoveNext())
+                model3mf = document->get3mfModel();
+                if (model3mf)
                 {
-                    auto resource = resourceIterator->GetCurrent();
-                    Lib3MF::PMeshObject meshObject =
-                      std::dynamic_pointer_cast<Lib3MF::CMeshObject>(resource);
-                    if (meshObject && meshObject->GetType() == Lib3MF::eObjectType::Model)
-                    {
-                        defaultObject = meshObject;
-                        break;
-                    }
-                }
+                    Lib3MF::sTransform transform{};
+                    io::setTransformToIdentity(transform);
 
-                if (defaultObject)
-                {
-                    // Create a new build item with identity transform
-                    Lib3MF::sTransform transform;
-                    // Initialize with identity matrix
-                    for (int i = 0; i < 4; i++)
+                    Lib3MF::PObject targetObject = findDefaultBuildItemObject(document, model3mf);
+                    if (!targetObject)
                     {
-                        for (int j = 0; j < 3; j++)
-                        {
-                            transform.m_Fields[i][j] = (i == j) ? 1.0f : 0.0f;
-                        }
+                        auto minimalObject = model3mf->AddMeshObject();
+                        targetObject = std::static_pointer_cast<Lib3MF::CObject>(minimalObject);
                     }
-                    // Convert PMeshObject to PObject before adding to build item
-                    Lib3MF::PObject objectResource =
-                      std::static_pointer_cast<Lib3MF::CObject>(defaultObject);
-                    model3mf->AddBuildItem(objectResource, transform);
-                }
-                else
-                {
-                    // No mesh available - just create an empty build item that user can configure
-                    Lib3MF::sTransform transform;
-                    // Initialize with identity matrix
-                    for (int i = 0; i < 4; i++)
-                    {
-                        for (int j = 0; j < 3; j++)
-                        {
-                            transform.m_Fields[i][j] = (i == j) ? 1.0f : 0.0f;
-                        }
-                    }
-                    // We still need an object, so find or create a minimal one
-                    auto minimalObject = model3mf->AddMeshObject();
-                    // Convert PMeshObject to PObject before adding to build item
-                    Lib3MF::PObject objectResource =
-                      std::static_pointer_cast<Lib3MF::CObject>(minimalObject);
-                    model3mf->AddBuildItem(objectResource, transform);
-                }
 
-                document->markFileAsChanged();
-                document->updateDocumentFrom3mfModel();
-                propertiesChanged = true;
+                    model3mf->AddBuildItem(targetObject, transform);
+                    document->markFileAsChanged();
+                    document->updateDocumentFrom3mfModel();
+                    propertiesChanged = true;
+                }
             }
-            catch (...)
+            catch (std::exception const & e)
             {
-                // Handle errors silently
+                logViewError(document, fmt::format("Failed to add build item: {}", e.what()));
             }
         }
 
@@ -189,19 +285,29 @@ namespace gladius::ui
                                              ImGuiTreeNodeFlags_OpenOnDoubleClick |
                                              ImGuiTreeNodeFlags_SpanAvailWidth;
 
+        // Re-fetch live model in case "Add Build Item" replaced m_3mfmodel above.
+        model3mf = document->get3mfModel();
+        if (!model3mf)
+        {
+            return propertiesChanged;
+        }
+
         // Iterate through build items
         try
         {
             auto buildItemIterator = model3mf->GetBuildItems();
+            std::size_t buildItemIndex = 0;
             while (buildItemIterator->MoveNext())
             {
                 auto buildItem = buildItemIterator->GetCurrent();
                 if (!buildItem)
                 {
+                    ++buildItemIndex;
                     continue;
                 }
 
                 std::string buildItemName = getBuildItemName(buildItem);
+                ImGui::PushID(static_cast<int>(buildItemIndex));
 
                 ImGui::BeginGroup();
                 if (ImGui::TreeNodeEx(buildItemName.c_str(), baseFlags))
@@ -212,40 +318,49 @@ namespace gladius::ui
                         try
                         {
                             document->update3mfModel();
-                            model3mf->RemoveBuildItem(buildItem);
-                            document->markFileAsChanged();
-                            document->updateDocumentFrom3mfModel();
-                            propertiesChanged = true;
+                            auto liveModel = document->get3mfModel();
+                            if (auto liveBuildItem =
+                                  getBuildItemByIndex(liveModel, buildItemIndex))
+                            {
+                                liveModel->RemoveBuildItem(liveBuildItem);
+                                document->markFileAsChanged();
+                                document->updateDocumentFrom3mfModel();
+                                propertiesChanged = true;
+                            }
                             ImGui::TreePop();
                             ImGui::EndGroup();
+                            ImGui::PopID();
                             frameOverlay(
                               ImVec4(1.0f, 1.0f, 1.0f, 0.2f),
                               "Build Item Properties\n\n"
                               "Each build item can be positioned, rotated, and scaled.\n"
                               "Changes here affect how your model appears in the final print.");
-                            continue; // Skip the rest for this deleted item
+                            break; // Iterator is invalidated after removal/model replacement
                         }
-                        catch (...)
+                        catch (std::exception const & e)
                         {
-                            // Handle errors silently
+                            logViewError(document,
+                                         fmt::format("Failed to delete build item: {}", e.what()));
                         }
                     }
 
                     bool currentPropertiesChanged =
-                      renderBuildItemProperties(buildItem, document, model3mf);
+                      renderBuildItemProperties(buildItem, buildItemIndex, document, model3mf);
                     propertiesChanged = propertiesChanged || currentPropertiesChanged;
                     ImGui::TreePop();
                 }
                 ImGui::EndGroup();
+                ImGui::PopID();
                 frameOverlay(ImVec4(1.0f, 1.0f, 1.0f, 0.2f),
                              "Build Item\n\n"
                              "Items in this section represent objects that will be printed.\n"
                              "Each one has a position, rotation, and references a 3D model.");
+                ++buildItemIndex;
             }
         }
-        catch (...)
+        catch (std::exception const & e)
         {
-            // Handle any exceptions from iteration
+            logViewError(document, fmt::format("Failed to render build items: {}", e.what()));
         }
 
         return propertiesChanged;
@@ -296,37 +411,41 @@ namespace gladius::ui
                 {
                     try
                     {
-                        document->update3mfModel();
+                        auto const selectedObjectId = object->GetResourceID();
+                        auto const buildItemIndex = findBuildItemIndex(model3mf, buildItem);
 
-                        // Get current transform
-                        Lib3MF::sTransform transform;
+                        Lib3MF::sTransform transform{};
                         try
                         {
                             transform = buildItem->GetObjectTransform();
                         }
                         catch (...)
                         {
-                            // Initialize with identity matrix if we can't get current transform
-                            for (int i = 0; i < 4; i++)
-                            {
-                                for (int j = 0; j < 3; j++)
-                                {
-                                    transform.m_Fields[i][j] = (i == j) ? 1.0f : 0.0f;
-                                }
-                            }
+                            io::setTransformToIdentity(transform);
                         }
 
-                        // Remove current build item and create a new one with the selected object
-                        model3mf->RemoveBuildItem(buildItem);
-                        model3mf->AddBuildItem(object, transform);
+                        document->update3mfModel();
+                        auto liveModel = document->get3mfModel();
+                        auto liveObject =
+                          liveModel ? findObjectByResourceId(liveModel, selectedObjectId) : nullptr;
+                        auto liveBuildItem =
+                          (liveModel && buildItemIndex.has_value())
+                            ? getBuildItemByIndex(liveModel, *buildItemIndex)
+                            : nullptr;
+                        if (liveModel && liveObject && liveBuildItem)
+                        {
+                            liveModel->RemoveBuildItem(liveBuildItem);
+                            liveModel->AddBuildItem(liveObject, transform);
 
-                        document->markFileAsChanged();
-                        document->updateDocumentFrom3mfModel();
-                        propertiesChanged = true;
+                            document->markFileAsChanged();
+                            document->updateDocumentFrom3mfModel();
+                            propertiesChanged = true;
+                        }
                     }
-                    catch (...)
+                    catch (std::exception const & e)
                     {
-                        // Handle errors silently
+                        logViewError(
+                          document, fmt::format("Failed to change build item object: {}", e.what()));
                     }
                 }
 
@@ -374,16 +493,28 @@ namespace gladius::ui
                         {
                             try
                             {
+                                auto const buildItemIndex = findBuildItemIndex(model3mf, buildItem);
                                 document->update3mfModel();
-                                transform.m_Fields[i][j] = value;
-                                buildItem->SetObjectTransform(transform);
-                                document->markFileAsChanged();
-                                document->updateDocumentFrom3mfModel();
-                                propertiesChanged = true;
+                                auto liveModel = document->get3mfModel();
+                                if (liveModel && buildItemIndex.has_value())
+                                {
+                                    if (auto liveBuildItem =
+                                          getBuildItemByIndex(liveModel, *buildItemIndex))
+                                    {
+                                        transform.m_Fields[i][j] = value;
+                                        liveBuildItem->SetObjectTransform(transform);
+                                        document->markFileAsChanged();
+                                        document->updateDocumentFrom3mfModel();
+                                        propertiesChanged = true;
+                                    }
+                                }
                             }
-                            catch (...)
+                            catch (std::exception const & e)
                             {
-                                // Handle errors silently
+                                logViewError(
+                                  document,
+                                  fmt::format("Failed to update build item transform: {}",
+                                              e.what()));
                             }
                         }
                     }
@@ -396,19 +527,26 @@ namespace gladius::ui
             {
                 try
                 {
+                    auto const buildItemIndex = findBuildItemIndex(model3mf, buildItem);
                     document->update3mfModel();
-
-                    // Set identity matrix
-                    io::setTransformToIdentity(transform);
-
-                    buildItem->SetObjectTransform(transform);
-                    document->markFileAsChanged();
-                    document->updateDocumentFrom3mfModel();
-                    propertiesChanged = true;
+                    auto liveModel = document->get3mfModel();
+                    if (liveModel && buildItemIndex.has_value())
+                    {
+                        if (auto liveBuildItem = getBuildItemByIndex(liveModel, *buildItemIndex))
+                        {
+                            io::setTransformToIdentity(transform);
+                            liveBuildItem->SetObjectTransform(transform);
+                            document->markFileAsChanged();
+                            document->updateDocumentFrom3mfModel();
+                            propertiesChanged = true;
+                        }
+                    }
                 }
-                catch (...)
+                catch (std::exception const & e)
                 {
-                    // Handle errors silently
+                    logViewError(
+                      document,
+                      fmt::format("Failed to reset build item transform: {}", e.what()));
                 }
             }
         }

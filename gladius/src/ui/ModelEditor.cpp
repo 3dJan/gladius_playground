@@ -407,6 +407,11 @@ namespace gladius::ui
             ImGui::EndMenuBar();
         }
 
+        if (m_sceneTreeView.render(m_doc))
+        {
+            markModelAsModified();
+        }
+
         if (m_outline.render())
         {
             markModelAsModified();
@@ -417,10 +422,10 @@ namespace gladius::ui
                                              ImGuiTreeNodeFlags_SpanAvailWidth;
 
         ImGui::BeginGroup();
-        if (ImGui::TreeNodeEx("Resources", baseFlags | ImGuiTreeNodeFlags_DefaultOpen))
+        if (ImGui::TreeNodeEx("Advanced (3MF)", baseFlags))
         {
             ImGui::BeginGroup();
-            if (ImGui::TreeNodeEx("ComponentsObjects", baseFlags | ImGuiTreeNodeFlags_DefaultOpen))
+            if (ImGui::TreeNodeEx("ComponentsObjects", baseFlags))
             {
                 ComponentsObjectView componentsObjectView;
                 if (componentsObjectView.render(m_doc))
@@ -437,7 +442,7 @@ namespace gladius::ui
                          "composite complex parts.\n");
 
             ImGui::BeginGroup();
-            if (ImGui::TreeNodeEx("VolumeData", baseFlags | ImGuiTreeNodeFlags_DefaultOpen))
+            if (ImGui::TreeNodeEx("VolumeData", baseFlags))
             {
                 VolumeDataView volumeDataView;
                 if (volumeDataView.render(m_doc))
@@ -463,7 +468,7 @@ namespace gladius::ui
               "property.");
 
             ImGui::BeginGroup();
-            if (ImGui::TreeNodeEx("LevelSet", baseFlags | ImGuiTreeNodeFlags_DefaultOpen))
+            if (ImGui::TreeNodeEx("LevelSet", baseFlags))
             {
                 LevelSetView levelSetView;
                 if (levelSetView.render(m_doc))
@@ -483,7 +488,7 @@ namespace gladius::ui
               "output.\n");
 
             ImGui::BeginGroup();
-            if (ImGui::TreeNodeEx("Beam Lattices", baseFlags | ImGuiTreeNodeFlags_DefaultOpen))
+            if (ImGui::TreeNodeEx("Beam Lattices", baseFlags))
             {
                 if (m_beamLatticeView.render(m_doc))
                 {
@@ -503,7 +508,7 @@ namespace gladius::ui
             resourceOutline();
 
             ImGui::BeginGroup();
-            if (ImGui::TreeNodeEx("Functions", baseFlags | ImGuiTreeNodeFlags_DefaultOpen))
+            if (ImGui::TreeNodeEx("Functions", baseFlags))
             {
                 functionOutline();
                 ImGui::TreePop();

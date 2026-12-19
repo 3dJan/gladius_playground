@@ -3161,7 +3161,8 @@ namespace gladius
     nodes::SharedAssembly Document::getPreviewAssembly() const
     {
         std::lock_guard<std::mutex> lock(m_previewTargetMutex);
-        if (m_previewAssembly && !m_previewRenderTarget.isFullDocument())
+        if (m_previewAssembly &&
+            (!m_previewRenderTarget.isFullDocument() || !m_previewHiddenTargets.empty()))
         {
             return m_previewAssembly;
         }
@@ -3171,11 +3172,96 @@ namespace gladius
     nodes::SharedAssembly Document::getPreviewFlatAssembly() const
     {
         std::lock_guard<std::mutex> lock(m_previewTargetMutex);
-        if (m_previewFlatAssembly && !m_previewRenderTarget.isFullDocument())
+        if (m_previewFlatAssembly &&
+            (!m_previewRenderTarget.isFullDocument() || !m_previewHiddenTargets.empty()))
         {
             return m_previewFlatAssembly;
         }
         return m_flatAssembly;
+    }
+
+    bool Document::isPreviewTargetHidden(PreviewRenderTarget const & target) const
+    {
+        std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+        for (auto const & hidden : m_previewHiddenTargets)
+        {
+            if (hidden.matchesSelection(target))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool Document::hasHiddenPreviewTargets() const
+    {
+        std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+        return !m_previewHiddenTargets.empty();
+    }
+
+    void Document::showAllPreviewTargets()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            m_previewRenderTarget = PreviewRenderTarget{};
+            m_previewHiddenTargets.clear();
+            m_previewAssembly.reset();
+            m_previewFlatAssembly.reset();
+        }
+#if defined(GLADIUS_ENABLE_OPENCL)
+        if (m_core)
+        {
+            m_core->setPreviewOnlyAssembly(nullptr);
+        }
+#endif
+    }
+
+    void Document::setPreviewTargetHidden(PreviewRenderTarget const & target, bool hidden)
+    {
+        if (target.isFullDocument())
+        {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            auto it = std::find_if(m_previewHiddenTargets.begin(),
+                                   m_previewHiddenTargets.end(),
+                                   [&](PreviewRenderTarget const & entry)
+                                   { return entry.matchesSelection(target); });
+            if (hidden && it == m_previewHiddenTargets.end())
+            {
+                m_previewHiddenTargets.push_back(target);
+            }
+            else if (!hidden && it != m_previewHiddenTargets.end())
+            {
+                m_previewHiddenTargets.erase(it);
+            }
+            else
+            {
+                return;
+            }
+        }
+
+        auto const nanoVdbBuildPolicy = getNanoVdbBuildPolicy();
+        {
+            auto assemblyToken = waitForAssemblyToken();
+            rebuildPreviewAssemblyLocked(nanoVdbBuildPolicy);
+        }
+
+#if defined(GLADIUS_ENABLE_OPENCL)
+        if (m_core)
+        {
+            nodes::SharedAssembly previewFlat;
+            bool useFull = true;
+            {
+                std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+                useFull =
+                  m_previewRenderTarget.isFullDocument() && m_previewHiddenTargets.empty();
+                previewFlat = m_previewFlatAssembly;
+            }
+            m_core->setPreviewOnlyAssembly(useFull ? nullptr : previewFlat);
+        }
+#endif
     }
 
     std::vector<PreviewRenderTargetOption> Document::getPreviewRenderTargetOptions() const
@@ -3228,12 +3314,14 @@ namespace gladius
     void Document::rebuildPreviewAssemblyLocked(NanoVdbBuildPolicy const & nanoVdbBuildPolicy)
     {
         PreviewRenderTarget activeTarget;
+        std::vector<PreviewRenderTarget> hiddenTargets;
         {
             std::lock_guard<std::mutex> lock(m_previewTargetMutex);
             activeTarget = m_previewRenderTarget;
+            hiddenTargets = m_previewHiddenTargets;
         }
 
-        if (activeTarget.isFullDocument() || !m_3mfmodel || !m_assembly)
+        if ((activeTarget.isFullDocument() && hiddenTargets.empty()) || !m_3mfmodel || !m_assembly)
         {
             std::lock_guard<std::mutex> lock(m_previewTargetMutex);
             m_previewAssembly.reset();
@@ -3254,14 +3342,28 @@ namespace gladius
         importer.setNanoVdbBuildPolicy(nanoVdbBuildPolicy);
 
         bool const built = importer.buildPreviewAssembly(
-          m_3mfmodel, *this, activeTarget, *newPreviewModel);
+          m_3mfmodel, *this, activeTarget, *newPreviewModel, hiddenTargets);
         if (!built)
         {
-            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
-            m_previewRenderTarget = PreviewRenderTarget{};
-            m_previewAssembly.reset();
-            m_previewFlatAssembly.reset();
-            return;
+            if (!hiddenTargets.empty())
+            {
+                // All visible items are hidden: emit an empty SDF so the preview clears cleanly.
+                auto emptySdf = newPreviewModel->create<nodes::ConstantScalar>();
+                emptySdf->parameter().at(nodes::FieldNames::Value) = nodes::VariantParameter(1.0e6f);
+                if (auto * shapeSink =
+                      newPreviewModel->getEndNode()->getParameter(nodes::FieldNames::Shape))
+                {
+                    shapeSink->setInputFromPort(emptySdf->getValueOutputPort());
+                }
+            }
+            else
+            {
+                std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+                m_previewRenderTarget = PreviewRenderTarget{};
+                m_previewAssembly.reset();
+                m_previewFlatAssembly.reset();
+                return;
+            }
         }
 
         previewAssembly->getFunctions()[assemblyModelId] = newPreviewModel;
@@ -3302,11 +3404,13 @@ namespace gladius
                 }
             }
 
-            if (m_previewRenderTarget.matchesSelection(resolvedTarget))
+            if (m_previewRenderTarget.matchesSelection(resolvedTarget) &&
+                m_previewHiddenTargets.empty())
             {
                 return;
             }
             m_previewRenderTarget = resolvedTarget;
+            m_previewHiddenTargets.clear();
         }
 
         auto const nanoVdbBuildPolicy = getNanoVdbBuildPolicy();
@@ -5282,6 +5386,17 @@ namespace gladius
         importer.setNanoVdbBuildPolicy(nanoVdbBuildPolicy);
 
         auto assemblyToken = waitForAssemblyToken();
+
+        // Reset the top-level assembly model so edits or deletions of build items do not leave
+        // stale geometry unioned onto the previous graph.
+        if (m_assembly)
+        {
+            auto const assemblyModelId = m_assembly->getAssemblyModelId();
+            auto freshAssemblyModel = std::make_shared<nodes::Model>();
+            freshAssemblyModel->setResourceId(assemblyModelId);
+            freshAssemblyModel->createBeginEndWithDefaultInAndOuts();
+            m_assembly->getFunctions()[assemblyModelId] = std::move(freshAssemblyModel);
+        }
 
         // Load build items from the 3MF model
         clearBuildItems();

@@ -135,7 +135,8 @@ namespace gladius::io
         bool buildPreviewAssembly(Lib3MF::PModel model,
                                   Document & doc,
                                   PreviewRenderTarget const & target,
-                                  nodes::Model & previewModel);
+                                  nodes::Model & previewModel,
+                                  std::vector<PreviewRenderTarget> const & hiddenTargets = {});
 
         /**
          * @brief Loads all implicit functions from a 3MF model and adds them to the document.

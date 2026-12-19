@@ -31,6 +31,7 @@
 
 #include "Outline.h"
 #include "ResourceView.h"
+#include "SceneTreeView.h"
 #include "io/3mf/LibraryExampleExtractor.h"
 #if defined(GLADIUS_ENABLE_OPENVDB)
 #include "io/VdbImporter.h"
@@ -91,6 +92,12 @@ namespace gladius::ui
 
         /// @brief Set the export state for blocking UI modifications during export
         void setExportState(ExportState * state);
+
+        /// @brief Set callback invoked when the Outline changes the preview render target.
+        void setPreviewTargetChangedCallback(std::function<void()> callback)
+        {
+            m_sceneTreeView.setPreviewTargetChangedCallback(std::move(callback));
+        }
 
     #if defined(GLADIUS_UI_BACKEND_WEBGPU)
         /// @brief Sets the Dawn context used by the library thumbnail browser.
@@ -378,6 +385,7 @@ namespace gladius::ui
         PopupMenuFunction m_popupMenuFunction = noOp;
         NodeView m_nodeViewVisitor;
         LinkDragState m_linkDragState;
+        SceneTreeView m_sceneTreeView;
 
         bool m_modelWasModified{false};
         bool m_outlineRenaming{true};

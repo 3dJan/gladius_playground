@@ -2497,7 +2497,9 @@ namespace gladius::io
             return result;
         }
 
-        std::string formatPreviewObjectLabel(Lib3MF::PObject const & objectRes,
+        std::string formatPreviewObjectLabel(Lib3MF::PModel const & model,
+                                             Lib3MF::PObject const & objectRes,
+                                             std::string const & buildItemPartNumber,
                                              std::string const & fallbackPrefix,
                                              std::size_t index)
         {
@@ -2506,12 +2508,69 @@ namespace gladius::io
                 return fmt::format("{} {}", fallbackPrefix, index);
             }
             auto const modelId = objectRes->GetModelResourceID();
-            std::string const name = objectRes->GetName();
-            if (!name.empty())
+            std::string displayName = objectRes->GetName();
+            if (displayName.empty() && !buildItemPartNumber.empty())
             {
-                return fmt::format("{} (#{})", name, modelId);
+                displayName = buildItemPartNumber;
+            }
+            if (displayName.empty())
+            {
+                displayName = objectRes->GetPartNumber();
+            }
+            if (displayName.empty() && model && objectRes->IsLevelSetObject())
+            {
+                try
+                {
+                    if (auto levelSet = model->GetLevelSetByID(objectRes->GetUniqueResourceID()))
+                    {
+                        if (auto func = levelSet->GetFunction())
+                        {
+                            displayName = func->GetDisplayName();
+                        }
+                    }
+                }
+                catch (...)
+                {
+                }
+            }
+            if (!displayName.empty())
+            {
+                return fmt::format("{} (#{})", displayName, modelId);
             }
             return fmt::format("{} {} (#{})", fallbackPrefix, index, modelId);
+        }
+
+        bool isTargetHidden(std::vector<PreviewRenderTarget> const & hiddenTargets,
+                            std::size_t buildItemIndex,
+                            std::vector<std::size_t> const & componentPath)
+        {
+            for (auto const & hidden : hiddenTargets)
+            {
+                if (hidden.kind == PreviewRenderTarget::Kind::BuildItem &&
+                    hidden.buildItemIndex == buildItemIndex)
+                {
+                    return true;
+                }
+                if (hidden.kind == PreviewRenderTarget::Kind::Component &&
+                    hidden.buildItemIndex == buildItemIndex &&
+                    hidden.componentPath.size() <= componentPath.size())
+                {
+                    bool isPrefix = true;
+                    for (std::size_t i = 0; i < hidden.componentPath.size(); ++i)
+                    {
+                        if (hidden.componentPath[i] != componentPath[i])
+                        {
+                            isPrefix = false;
+                            break;
+                        }
+                    }
+                    if (isPrefix)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         ResourceKey makeObjectResourceKey(Lib3MF::PModel const & model,
@@ -2581,7 +2640,7 @@ namespace gladius::io
                 option.target.buildItemIndex = buildItemIndex;
                 option.target.componentPath = path;
                 option.target.resourceId = childRes->GetModelResourceID();
-                option.label = formatPreviewObjectLabel(childRes, "Component", i);
+                option.label = formatPreviewObjectLabel(model, childRes, "", "Component", i);
                 option.target.label = option.label;
                 option.depth = depth;
                 option.isLeaf = !isComponents;
@@ -2672,7 +2731,8 @@ namespace gladius::io
             itemOption.target.kind = PreviewRenderTarget::Kind::BuildItem;
             itemOption.target.buildItemIndex = buildItemIndex;
             itemOption.target.resourceId = objectRes->GetModelResourceID();
-            itemOption.label = formatPreviewObjectLabel(objectRes, "BuildItem", buildItemIndex);
+            itemOption.label = formatPreviewObjectLabel(
+              model, objectRes, currentBuildItem->GetPartNumber(), "BuildItem", buildItemIndex);
             itemOption.target.label = itemOption.label;
             itemOption.depth = 0;
             itemOption.isLeaf = !isComponents;
@@ -2695,7 +2755,8 @@ namespace gladius::io
     bool Importer3mf::buildPreviewAssembly(Lib3MF::PModel model,
                                            Document & doc,
                                            PreviewRenderTarget const & target,
-                                           nodes::Model & previewModel)
+                                           nodes::Model & previewModel,
+                                           std::vector<PreviewRenderTarget> const & hiddenTargets)
     {
         if (!model)
         {
@@ -2707,12 +2768,21 @@ namespace gladius::io
 
         std::function<bool(Lib3MF::PObject const &,
                            nodes::Matrix4x4 const &,
+                           std::size_t,
+                           std::vector<std::size_t> &,
                            std::set<Lib3MF_uint32> &)>
           appendObjectLeaves = [&](Lib3MF::PObject const & objectRes,
                                    nodes::Matrix4x4 const & worldTransform,
+                                   std::size_t buildItemIndex,
+                                   std::vector<std::size_t> & componentPath,
                                    std::set<Lib3MF_uint32> & activeStack) -> bool
         {
             if (!objectRes)
+            {
+                return false;
+            }
+            if (!hiddenTargets.empty() &&
+                isTargetHidden(hiddenTargets, buildItemIndex, componentPath))
             {
                 return false;
             }
@@ -2752,7 +2822,10 @@ namespace gladius::io
                           matrix4x4From3mfTransform(component->GetTransform());
                         childWorld = multiplyRowMajorMatrices(localTransform, worldTransform);
                     }
-                    addedAny |= appendObjectLeaves(childRes, childWorld, activeStack);
+                    componentPath.push_back(static_cast<std::size_t>(i));
+                    addedAny |= appendObjectLeaves(
+                      childRes, childWorld, buildItemIndex, componentPath, activeStack);
+                    componentPath.pop_back();
                 }
                 activeStack.erase(uniqueId);
                 return addedAny;
@@ -2789,8 +2862,10 @@ namespace gladius::io
 
             if (target.isFullDocument())
             {
+                std::vector<std::size_t> componentPath;
                 std::set<Lib3MF_uint32> activeStack;
-                populated |= appendObjectLeaves(objectRes, buildItemWorld, activeStack);
+                populated |=
+                  appendObjectLeaves(objectRes, buildItemWorld, currentIndex, componentPath, activeStack);
                 ++currentIndex;
                 continue;
             }
@@ -2803,14 +2878,17 @@ namespace gladius::io
 
             if (target.kind == PreviewRenderTarget::Kind::BuildItem)
             {
+                std::vector<std::size_t> componentPath;
                 std::set<Lib3MF_uint32> activeStack;
-                populated = appendObjectLeaves(objectRes, buildItemWorld, activeStack);
+                populated =
+                  appendObjectLeaves(objectRes, buildItemWorld, currentIndex, componentPath, activeStack);
                 break;
             }
 
             // Navigate down componentPath while composing world transforms.
             Lib3MF::PObject currentObj = objectRes;
             nodes::Matrix4x4 currentWorld = buildItemWorld;
+            std::vector<std::size_t> componentPath;
             std::set<Lib3MF_uint32> activeStack;
             bool pathValid = true;
 
@@ -2853,12 +2931,14 @@ namespace gladius::io
                       matrix4x4From3mfTransform(component->GetTransform());
                     currentWorld = multiplyRowMajorMatrices(localTransform, currentWorld);
                 }
+                componentPath.push_back(stepIndex);
                 currentObj = childRes;
             }
 
             if (pathValid && currentObj)
             {
-                populated = appendObjectLeaves(currentObj, currentWorld, activeStack);
+                populated =
+                  appendObjectLeaves(currentObj, currentWorld, currentIndex, componentPath, activeStack);
             }
             break;
         }

@@ -227,4 +227,57 @@ namespace gladius::tests
         EXPECT_TRUE(doc.getPreviewRenderTarget().isFullDocument());
         EXPECT_EQ(doc.getPreviewAssembly(), doc.getAssembly());
     }
+
+    TEST(PreviewRenderTargetTests,
+         UpdateDocumentFrom3mfModel_AfterUpdate3mfModelEdit_ReplacesBuildItemsAndUpdatesOptions)
+    {
+        auto logger = std::make_shared<events::Logger>();
+        Document doc{logger};
+        doc.newEmptyModel();
+
+        io::Importer3mf importer{logger};
+        auto model = importer.get3mfWrapper()->CreateModel();
+        auto meshA = addUnitCubeMesh(model, "MeshA");
+        auto meshB = addUnitCubeMesh(model, "MeshB");
+        model->AddBuildItem(meshA.get(), makeTranslation(0.0f, 0.0f, 0.0f));
+
+        doc.set3mfModel(model);
+        importer.loadMeshes(model, doc);
+        doc.updateDocumentFrom3mfModel(true);
+        ASSERT_EQ(countResourceNodes(*doc.getAssembly()->assemblyModel()), 1u);
+        ASSERT_EQ(doc.getPreviewRenderTargetOptions().size(), 2u);
+
+        // Simulate BuildItemView / ComponentsObjectView flow: stage/replace m_3mfmodel first,
+        // then re-fetch the live model before mutating.
+        doc.update3mfModel();
+        auto liveModel = doc.get3mfModel();
+        ASSERT_NE(liveModel, nullptr);
+
+        auto compObj = liveModel->AddComponentsObject();
+        compObj->SetName("EditedComp");
+        Lib3MF::PObject meshBObject;
+        auto resIter = liveModel->GetResources();
+        while (resIter->MoveNext())
+        {
+            auto res = resIter->GetCurrent();
+            if (auto obj = std::dynamic_pointer_cast<Lib3MF::CObject>(res);
+                obj && obj->GetName() == "MeshB")
+            {
+                meshBObject = obj;
+                break;
+            }
+        }
+        ASSERT_NE(meshBObject, nullptr);
+        compObj->AddComponent(meshBObject.get(), makeTranslation(10.0f, 0.0f, 0.0f));
+        liveModel->AddBuildItem(compObj.get(), makeTranslation(5.0f, 0.0f, 0.0f));
+
+        doc.updateDocumentFrom3mfModel(true);
+
+        EXPECT_EQ(countResourceNodes(*doc.getAssembly()->assemblyModel()), 2u);
+        auto const updatedOptions = doc.getPreviewRenderTargetOptions();
+        // Full Document + MeshA build item + EditedComp build item + MeshB component
+        ASSERT_EQ(updatedOptions.size(), 4u);
+        EXPECT_NE(updatedOptions[2].label.find("EditedComp"), std::string::npos);
+        EXPECT_EQ(updatedOptions[3].target.kind, PreviewRenderTarget::Kind::Component);
+    }
 } // namespace gladius::tests
