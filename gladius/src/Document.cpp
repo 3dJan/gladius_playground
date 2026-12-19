@@ -2852,7 +2852,8 @@ namespace gladius
       std::uint32_t const width,
       std::uint32_t const height,
       std::optional<compute::RenderCamera> camera,
-      std::optional<compute::RenderSettingsSnapshot> settings)
+      std::optional<compute::RenderSettingsSnapshot> settings,
+      bool const usePreviewTarget)
     {
         if (width == 0u || height == 0u)
         {
@@ -2881,13 +2882,18 @@ namespace gladius
         {
             auto assemblyToken = waitForAssemblyToken();
             updateFlatAssembly();
-            auto const flatAssembly = getFlatAssembly();
+            auto const flatAssembly = usePreviewTarget ? getPreviewFlatAssembly() : getFlatAssembly();
             if (!flatAssembly || !flatAssembly->assemblyModel())
             {
                 throw std::runtime_error("WebGPU thumbnail requires a flattened assembly");
             }
 
-            generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            std::uint64_t const baseGeneration = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            generation = usePreviewTarget
+                           ? ((std::uint64_t{1} << 62u)
+                              | ((previewTargetRevision() & 0x3fffffffULL) << 32u)
+                              | (baseGeneration & 0xffffffffULL))
+                           : baseGeneration;
             auto snapshot = compute::AnalyticRenderSceneSnapshotFactory::create(
               *flatAssembly->assemblyModel(), generation, getResourceManager());
             if (!snapshot.isValid())
@@ -3207,6 +3213,7 @@ namespace gladius
             m_previewHiddenTargets.clear();
             m_previewAssembly.reset();
             m_previewFlatAssembly.reset();
+            m_previewTargetRevision.fetch_add(1u, std::memory_order_relaxed);
         }
 #if defined(GLADIUS_ENABLE_OPENCL)
         if (m_core)
@@ -3214,6 +3221,11 @@ namespace gladius
             m_core->setPreviewOnlyAssembly(nullptr);
         }
 #endif
+    }
+
+    std::uint64_t Document::previewTargetRevision() const noexcept
+    {
+        return m_previewTargetRevision.load(std::memory_order_relaxed);
     }
 
     void Document::setPreviewTargetHidden(PreviewRenderTarget const & target, bool hidden)
@@ -3240,6 +3252,7 @@ namespace gladius
             {
                 return;
             }
+            m_previewTargetRevision.fetch_add(1u, std::memory_order_relaxed);
         }
 
         auto const nanoVdbBuildPolicy = getNanoVdbBuildPolicy();
@@ -3411,6 +3424,7 @@ namespace gladius
             }
             m_previewRenderTarget = resolvedTarget;
             m_previewHiddenTargets.clear();
+            m_previewTargetRevision.fetch_add(1u, std::memory_order_relaxed);
         }
 
         auto const nanoVdbBuildPolicy = getNanoVdbBuildPolicy();
@@ -3651,14 +3665,15 @@ namespace gladius
     std::vector<float> Document::sampleSdfPlane(
       compute::ResolvedPlaneIntersection const & plane,
       std::uint32_t const sampleWidth,
-      std::uint32_t const sampleHeight)
+      std::uint32_t const sampleHeight,
+      bool const usePreviewTarget)
     {
         if (sampleWidth < 2u || sampleHeight < 2u || plane.widthMm <= 0.0f || plane.heightMm <= 0.0f)
         {
             return {};
         }
 #if defined(GLADIUS_ENABLE_WEBGPU)
-        auto const flatAssembly = getFlatAssembly();
+        auto const flatAssembly = usePreviewTarget ? getPreviewFlatAssembly() : getFlatAssembly();
         if (flatAssembly && flatAssembly->assemblyModel() != nullptr)
         {
             webgpu::WebGPUSdfEvaluator evaluator(
@@ -3709,6 +3724,7 @@ namespace gladius
         }
 #endif
         (void) plane;
+        (void) usePreviewTarget;
         return {};
     }
 
@@ -3716,14 +3732,15 @@ namespace gladius
     compute::AsyncTask<std::vector<float>> Document::sampleSdfPlaneAsync(
       compute::ResolvedPlaneIntersection const & plane,
       std::uint32_t const sampleWidth,
-      std::uint32_t const sampleHeight)
+      std::uint32_t const sampleHeight,
+      bool const usePreviewTarget)
     {
         if (sampleWidth < 2u || sampleHeight < 2u || plane.widthMm <= 0.0f || plane.heightMm <= 0.0f)
         {
             co_return {};
         }
 
-        auto const flatAssembly = getFlatAssembly();
+        auto const flatAssembly = usePreviewTarget ? getPreviewFlatAssembly() : getFlatAssembly();
         if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
         {
             co_return {};
@@ -3833,7 +3850,8 @@ namespace gladius
         }
     }
 
-    compute::AsyncTask<std::optional<compute::BoundsResult>> Document::computeModelBoundsAsync()
+    compute::AsyncTask<std::optional<compute::BoundsResult>> Document::computeModelBoundsAsync(
+      bool const usePreviewTarget)
     {
         if (m_backendRuntime == nullptr ||
             m_backendRuntime->getBackendKind() != compute::ComputeBackendKind::WebGPU ||
@@ -3855,18 +3873,25 @@ namespace gladius
         {
             auto assemblyToken = waitForAssemblyToken();
             updateFlatAssembly();
-            auto const flatAssembly = getFlatAssembly();
+            auto const flatAssembly = usePreviewTarget ? getPreviewFlatAssembly() : getFlatAssembly();
             if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
             {
                 co_return std::nullopt;
             }
 
-            generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            std::uint64_t const baseGeneration = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            std::uint64_t const previewViewGen =
+              usePreviewTarget ? (previewTargetRevision() + 1u) : 0u;
+            generation = usePreviewTarget
+                           ? ((std::uint64_t{1} << 62u)
+                              | ((previewTargetRevision() & 0x3fffffffULL) << 32u)
+                              | (baseGeneration & 0xffffffffULL))
+                           : baseGeneration;
             freshness = compute::RenderFreshnessStamp{.sceneGeneration = generation,
-                                                      .viewGeneration = 0u,
-                                                      .parameterGeneration = generation,
-                                                      .resourceGeneration = generation,
-                                                      .evaluationGeneration = generation};
+                                                      .viewGeneration = previewViewGen,
+                                                      .parameterGeneration = baseGeneration,
+                                                      .resourceGeneration = baseGeneration,
+                                                      .evaluationGeneration = baseGeneration};
             // A cached failure is returned as-is: an unbounded model would otherwise re-sample the
             // whole grid on every capture, and callers need the reason anyway.
             if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
@@ -3977,9 +4002,11 @@ namespace gladius
     }
 #endif
 
-    std::optional<compute::BoundsResult> Document::computeModelBoundsBlocking()
+    std::optional<compute::BoundsResult> Document::computeModelBoundsBlocking(
+      bool const usePreviewTarget)
     {
 #if !defined(GLADIUS_ENABLE_WEBGPU)
+        (void) usePreviewTarget;
         return std::nullopt;
 #else
         if (m_backendRuntime == nullptr ||
@@ -4004,18 +4031,25 @@ namespace gladius
         {
             auto assemblyToken = waitForAssemblyToken();
             updateFlatAssembly();
-            auto const flatAssembly = getFlatAssembly();
+            auto const flatAssembly = usePreviewTarget ? getPreviewFlatAssembly() : getFlatAssembly();
             if (!flatAssembly || flatAssembly->assemblyModel() == nullptr)
             {
                 return std::nullopt;
             }
 
-            generation = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            std::uint64_t const baseGeneration = std::max<std::uint64_t>(structuralEditEpoch(), 1u);
+            std::uint64_t const previewViewGen =
+              usePreviewTarget ? (previewTargetRevision() + 1u) : 0u;
+            generation = usePreviewTarget
+                           ? ((std::uint64_t{1} << 62u)
+                              | ((previewTargetRevision() & 0x3fffffffULL) << 32u)
+                              | (baseGeneration & 0xffffffffULL))
+                           : baseGeneration;
             freshness = compute::RenderFreshnessStamp{.sceneGeneration = generation,
-                                                      .viewGeneration = 0u,
-                                                      .parameterGeneration = generation,
-                                                      .resourceGeneration = generation,
-                                                      .evaluationGeneration = generation};
+                                                      .viewGeneration = previewViewGen,
+                                                      .parameterGeneration = baseGeneration,
+                                                      .resourceGeneration = baseGeneration,
+                                                      .evaluationGeneration = baseGeneration};
             if (auto const cached = boundsService->getCachedResult(freshness); cached.has_value())
             {
                 rememberBoundsFailure(cached);

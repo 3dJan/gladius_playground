@@ -148,7 +148,10 @@ namespace gladius::agent
               "5. Verify internal geometry with inspect_plane_intersection: a cross-section is the only way to see walls,\n"
               "   bores, channels and lattice internals. Use mode \"distance_field\" for measured 2D SDF slices or\n"
               "   \"shaded\" for the cut solid; pass preset xy/xz/yz plus offsetMm, or originMm + normal.\n"
-              "6. Call finish_design when the geometry matches the request.\n";
+              "6. To split a design into separately printable parts, define a single-'pos' function per part, call\n"
+              "   add_part_from_function to place each build item, use set_preview_target to isolate a part for\n"
+              "   capture_viewport / inspect_plane_intersection, and reset with set_preview_target({\"target\":\"full\"}).\n"
+              "7. Call finish_design when the geometry matches the request.\n";
             return prompt;
         }
     } // namespace

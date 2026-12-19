@@ -9,11 +9,13 @@
 #include "../ExpressionToGraphConverter.h"
 #include "../ProgramSnippetApplier.h"
 #include "../agent/Conversation.h"
+#include "../io/3mf/SceneWiringHelpers.h"
 #include "../io/3mf/VolumetricScaffold.h"
 #include "../nodes/Assembly.h"
 #include "../nodes/FunctionDeduplicator.h"
 #include "../nodes/GraphOptimizer.h"
 #include "../nodes/IssueList.h"
+#include "../nodes/ModelUtils.h"
 #include "../nodes/Validator.h"
 
 #include <algorithm>
@@ -805,6 +807,7 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "No active document"}};
               }
+              ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
               bool const withBounds = args.value("bounds", false);
               if (!withBounds && ctx.cache.cachedSummaryRevision == ctx.cache.assemblyRevision
                   && ctx.cache.cachedModelSummary.is_object())
@@ -1662,6 +1665,7 @@ namespace gladius::design::detail
                           res["base64"] = agent::encodeBase64(capture.png);
                           ctx.cache.viewportCache.push_back(
                             {ctx.cache.assemblyRevision,
+                             ctx.document != nullptr ? ctx.document->previewTargetRevision() : 0u,
                              w,
                              h,
                              cam,
@@ -1902,6 +1906,389 @@ namespace gladius::design::detail
                   return {{"success", false}, {"error", error}};
               }
               return {{"success", true}, {"restored", true}};
+          });
+
+        registry.registerSyncTool(
+          {"add_part_from_function",
+           "Append a new renderable 3MF build item backed by a level set that samples an existing "
+           "function (must take a single 'pos' vector input and expose the requested scalar output "
+           "channel per 3MF Volumetric Extension 1.0.0 Ch. 4.1.1). Unlike ensure_output_chain, "
+           "this always creates an additional part so multiple components can be placed side by "
+           "side on the build plate.",
+           {{"type", "object"},
+            {"required", {"function"}},
+            {"properties",
+             {{"function",
+               {{"type", "string"},
+                {"description", "Display name of the existing function to sample."}}},
+              {"channel",
+               {{"type", "string"},
+                {"description", "Scalar output channel name (default: 'shape')."}}},
+              {"name",
+               {{"type", "string"},
+                {"description", "Optional human-readable label for the new part."}}},
+              {"positionMm",
+               {{"type", "array"},
+                {"items", {{"type", "number"}}},
+                {"minItems", 3},
+                {"maxItems", 3},
+                {"description", "Optional build-plate translation [x, y, z] in mm."}}},
+              {"minPoint",
+               {{"type", "array"},
+                {"items", {{"type", "number"}}},
+                {"minItems", 3},
+                {"maxItems", 3},
+                {"description", "Optional evaluation domain min [x, y, z] in mm (default [-50,-50,-50])."}}},
+              {"maxPoint",
+               {{"type", "array"},
+                {"items", {{"type", "number"}}},
+                {"minItems", 3},
+                {"maxItems", 3},
+                {"description", "Optional evaluation domain max [x, y, z] in mm (default [50,50,50])."}}}}}},
+           tools::ToolPolicy::ModelModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document || !ctx.document->getAssembly())
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              std::string const functionName = args.value("function", "");
+              if (functionName.empty())
+              {
+                  return {{"success", false}, {"error", "function is required"}};
+              }
+              std::string const channel = args.value("channel", "shape");
+              std::string const partName = args.value("name", "");
+
+              std::array<float, 3> minPoint{-kDefaultDomainHalfExtent,
+                                            -kDefaultDomainHalfExtent,
+                                            -kDefaultDomainHalfExtent};
+              std::array<float, 3> maxPoint{kDefaultDomainHalfExtent,
+                                            kDefaultDomainHalfExtent,
+                                            kDefaultDomainHalfExtent};
+              if (!readDomainPoint(args, "minPoint", minPoint)
+                  || !readDomainPoint(args, "maxPoint", maxPoint))
+              {
+                  return {{"success", false},
+                          {"error", "minPoint and maxPoint must be [x,y,z] number arrays"}};
+              }
+              for (std::size_t i = 0; i < 3; ++i)
+              {
+                  if (!(minPoint[i] < maxPoint[i]))
+                  {
+                      return {{"success", false},
+                              {"error", "minPoint must be strictly less than maxPoint on every axis"}};
+                  }
+              }
+
+              std::array<float, 3> positionMm{0.0f, 0.0f, 0.0f};
+              if (args.contains("positionMm") && !readDomainPoint(args, "positionMm", positionMm))
+              {
+                  return {{"success", false},
+                          {"error", "positionMm must be a [x,y,z] number array"}};
+              }
+
+              // Validate 3MF volumetric levelset qualification against the live assembly first
+              // so invalid functions fail before mutating the 3MF model.
+              {
+                  auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                  auto const assembly = ctx.document->getAssembly();
+                  nodes::Model * targetModel = nullptr;
+                  for (auto const & [fid, model] : assembly->getFunctions())
+                  {
+                      (void) fid;
+                      if (model && model->getDisplayName().value_or("") == functionName)
+                      {
+                          targetModel = model.get();
+                          break;
+                      }
+                  }
+                  if (targetModel == nullptr)
+                  {
+                      return {{"success", false},
+                              {"error", "Function '" + functionName + "' not found in document"}};
+                  }
+                  auto const outputs = functionOutputs(*targetModel);
+                  bool hasScalarChannel = false;
+                  for (auto const & [outName, outType] : outputs)
+                  {
+                      if (outName == channel && outType == "float")
+                      {
+                          hasScalarChannel = true;
+                          break;
+                      }
+                  }
+                  if (!hasScalarChannel)
+                  {
+                      return {{"success", false},
+                              {"error",
+                               "Function '" + functionName + "' does not expose scalar output channel '"
+                                 + channel + "'"}};
+                  }
+                  if (!nodes::isQualifiedForLevelset(*targetModel))
+                  {
+                      // Allow multi-output functions that still have a single 'pos' Float3 input
+                      // and the requested scalar output channel.
+                      bool singlePosInput = false;
+                      auto * beginNode = targetModel->getBeginNode();
+                      if (beginNode != nullptr)
+                      {
+                          auto const & outs = beginNode->getOutputs();
+                          singlePosInput = outs.size() == 1u && outs.count("pos") == 1u
+                                           && outs.at("pos").getTypeIndex()
+                                                == nodes::ParameterTypeIndex::Float3;
+                      }
+                      if (!singlePosInput)
+                      {
+                          return {{"success", false},
+                                  {"error",
+                                   "Function '" + functionName
+                                     + "' must take a single vector input named 'pos' to be used "
+                                       "as a 3MF level set (3MF Volumetric Extension 1.0.0 Ch. 4.1.1)"}};
+                      }
+                  }
+              }
+
+              try
+              {
+                  ctx.document->update3mfModel();
+                  auto const model3mf = ctx.document->get3mfModel();
+                  if (!model3mf)
+                  {
+                      return {{"success", false}, {"error", "No 3MF model available"}};
+                  }
+                  auto const function = io::findFunctionResourceByName(model3mf, functionName);
+                  if (!function)
+                  {
+                      return {{"success", false},
+                              {"error",
+                               "Function '" + functionName + "' was not found in the 3MF model"}};
+                  }
+
+                  std::size_t const newBuildItemIndex =
+                    static_cast<std::size_t>(model3mf->GetBuildItems()->Count());
+                  auto const created = io::addPartFromFunction(
+                    model3mf, function, minPoint, maxPoint, nullptr, channel);
+                  if (!created.success)
+                  {
+                      return {{"success", false},
+                              {"error",
+                               created.error.empty()
+                                 ? "Failed to create part from function '" + functionName + "'"
+                                 : created.error}};
+                  }
+                  if (!partName.empty())
+                  {
+                      if (auto const levelSet = model3mf->GetLevelSetByID(created.levelSetId))
+                      {
+                          levelSet->SetName(partName);
+                      }
+                      if (auto const buildItem =
+                            io::getBuildItemByIndex(model3mf, newBuildItemIndex))
+                      {
+                          buildItem->SetPartNumber(partName);
+                      }
+                  }
+                  if (positionMm[0] != 0.0f || positionMm[1] != 0.0f || positionMm[2] != 0.0f)
+                  {
+                      (void) io::setBuildItemPosition(model3mf, newBuildItemIndex, positionMm);
+                  }
+
+                  ctx.document->updateDocumentFrom3mfModel();
+                  ctx.document->refreshModelBlocking();
+                  ctx.document->refreshPreviewRenderTargetOptions();
+                  ctx.cache.invalidate();
+                  ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
+                  if (ctx.onDocumentModified)
+                  {
+                      ctx.onDocumentModified();
+                  }
+                  if (ctx.onSnapshotRequested)
+                  {
+                      ctx.onSnapshotRequested("add_part_from_function");
+                  }
+
+                  nlohmann::json spatial = spatialContext(*ctx.document);
+                  std::string createdLabel = partName.empty() ? functionName : partName;
+                  for (auto const & entry : spatial["previewTargets"])
+                  {
+                      if (entry.value("kind", "") == "build_item"
+                          && entry.value("buildItemIndex", std::size_t{0}) == newBuildItemIndex)
+                      {
+                          createdLabel = entry.value("label", createdLabel);
+                          break;
+                      }
+                  }
+                  return {{"success", true},
+                          {"buildItemIndex", newBuildItemIndex},
+                          {"label", createdLabel},
+                          {"function", functionName},
+                          {"channel", channel},
+                          {"positionMm", positionMm},
+                          {"domainMm", {{"min", minPoint}, {"max", maxPoint}}},
+                          {"previewTargets", spatial["previewTargets"]}};
+              }
+              catch (std::exception const & ex)
+              {
+                  return {{"success", false},
+                          {"error", std::string("add_part_from_function failed: ") + ex.what()}};
+              }
+          });
+
+        registry.registerSyncTool(
+          {"set_preview_target",
+           "Switch the active preview target so subsequent capture_viewport and "
+           "inspect_plane_intersection calls (and the Preview window dropdown) isolate a single "
+           "build item, nested component, or the Full Document. View-only: never modifies 3MF "
+           "geometry, saving, export, or slicing. Pass target='full' to restore the full plate.",
+           {{"type", "object"},
+            {"properties",
+             {{"target",
+               {{"type", "string"},
+                {"description",
+                 "'full' / 'Full Document' to show all parts, or a target label from "
+                 "get_model_summary.scene.previewTargets."}}},
+              {"buildItemIndex",
+               {{"type", "integer"},
+                {"description", "Select a specific build item by index."}}},
+              {"componentPath",
+               {{"type", "array"},
+                {"items", {{"type", "integer"}}},
+                {"description",
+                 "Optional nested component indices under buildItemIndex."}}},
+              {"showAll",
+               {{"type", "boolean"},
+                {"description",
+                 "When true, clears all hidden targets and resets preview to Full Document."}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document || !ctx.document->getAssembly())
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              auto const toLower = [](std::string value)
+              {
+                  std::transform(value.begin(),
+                                 value.end(),
+                                 value.begin(),
+                                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                  return value;
+              };
+
+              auto const options = ctx.document->getPreviewRenderTargetOptions();
+              if (args.value("showAll", false))
+              {
+                  ctx.document->showAllPreviewTargets();
+              }
+              else if (args.contains("buildItemIndex") && args["buildItemIndex"].is_number_integer())
+              {
+                  int const rawIdx = args["buildItemIndex"].get<int>();
+                  if (rawIdx < 0)
+                  {
+                      return {{"success", false}, {"error", "buildItemIndex must be >= 0"}};
+                  }
+                  PreviewRenderTarget requested;
+                  requested.buildItemIndex = static_cast<std::size_t>(rawIdx);
+                  if (args.contains("componentPath") && args["componentPath"].is_array()
+                      && !args["componentPath"].empty())
+                  {
+                      requested.kind = PreviewRenderTarget::Kind::Component;
+                      for (auto const & elem : args["componentPath"])
+                      {
+                          if (!elem.is_number_integer() || elem.get<int>() < 0)
+                          {
+                              return {{"success", false},
+                                      {"error", "componentPath entries must be non-negative integers"}};
+                          }
+                          requested.componentPath.push_back(static_cast<std::size_t>(elem.get<int>()));
+                      }
+                  }
+                  else
+                  {
+                      requested.kind = PreviewRenderTarget::Kind::BuildItem;
+                  }
+                  bool found = false;
+                  for (auto const & opt : options)
+                  {
+                      if (opt.target.matchesSelection(requested))
+                      {
+                          ctx.document->setPreviewRenderTarget(opt.target);
+                          found = true;
+                          break;
+                      }
+                  }
+                  if (!found)
+                  {
+                      nlohmann::json valid = nlohmann::json::array();
+                      for (auto const & opt : options)
+                      {
+                          valid.push_back(opt.label);
+                      }
+                      return {{"success", false},
+                              {"error", "Requested buildItemIndex/componentPath was not found"},
+                              {"validTargets", std::move(valid)}};
+                  }
+              }
+              else if (args.contains("target") && args["target"].is_string())
+              {
+                  std::string const rawTarget = args["target"].get<std::string>();
+                  std::string const lowerTarget = toLower(rawTarget);
+                  if (lowerTarget.empty() || lowerTarget == "full" || lowerTarget == "full document")
+                  {
+                      ctx.document->setPreviewRenderTarget(PreviewRenderTarget{});
+                  }
+                  else
+                  {
+                      std::vector<PreviewRenderTargetOption> matches;
+                      for (auto const & opt : options)
+                      {
+                          if (opt.label == rawTarget || toLower(opt.label) == lowerTarget)
+                          {
+                              matches.push_back(opt);
+                          }
+                      }
+                      if (matches.empty())
+                      {
+                          nlohmann::json valid = nlohmann::json::array();
+                          for (auto const & opt : options)
+                          {
+                              valid.push_back(opt.label);
+                          }
+                          return {{"success", false},
+                                  {"error", "Unknown preview target '" + rawTarget + "'"},
+                                  {"validTargets", std::move(valid)}};
+                      }
+                      if (matches.size() > 1u)
+                      {
+                          return {{"success", false},
+                                  {"error",
+                                   "Ambiguous preview target label '" + rawTarget
+                                     + "'; pass buildItemIndex (and optional componentPath) instead."}};
+                      }
+                      ctx.document->setPreviewRenderTarget(matches.front().target);
+                  }
+              }
+              else
+              {
+                  return {{"success", false},
+                          {"error",
+                           "Provide target ('full' or label), buildItemIndex, or showAll=true."}};
+              }
+
+              ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
+              ctx.cache.viewportCache.clear();
+              ctx.cache.cachedSummaryRevision = std::numeric_limits<std::uint64_t>::max();
+              if (ctx.onDocumentModified)
+              {
+                  ctx.onDocumentModified();
+              }
+              auto const facts = collectRenderabilityFacts(ctx.document);
+              nlohmann::json spatial = spatialContext(*ctx.document);
+              return {{"success", true},
+                      {"activePreviewTarget", spatial["activePreviewTarget"]},
+                      {"isRenderable", facts.isRenderable()},
+                      {"previewTargets", spatial["previewTargets"]}};
           });
     }
 } // namespace gladius::design::detail

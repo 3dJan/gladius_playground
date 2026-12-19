@@ -13,7 +13,8 @@ namespace gladius::design
         /// @details Every definition is re-sent on every model turn, so the tool list is a fixed
         ///          per-turn cost. A host that only models geometry has no use for the planning,
         ///          knowledge, checkpoint, and variant-selection tools.
-        constexpr char const * const kGeometryOnlySurface[] = {"begin_edit",
+        constexpr char const * const kGeometryOnlySurface[] = {"add_part_from_function",
+                                                              "begin_edit",
                                                               "capture_viewport",
                                                               "commit_edit",
                                                               "ensure_output_chain",
@@ -26,11 +27,13 @@ namespace gladius::design
                                                               "inspect_plane_intersection",
                                                               "request_visual_review",
                                                               "search_library_items",
+                                                              "set_preview_target",
                                                               "set_program_snippet",
                                                               "set_program_snippets"};
 
         /// @brief Continuous live-assembly develop: geometry tools plus bounds/checklist/ask_user
-        constexpr char const * const kContinuousDevelopSurface[] = {"ask_user",
+        constexpr char const * const kContinuousDevelopSurface[] = {"add_part_from_function",
+                                                                    "ask_user",
                                                                     "begin_edit",
                                                                     "capture_viewport",
                                                                     "commit_edit",
@@ -51,6 +54,7 @@ namespace gladius::design
                                                                     "reclassify_checklist_entry",
                                                                     "rollback_edit",
                                                                     "search_library_items",
+                                                                    "set_preview_target",
                                                                     "set_program_snippet",
                                                                     "set_program_snippets",
                                                                     "update_design_plan",
@@ -174,6 +178,7 @@ namespace gladius::design
                                                          "measure_thickness",
                                                          "reject_variant",
                                                          "set_component_evaluation",
+                                                         "set_preview_target",
                                                          "update_todo_item"};
 
         /// @brief Integrator: rewrites the root main function around the frozen components only

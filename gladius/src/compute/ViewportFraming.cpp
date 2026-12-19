@@ -99,14 +99,14 @@ namespace gladius::compute
         }
     }
 
-    ViewportBounds resolveViewportBounds(Document & document)
+    ViewportBounds resolveViewportBounds(Document & document, bool const usePreviewTarget)
     {
         ViewportBounds result;
         result.bounds = kDesignDomainCaptureBounds;
 
         try
         {
-            applyProbeResult(result, document.computeModelBoundsBlocking(), document);
+            applyProbeResult(result, document.computeModelBoundsBlocking(usePreviewTarget), document);
         }
         catch (std::exception const & ex)
         {
@@ -117,7 +117,8 @@ namespace gladius::compute
         return result;
     }
 
-    compute::AsyncTask<ViewportBounds> resolveViewportBoundsAsync(Document & document)
+    compute::AsyncTask<ViewportBounds> resolveViewportBoundsAsync(Document & document,
+                                                                  bool const usePreviewTarget)
     {
         ViewportBounds result;
         result.bounds = kDesignDomainCaptureBounds;
@@ -125,8 +126,9 @@ namespace gladius::compute
         try
         {
 #if defined(GLADIUS_ENABLE_WEBGPU)
-            auto const probed = co_await document.computeModelBoundsAsync();
+            auto const probed = co_await document.computeModelBoundsAsync(usePreviewTarget);
 #else
+            (void) usePreviewTarget;
             std::optional<compute::BoundsResult> probed;
 #endif
             applyProbeResult(result, probed, document);

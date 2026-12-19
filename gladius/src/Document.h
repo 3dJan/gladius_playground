@@ -250,14 +250,16 @@ namespace gladius
           std::uint32_t width,
           std::uint32_t height,
           std::optional<compute::RenderCamera> camera = {},
-          std::optional<compute::RenderSettingsSnapshot> settings = {});
+          std::optional<compute::RenderSettingsSnapshot> settings = {},
+          bool usePreviewTarget = false);
 #endif
         /// @return The selected backend, or no value if no runtime/core is available.
         [[nodiscard]] std::optional<compute::ComputeBackendKind> getBackendKind() const noexcept;
 
 #if defined(GLADIUS_ENABLE_WEBGPU)
         /// @brief Non-blocking WebGPU bounds probe; awaitable from the browser event loop.
-        [[nodiscard]] compute::AsyncTask<std::optional<compute::BoundsResult>> computeModelBoundsAsync();
+        [[nodiscard]] compute::AsyncTask<std::optional<compute::BoundsResult>> computeModelBoundsAsync(
+          bool usePreviewTarget = false);
 #endif
 
         /**
@@ -362,6 +364,8 @@ namespace gladius
         [[nodiscard]] bool hasHiddenPreviewTargets() const;
         /// @brief Clears all hidden preview targets and resets to Full Document.
         void showAllPreviewTargets();
+        /// @brief Monotonic counter incremented whenever the active preview target or hidden set changes.
+        [[nodiscard]] std::uint64_t previewTargetRevision() const noexcept;
         /// @brief Re-enumerates selectable preview render targets from the current 3MF model.
         void refreshPreviewRenderTargetOptions();
         /// @brief Copy runtime numeric values into the cached flattened model without rebuilding its graph.
@@ -422,20 +426,23 @@ namespace gladius
         [[nodiscard]] std::vector<float> sampleSdfPlane(
           compute::ResolvedPlaneIntersection const & plane,
           std::uint32_t sampleWidth = 256u,
-          std::uint32_t sampleHeight = 256u);
+          std::uint32_t sampleHeight = 256u,
+          bool usePreviewTarget = false);
 
 #if defined(GLADIUS_ENABLE_WEBGPU)
         /// Asynchronously evaluates the model SDF on an arbitrary resolved intersection plane.
         [[nodiscard]] compute::AsyncTask<std::vector<float>> sampleSdfPlaneAsync(
           compute::ResolvedPlaneIntersection const & plane,
           std::uint32_t sampleWidth = 256u,
-          std::uint32_t sampleHeight = 256u);
+          std::uint32_t sampleHeight = 256u,
+          bool usePreviewTarget = false);
 #endif
 
         /// Runs a blocking analytic bounds probe on the WebGPU backend for the current
         /// flattened assembly. Returns std::nullopt when no WebGPU bounds service is
         /// available or the probe did not complete.
-        [[nodiscard]] std::optional<compute::BoundsResult> computeModelBoundsBlocking();
+        [[nodiscard]] std::optional<compute::BoundsResult> computeModelBoundsBlocking(
+          bool usePreviewTarget = false);
 
         /// @brief Like computeModelBoundsBlocking but only returns results whose extent is a
         /// usable numeric measurement (carrying an error margin). Returns std::nullopt for
@@ -753,6 +760,7 @@ namespace gladius
         std::vector<PreviewRenderTargetOption> m_previewRenderTargetOptions{};
         nodes::SharedAssembly m_previewAssembly;
         nodes::SharedAssembly m_previewFlatAssembly;
+        std::atomic<std::uint64_t> m_previewTargetRevision{0u};
 
         std::filesystem::path m_modelFileName;
         std::optional<std::filesystem::path> m_currentAssemblyFileName;

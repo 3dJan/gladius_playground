@@ -602,10 +602,17 @@ namespace gladius::design::detail
         for (char const * preset : {"isometric", "front", "top", "side"})
         {
             ViewportCaptureResult capture;
+            if (ctx.document != nullptr)
+            {
+                ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
+            }
+            std::uint64_t const currentPreviewRevision =
+              ctx.document != nullptr ? ctx.document->previewTargetRevision() : 0u;
             bool fromCache = false;
             for (auto const & entry : ctx.cache.viewportCache)
             {
-                if (entry.revision == ctx.cache.assemblyRevision && entry.width == 512
+                if (entry.revision == ctx.cache.assemblyRevision
+                    && entry.previewRevision == currentPreviewRevision && entry.width == 512
                     && entry.height == 512 && entry.cameraPreset == preset
                     && entry.projection == compute::ProjectionMode::Orthographic)
                 {
@@ -621,6 +628,7 @@ namespace gladius::design::detail
                 if (!capture.png.empty())
                 {
                     ctx.cache.viewportCache.push_back({ctx.cache.assemblyRevision,
+                                                       currentPreviewRevision,
                                                        512,
                                                        512,
                                                        preset,
@@ -1664,6 +1672,29 @@ namespace gladius::design::detail
             return rows;
         };
 
+        auto const targetKindToString = [](PreviewRenderTarget::Kind const kind) -> char const *
+        {
+            switch (kind)
+            {
+            case PreviewRenderTarget::Kind::FullDocument:
+                return "full";
+            case PreviewRenderTarget::Kind::BuildItem:
+                return "build_item";
+            case PreviewRenderTarget::Kind::Component:
+                return "component";
+            }
+            return "full";
+        };
+
+        auto const targetToJson = [&](PreviewRenderTarget const & target) -> nlohmann::json
+        {
+            return {{"kind", targetKindToString(target.kind)},
+                    {"buildItemIndex", target.buildItemIndex},
+                    {"componentPath", target.componentPath},
+                    {"resourceId", target.resourceId},
+                    {"label", target.label}};
+        };
+
         nlohmann::json buildItems = nlohmann::json::array();
         for (auto const & item : document.getBuildItems())
         {
@@ -1679,6 +1710,17 @@ namespace gladius::design::detail
                                   {"components", std::move(components)}});
         }
 
+        nlohmann::json previewTargets = nlohmann::json::array();
+        for (auto const & option : document.getPreviewRenderTargetOptions())
+        {
+            nlohmann::json entry = targetToJson(option.target);
+            entry["label"] = option.label;
+            entry["depth"] = option.depth;
+            entry["isLeaf"] = option.isLeaf;
+            entry["hidden"] = document.isPreviewTargetHidden(option.target);
+            previewTargets.push_back(std::move(entry));
+        }
+
         std::array<double, 3> const objectOrigin = designOriginMm(document);
         return {
           {"coordinateSystem",
@@ -1689,6 +1731,8 @@ namespace gladius::design::detail
            "objectOriginMm, not at the build-plate origin."},
           {"buildPlateOriginMm", {0.0, 0.0, 0.0}},
           {"objectOriginMm", {objectOrigin[0], objectOrigin[1], objectOrigin[2]}},
-          {"buildItems", std::move(buildItems)}};
+          {"buildItems", std::move(buildItems)},
+          {"activePreviewTarget", targetToJson(document.getPreviewRenderTarget())},
+          {"previewTargets", std::move(previewTargets)}};
     }
 } // namespace gladius::design::detail

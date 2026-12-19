@@ -144,6 +144,7 @@ namespace gladius::design
     struct DesignToolCache
     {
         std::uint64_t assemblyRevision = 0;
+        std::uint64_t lastPreviewTargetRevision = 0;
         std::uint64_t cachedSnippetRevision = 0;
         std::string cachedProgramSnippet;
         /// @brief Revision of the last full program listing sent to the model
@@ -158,6 +159,7 @@ namespace gladius::design
         struct ViewportCacheEntry
         {
             std::uint64_t revision = 0;
+            std::uint64_t previewRevision = 0;
             int width = 0;
             int height = 0;
             std::string cameraPreset;
@@ -177,6 +179,16 @@ namespace gladius::design
             VisualJudgeResult verdict;
         };
         std::vector<VerdictCacheEntry> verdictCache;
+
+        void syncPreviewTargetRevision(std::uint64_t const currentPreviewRevision) noexcept
+        {
+            if (currentPreviewRevision != lastPreviewTargetRevision)
+            {
+                lastPreviewTargetRevision = currentPreviewRevision;
+                cachedSummaryRevision = std::numeric_limits<std::uint64_t>::max();
+                viewportCache.clear();
+            }
+        }
 
         void invalidate() noexcept
         {

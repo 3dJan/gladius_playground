@@ -431,11 +431,14 @@ namespace gladius::design::detail
               {
                   co_return {{"success", false}, {"error", "Projection must be orthographic or perspective"}};
               }
+              ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
+              std::uint64_t const currentPreviewRevision = ctx.document->previewTargetRevision();
               ViewportCaptureResult capture;
               bool fromCache = false;
               for (auto const & entry : ctx.cache.viewportCache)
               {
-                  if (entry.revision == ctx.cache.assemblyRevision && entry.width == w
+                  if (entry.revision == ctx.cache.assemblyRevision
+                      && entry.previewRevision == currentPreviewRevision && entry.width == w
                       && entry.height == h && entry.cameraPreset == cam
                       && entry.projection == projectionMode)
                   {
@@ -449,8 +452,13 @@ namespace gladius::design::detail
                   capture = co_await ctx.captureViewport(w, h, cam, projectionMode);
                   if (!capture.png.empty())
                   {
-                      ctx.cache.viewportCache.push_back(
-                        {ctx.cache.assemblyRevision, w, h, cam, projectionMode, capture});
+                      ctx.cache.viewportCache.push_back({ctx.cache.assemblyRevision,
+                                                         currentPreviewRevision,
+                                                         w,
+                                                         h,
+                                                         cam,
+                                                         projectionMode,
+                                                         capture});
                   }
               }
               if (capture.png.empty())
@@ -627,9 +635,11 @@ namespace gladius::design::detail
                   // Same policy as the viewport capture: frame with what the probe measured, even
                   // when the extent turns out to be clipped, and report why it is not authoritative.
                   auto const framing = co_await compute::driveAsyncTask(
-                    compute::resolveViewportBoundsAsync(*ctx.document), pumpWebGpu);
+                    compute::resolveViewportBoundsAsync(*ctx.document, /*usePreviewTarget=*/true),
+                    pumpWebGpu);
 #else
-                  auto const framing = compute::resolveViewportBounds(*ctx.document);
+                  auto const framing =
+                    compute::resolveViewportBounds(*ctx.document, /*usePreviewTarget=*/true);
 #endif
                   auto const renderBounds = framing.bounds;
 
@@ -658,8 +668,11 @@ namespace gladius::design::detail
                   }
 #if defined(GLADIUS_ENABLE_WEBGPU)
                   auto image = co_await compute::driveAsyncTask(
-                    ctx.document->createThumbnailPngAsync(
-                      resolved.width, resolved.height, resolved.camera, resolved.settings),
+                    ctx.document->createThumbnailPngAsync(resolved.width,
+                                                          resolved.height,
+                                                          resolved.camera,
+                                                          resolved.settings,
+                                                          /*usePreviewTarget=*/true),
                     pumpWebGpu);
 #else
                   auto image = ctx.document->createThumbnailPng(
@@ -674,9 +687,12 @@ namespace gladius::design::detail
                   std::uint32_t const metricH = std::min(resolved.height, 256u);
 #if defined(GLADIUS_ENABLE_WEBGPU)
                   auto const sdfSamples = co_await compute::driveAsyncTask(
-                    ctx.document->sampleSdfPlaneAsync(resolved, metricW, metricH), pumpWebGpu);
+                    ctx.document->sampleSdfPlaneAsync(
+                      resolved, metricW, metricH, /*usePreviewTarget=*/true),
+                    pumpWebGpu);
 #else
-                  auto const sdfSamples = ctx.document->sampleSdfPlane(resolved, metricW, metricH);
+                  auto const sdfSamples = ctx.document->sampleSdfPlane(
+                    resolved, metricW, metricH, /*usePreviewTarget=*/true);
 #endif
                   auto const metrics = compute::computePlaneIntersectionMetrics(
                     sdfSamples, metricW, metricH, resolved.widthMm, resolved.heightMm);
@@ -686,13 +702,15 @@ namespace gladius::design::detail
                                  image.data.end(),
                                  bytes.begin(),
                                  [](unsigned char b) { return static_cast<std::byte>(b); });
+                  nlohmann::json spatial = spatialContext(*ctx.document);
                   nlohmann::json res = {{"success", true},
                                         {"mimeType", "image/png"},
                                         {"base64", agent::encodeBase64(bytes)},
                                         {"plane", resolved.toMetadataJson()},
+                                        {"activePreviewTarget", spatial["activePreviewTarget"]},
                                         {"metrics", metrics.toJson()}};
                   res.update(framing.toJson());
-                  res["spatialContext"] = spatialContext(*ctx.document);
+                  res["spatialContext"] = std::move(spatial);
                   if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
                   {
                       res["boundsWarning"] = failure->toText();
