@@ -631,6 +631,8 @@ namespace gladius::design::tests
 
         EXPECT_TRUE(has(review.registry, "capture_viewport"));
         EXPECT_TRUE(has(review.registry, "reject_variant"));
+        EXPECT_TRUE(has(review.registry, "set_preview_target"));
+        EXPECT_FALSE(has(review.registry, "add_part_from_function"));
         EXPECT_FALSE(has(review.registry, "commit_edit"));
         EXPECT_FALSE(has(review.registry, "create_configuration"));
 
@@ -660,16 +662,20 @@ namespace gladius::design::tests
         EXPECT_FALSE(registry.hasTool("get_design_plan"));
         EXPECT_FALSE(registry.hasTool("update_design_plan"));
         EXPECT_TRUE(registry.hasTool("list_todos"));
+        EXPECT_TRUE(registry.hasTool("add_part_from_function"));
+        EXPECT_TRUE(registry.hasTool("set_preview_target"));
     }
 
     TEST(RegisterDesignTools_RoleSurfaces, GeometrySurface_StaysAtItsRecordedSize)
     {
-        // Arrange / Act: the baseline surface is what the existing benchmarks were recorded against
+        // Arrange / Act: baseline GeometryOnly surface plus add_part_from_function & set_preview_target
         SurfaceHarness geometry{DesignToolSurface::GeometryOnly};
         auto const names = geometry.registry.definitions();
 
         // Assert
-        EXPECT_EQ(names.size(), 14u);
+        EXPECT_EQ(names.size(), 16u);
+        EXPECT_TRUE(geometry.registry.hasTool("add_part_from_function"));
+        EXPECT_TRUE(geometry.registry.hasTool("set_preview_target"));
         EXPECT_TRUE(geometry.registry.hasTool("inspect_plane_intersection"));
         EXPECT_TRUE(geometry.registry.hasTool("set_program_snippets"));
         EXPECT_TRUE(geometry.registry.hasTool("finish_design"));

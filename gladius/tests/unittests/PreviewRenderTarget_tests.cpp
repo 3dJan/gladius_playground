@@ -1,13 +1,23 @@
 #include "Document.h"
 #include "EventLogger.h"
+#include "agent/KnowledgeStore.h"
+#include "design/DesignCatalogue.h"
+#include "design/DesignGraph.h"
+#include "design/DesignTools.h"
+#include "design/TodoStore.h"
 #include "io/3mf/Importer3mf.h"
+#include "io/CancellationToken.h"
 #include "nodes/Model.h"
 #include "nodes/nodesfwd.h"
 #include "nodes/types.h"
+#include "tools/CheckpointManager.h"
+#include "tools/ToolExecutor.h"
+#include "tools/TransactionManager.h"
 
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <filesystem>
 #include <memory>
 
 namespace gladius::tests
@@ -279,5 +289,158 @@ namespace gladius::tests
         ASSERT_EQ(updatedOptions.size(), 4u);
         EXPECT_NE(updatedOptions[2].label.find("EditedComp"), std::string::npos);
         EXPECT_EQ(updatedOptions[3].target.kind, PreviewRenderTarget::Kind::Component);
+    }
+
+    TEST(PreviewRenderTargetTests,
+         DesignTools_SetPreviewTargetAndSummary_SwitchesTargetAndInvalidatesCache)
+    {
+        auto logger = std::make_shared<events::Logger>();
+        Document doc{logger};
+        doc.newEmptyModel();
+
+        io::Importer3mf importer{logger};
+        auto model = importer.get3mfWrapper()->CreateModel();
+        auto meshA = addUnitCubeMesh(model, "Alpha");
+        auto meshB = addUnitCubeMesh(model, "Beta");
+        model->AddBuildItem(meshA.get(), makeTranslation(0.0f, 0.0f, 0.0f));
+        model->AddBuildItem(meshB.get(), makeTranslation(20.0f, 0.0f, 0.0f));
+
+        doc.set3mfModel(model);
+        importer.loadMeshes(model, doc);
+        doc.updateDocumentFrom3mfModel(true);
+
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        design::TodoStore todos;
+        agent::KnowledgeStore knowledge(std::filesystem::temp_directory_path()
+                                        / "gladius_preview_target_tools_test.json");
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      transactions,
+                                      checkpoints,
+                                      &doc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      &knowledge};
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::ContinuousDevelop);
+        tools::ToolExecutor executor(registry);
+        io::CancellationToken cancel;
+
+        auto const initialSummary = executor.executeSync("get_model_summary", {}, cancel);
+        ASSERT_TRUE(initialSummary.value("success", false)) << initialSummary.dump();
+        ASSERT_TRUE(initialSummary["scene"].contains("previewTargets"));
+        ASSERT_EQ(initialSummary["scene"]["previewTargets"].size(), 3u);
+        EXPECT_EQ(initialSummary["scene"]["activePreviewTarget"]["kind"], "full");
+
+        // Seed viewportCache to verify target switch invalidates it
+        ctx.cache.viewportCache.push_back({ctx.cache.assemblyRevision,
+                                           doc.previewTargetRevision(),
+                                           64,
+                                           64,
+                                           "isometric",
+                                           compute::ProjectionMode::Orthographic,
+                                           {}});
+        std::uint64_t const revBefore = doc.previewTargetRevision();
+
+        auto const switched =
+          executor.executeSync("set_preview_target", {{"buildItemIndex", 1}}, cancel);
+        ASSERT_TRUE(switched.value("success", false)) << switched.dump();
+        EXPECT_EQ(switched["activePreviewTarget"]["kind"], "build_item");
+        EXPECT_EQ(switched["activePreviewTarget"]["buildItemIndex"], 1u);
+        EXPECT_GT(doc.previewTargetRevision(), revBefore);
+        EXPECT_TRUE(ctx.cache.viewportCache.empty());
+        EXPECT_EQ(countResourceNodes(*doc.getAssembly()->assemblyModel()), 2u);
+        EXPECT_EQ(countResourceNodes(*doc.getPreviewAssembly()->assemblyModel()), 1u);
+
+        auto const bad =
+          executor.executeSync("set_preview_target", {{"target", "DoesNotExist"}}, cancel);
+        EXPECT_FALSE(bad.value("success", true));
+        ASSERT_TRUE(bad.contains("validTargets"));
+
+        auto const reset = executor.executeSync("set_preview_target", {{"target", "full"}}, cancel);
+        ASSERT_TRUE(reset.value("success", false)) << reset.dump();
+        EXPECT_TRUE(doc.getPreviewRenderTarget().isFullDocument());
+    }
+
+    TEST(PreviewRenderTargetTests,
+         DesignTools_AddPartFromFunction_AppendsBuildItemAndRejectsInvalidChannel)
+    {
+        auto logger = std::make_shared<events::Logger>();
+        Document doc{logger};
+        doc.newEmptyModel();
+
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        design::TodoStore todos;
+        agent::KnowledgeStore knowledge(std::filesystem::temp_directory_path()
+                                        / "gladius_add_part_tool_test.json");
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      transactions,
+                                      checkpoints,
+                                      &doc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      &knowledge};
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::ContinuousDevelop);
+        tools::ToolExecutor executor(registry);
+        io::CancellationToken cancel;
+
+        // Seed a minimal valid single-'pos' function
+        std::string const snippet = "// Function: main\n"
+                                    "(float shape) main(vec3 pos) {\n"
+                                    "  shape = length(pos) - 10.0;\n"
+                                    "}\n";
+        auto const applied =
+          executor.executeSync("set_program_snippet", {{"snippet", snippet}}, cancel);
+        ASSERT_TRUE(applied.value("success", false)) << applied.dump();
+
+        auto const badChannel = executor.executeSync(
+          "add_part_from_function",
+          {{"function", "main"}, {"channel", "missing"}},
+          cancel);
+        EXPECT_FALSE(badChannel.value("success", true));
+
+        auto const added = executor.executeSync(
+          "add_part_from_function",
+          {{"function", "main"},
+           {"channel", "shape"},
+           {"name", "SpherePart"},
+           {"positionMm", {15.0, 0.0, 0.0}},
+           {"minPoint", {-20.0, -20.0, -20.0}},
+           {"maxPoint", {20.0, 20.0, 20.0}}},
+          cancel);
+        ASSERT_TRUE(added.value("success", false)) << added.dump();
+        EXPECT_EQ(added["channel"], "shape");
+        EXPECT_NE(added.value("label", std::string{}).find("SpherePart"), std::string::npos);
+
+        auto const targets = doc.getPreviewRenderTargetOptions();
+        EXPECT_GE(targets.size(), 2u);
+        bool foundSpherePart = false;
+        for (auto const & opt : targets)
+        {
+            if (opt.label.find("SpherePart") != std::string::npos)
+            {
+                foundSpherePart = true;
+                break;
+            }
+        }
+        EXPECT_TRUE(foundSpherePart);
     }
 } // namespace gladius::tests
