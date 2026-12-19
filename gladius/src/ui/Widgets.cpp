@@ -187,8 +187,8 @@ namespace gladius::ui
         ImVec2 rectMin = ImGui::GetItemRectMin();
         ImVec2 rectMax = ImGui::GetItemRectMax();
         rectMin.x += ImGui::GetStyle().FramePadding.x;
-        rectMax.x =
-          ImGui::GetContentRegionMax().x; // Expand to the right to the available content area
+        rectMax.x = ImGui::GetWindowPos().x +
+                    ImGui::GetContentRegionMax().x; // Convert window-local max to screen space
 
         // Draw the colored rectangle
         ImGui::GetWindowDrawList()->AddRectFilled(rectMin,

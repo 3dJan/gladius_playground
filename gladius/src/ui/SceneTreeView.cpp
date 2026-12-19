@@ -35,6 +35,7 @@ namespace gladius::ui
             std::size_t ordinalIndex = 0;
             std::string displayName;
             std::string defaultChannel;
+            std::vector<std::string> channels;
             ResourceId modelResourceId = 0;
         };
 
@@ -45,47 +46,41 @@ namespace gladius::ui
             ScalarProperty
         };
 
-        std::string pickPreferredScalarChannel(nodes::Model & model)
+        std::vector<std::string> collectVectorOutputChannelNames(nodes::Model & model)
         {
-            auto const names = nodes::collectScalarOutputChannelNames(model);
-            if (names.empty())
-            {
-                return "shape";
-            }
-            for (auto const & preferred : {"shape", "result"})
-            {
-                if (std::find(names.begin(), names.end(), preferred) != names.end())
-                {
-                    return preferred;
-                }
-            }
-            return names.front();
-        }
-
-        std::string pickPreferredColorChannel(nodes::Model & model)
-        {
+            std::vector<std::string> names;
             auto * endNode = model.getEndNode();
             if (!endNode)
             {
-                return "color";
+                return names;
             }
-            std::string firstVectorName;
             for (auto const & [name, param] : endNode->parameter())
             {
-                if (param.getTypeIndex() != nodes::ParameterTypeIndex::Float3)
+                if (param.getTypeIndex() == nodes::ParameterTypeIndex::Float3)
                 {
-                    continue;
-                }
-                if (name == "color")
-                {
-                    return name;
-                }
-                if (firstVectorName.empty())
-                {
-                    firstVectorName = name;
+                    names.push_back(name);
                 }
             }
-            return firstVectorName.empty() ? "color" : firstVectorName;
+            std::sort(names.begin(), names.end());
+            return names;
+        }
+
+        std::string pickPreferredName(std::vector<std::string> const & names,
+                                      std::initializer_list<char const *> preferred,
+                                      std::string const & fallback)
+        {
+            if (names.empty())
+            {
+                return fallback;
+            }
+            for (char const * candidate : preferred)
+            {
+                if (std::find(names.begin(), names.end(), candidate) != names.end())
+                {
+                    return candidate;
+                }
+            }
+            return names.front();
         }
 
         std::vector<FunctionChoice> collectFunctionChoices(SharedDocument const & document,
@@ -118,14 +113,16 @@ namespace gladius::ui
                     continue;
                 }
 
-                std::string channel = "shape";
+                std::vector<std::string> channels;
+                std::string defaultChannel = "shape";
                 if (filter == FunctionChoiceFilter::LevelSet)
                 {
                     if (!nodes::isQualifiedForLevelset(*model))
                     {
                         continue;
                     }
-                    channel = pickPreferredScalarChannel(*model);
+                    channels = nodes::collectScalarOutputChannelNames(*model);
+                    defaultChannel = pickPreferredName(channels, {"shape", "result"}, "shape");
                 }
                 else if (filter == FunctionChoiceFilter::Color)
                 {
@@ -133,7 +130,8 @@ namespace gladius::ui
                     {
                         continue;
                     }
-                    channel = pickPreferredColorChannel(*model);
+                    channels = collectVectorOutputChannelNames(*model);
+                    defaultChannel = pickPreferredName(channels, {"color"}, "color");
                 }
                 else
                 {
@@ -141,7 +139,9 @@ namespace gladius::ui
                     {
                         continue;
                     }
-                    channel = pickPreferredScalarChannel(*model);
+                    channels = nodes::collectScalarOutputChannelNames(*model);
+                    defaultChannel =
+                      pickPreferredName(channels, {"translucency", "shape", "result"}, "shape");
                 }
 
                 std::string name = func->GetDisplayName();
@@ -151,10 +151,49 @@ namespace gladius::ui
                       fmt::format("Function #{}", func->GetModelResourceID()));
                 }
 
-                choices.push_back(FunctionChoice{
-                  currentOrdinal, std::move(name), std::move(channel), func->GetModelResourceID()});
+                choices.push_back(FunctionChoice{currentOrdinal,
+                                                 std::move(name),
+                                                 std::move(defaultChannel),
+                                                 std::move(channels),
+                                                 func->GetModelResourceID()});
             }
             return choices;
+        }
+
+        Lib3MF::PComponent resolveComponentByTarget(Lib3MF::PModel const & model3mf,
+                                                    PreviewRenderTarget const & target)
+        {
+            if (!model3mf || target.kind != PreviewRenderTarget::Kind::Component ||
+                target.componentPath.empty())
+            {
+                return nullptr;
+            }
+            auto buildItem = io::getBuildItemByIndex(model3mf, target.buildItemIndex);
+            if (!buildItem)
+            {
+                return nullptr;
+            }
+            auto currentObj = buildItem->GetObjectResource();
+            Lib3MF::PComponent lastComponent;
+            for (std::size_t step : target.componentPath)
+            {
+                if (!currentObj || !currentObj->IsComponentsObject())
+                {
+                    return nullptr;
+                }
+                auto compObj = model3mf->GetComponentsObjectByID(currentObj->GetUniqueResourceID());
+                if (!compObj || step >= compObj->GetComponentCount())
+                {
+                    return nullptr;
+                }
+                lastComponent = compObj->GetComponent(static_cast<Lib3MF_uint32>(step));
+                if (!lastComponent)
+                {
+                    return nullptr;
+                }
+                currentObj = lastComponent->GetObjectResource();
+            }
+            return lastComponent;
         }
 
         Lib3MF::PFunction getFunctionByOrdinal(Lib3MF::PModel const & model3mf,
@@ -354,9 +393,7 @@ namespace gladius::ui
             }
             for (auto const & choice : choices)
             {
-                std::string const label =
-                  fmt::format("{}##func_{}", choice.displayName, choice.ordinalIndex);
-                if (ImGui::MenuItem(label.c_str()))
+                auto addFromChannel = [&](std::string const & channelName)
                 {
                     try
                     {
@@ -370,7 +407,7 @@ namespace gladius::ui
                               {-50.0f, -50.0f, -50.0f},
                               {50.0f, 50.0f, 50.0f},
                               document->getSharedLogger(),
-                              choice.defaultChannel);
+                              channelName);
                             if (result.success)
                             {
                                 document->markFileAsChanged();
@@ -390,6 +427,32 @@ namespace gladius::ui
                         logSceneTreeError(
                           document,
                           fmt::format("Failed to add part from function: {}", e.what()));
+                    }
+                };
+
+                if (choice.channels.size() <= 1)
+                {
+                    std::string const label = fmt::format(
+                      "{} ({})##func_{}", choice.displayName, choice.defaultChannel, choice.ordinalIndex);
+                    if (ImGui::MenuItem(label.c_str()))
+                    {
+                        addFromChannel(choice.defaultChannel);
+                    }
+                }
+                else
+                {
+                    std::string const menuLabel =
+                      fmt::format("{}##func_menu_{}", choice.displayName, choice.ordinalIndex);
+                    if (ImGui::BeginMenu(menuLabel.c_str()))
+                    {
+                        for (auto const & channelName : choice.channels)
+                        {
+                            if (ImGui::MenuItem(channelName.c_str()))
+                            {
+                                addFromChannel(channelName);
+                            }
+                        }
+                        ImGui::EndMenu();
                     }
                 }
             }
@@ -470,6 +533,7 @@ namespace gladius::ui
             return false;
         }
 
+        bool modified = false;
         for (std::size_t i = 1; i < options.size(); ++i)
         {
             auto const & option = options[i];
@@ -542,6 +606,55 @@ namespace gladius::ui
                 ImGui::PopStyleVar();
             }
 
+            if (ImGui::BeginPopupContextItem("SceneRowContext"))
+            {
+                if (ImGui::MenuItem(isHidden ? "Show in Preview" : "Hide in Preview"))
+                {
+                    document->setPreviewTargetHidden(option.target, !isHidden);
+                    if (m_previewTargetChangedCallback)
+                    {
+                        m_previewTargetChangedCallback();
+                    }
+                }
+                if (ImGui::MenuItem("Solo in Preview"))
+                {
+                    document->setPreviewRenderTarget(option.target);
+                    if (m_previewTargetChangedCallback)
+                    {
+                        m_previewTargetChangedCallback();
+                    }
+                }
+                if (option.target.kind == PreviewRenderTarget::Kind::BuildItem)
+                {
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Duplicate"))
+                    {
+                        document->update3mfModel();
+                        auto liveModel = document->get3mfModel();
+                        if (io::duplicateBuildItem(liveModel, option.target.buildItemIndex))
+                        {
+                            document->markFileAsChanged();
+                            document->updateDocumentFrom3mfModel();
+                            modified = true;
+                        }
+                    }
+                    if (ImGui::MenuItem("Delete"))
+                    {
+                        document->update3mfModel();
+                        auto liveModel = document->get3mfModel();
+                        if (io::deleteBuildItem(liveModel, option.target.buildItemIndex))
+                        {
+                            m_selectedTarget.reset();
+                            m_multiSelectedBuildItems.clear();
+                            document->markFileAsChanged();
+                            document->updateDocumentFrom3mfModel();
+                            modified = true;
+                        }
+                    }
+                }
+                ImGui::EndPopup();
+            }
+
             if (option.depth > 0)
             {
                 ImGui::Unindent(static_cast<float>(option.depth) * 14.0f);
@@ -549,18 +662,93 @@ namespace gladius::ui
             ImGui::PopID();
         }
 
-        return false;
+        return modified;
     }
 
     bool SceneTreeView::renderInspector(SharedDocument const & document)
     {
-        if (!m_selectedTarget.has_value() ||
-            m_selectedTarget->kind != PreviewRenderTarget::Kind::BuildItem)
+        if (!m_selectedTarget.has_value())
         {
             return false;
         }
 
         auto model3mf = document->get3mfModel();
+        if (!model3mf)
+        {
+            return false;
+        }
+
+        bool modified = false;
+        ImGui::Separator();
+        ImGui::TextUnformatted("Inspector");
+
+        if (m_selectedTarget->kind == PreviewRenderTarget::Kind::Component)
+        {
+            auto const targetCopy = *m_selectedTarget;
+            auto component = resolveComponentByTarget(model3mf, targetCopy);
+            if (!component)
+            {
+                m_selectedTarget.reset();
+                return false;
+            }
+            auto childObj = component->GetObjectResource();
+            if (ImGui::BeginTable("ComponentInspectorTable",
+                                  2,
+                                  ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+            {
+                ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+                ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
+
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted("Component");
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(io::formatObjectDisplayName(childObj, "Component").c_str());
+
+                auto transform = component->GetTransform();
+                std::array<float, 3> pos{transform.m_Fields[3][0],
+                                         transform.m_Fields[3][1],
+                                         transform.m_Fields[3][2]};
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted("Position");
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::DragFloat3("##CompPos", pos.data(), 0.5f, -10000.0f, 10000.0f, "%.2f"))
+                {
+                    try
+                    {
+                        document->update3mfModel();
+                        auto liveModel = document->get3mfModel();
+                        if (auto liveComp = resolveComponentByTarget(liveModel, targetCopy))
+                        {
+                            auto liveTransform = liveComp->GetTransform();
+                            liveTransform.m_Fields[3][0] = pos[0];
+                            liveTransform.m_Fields[3][1] = pos[1];
+                            liveTransform.m_Fields[3][2] = pos[2];
+                            liveComp->SetTransform(liveTransform);
+                            document->markFileAsChanged();
+                            document->updateDocumentFrom3mfModel();
+                            modified = true;
+                        }
+                    }
+                    catch (std::exception const & e)
+                    {
+                        logSceneTreeError(
+                          document, fmt::format("Failed to move component: {}", e.what()));
+                    }
+                }
+
+                ImGui::EndTable();
+            }
+            return modified;
+        }
+
+        if (m_selectedTarget->kind != PreviewRenderTarget::Kind::BuildItem)
+        {
+            return false;
+        }
+
         auto const buildItemIndex = m_selectedTarget->buildItemIndex;
         auto buildItem = io::getBuildItemByIndex(model3mf, buildItemIndex);
         if (!buildItem)
@@ -575,204 +763,368 @@ namespace gladius::ui
             return false;
         }
 
-        bool modified = false;
-        ImGui::Separator();
-        ImGui::TextUnformatted("Inspector");
-
-        // Name
-        std::string name = objectRes->GetName();
-        if (ImGui::InputText("Name", &name, ImGuiInputTextFlags_EnterReturnsTrue))
+        if (ImGui::BeginTable(
+              "PartInspectorTable", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
         {
-            try
-            {
-                document->update3mfModel();
-                auto liveModel = document->get3mfModel();
-                if (auto liveItem = io::getBuildItemByIndex(liveModel, buildItemIndex))
-                {
-                    if (auto liveObj = liveItem->GetObjectResource())
-                    {
-                        liveObj->SetName(name);
-                        document->markFileAsChanged();
-                        document->updateDocumentFrom3mfModel();
-                        modified = true;
-                    }
-                }
-            }
-            catch (std::exception const & e)
-            {
-                logSceneTreeError(document, fmt::format("Failed to rename part: {}", e.what()));
-            }
-        }
+            ImGui::TableSetupColumn("Property", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+            ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
 
-        // Position (X, Y, Z)
-        if (auto posOpt = io::getBuildItemPosition(model3mf, buildItemIndex))
-        {
-            std::array<float, 3> pos = *posOpt;
-            if (ImGui::DragFloat3("Position", pos.data(), 0.5f, -10000.0f, 10000.0f, "%.2f"))
+            // Name
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted("Name");
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            std::string name = objectRes->GetName();
+            if (ImGui::InputText("##PartName", &name, ImGuiInputTextFlags_EnterReturnsTrue))
             {
                 try
-                {
-                    document->update3mfModel();
-                    auto liveModel = document->get3mfModel();
-                    if (io::setBuildItemPosition(liveModel, buildItemIndex, pos))
-                    {
-                        document->markFileAsChanged();
-                        document->updateDocumentFrom3mfModel();
-                        modified = true;
-                    }
-                }
-                catch (std::exception const & e)
-                {
-                    logSceneTreeError(document, fmt::format("Failed to move part: {}", e.what()));
-                }
-            }
-        }
-
-        // Color & Translucency (for mesh / level-set parts)
-        if (objectRes->IsMeshObject() || objectRes->IsLevelSetObject())
-        {
-            auto const colorChoices =
-              collectFunctionChoices(document, model3mf, FunctionChoiceFilter::Color);
-            auto volumeData = io::getObjectVolumeData(model3mf, objectRes);
-            std::string currentColor = "None";
-            if (volumeData)
-            {
-                try
-                {
-                    if (auto color = volumeData->GetColor())
-                    {
-                        auto const funcId = color->GetFunctionResourceID();
-                        if (auto fn = io::findFunctionResource(model3mf, funcId))
-                        {
-                            currentColor = fn->GetDisplayName();
-                        }
-                        if (currentColor.empty() || currentColor == "None")
-                        {
-                            currentColor = fmt::format("Function #{}", funcId);
-                        }
-                    }
-                }
-                catch (...)
-                {
-                }
-            }
-
-            if (ImGui::BeginCombo("Color", currentColor.c_str()))
-            {
-                if (ImGui::Selectable("None", currentColor == "None"))
                 {
                     document->update3mfModel();
                     auto liveModel = document->get3mfModel();
                     if (auto liveItem = io::getBuildItemByIndex(liveModel, buildItemIndex))
                     {
-                        if (io::removeColorFunction(liveModel, liveItem->GetObjectResource()))
+                        if (auto liveObj = liveItem->GetObjectResource())
                         {
+                            liveObj->SetName(name);
                             document->markFileAsChanged();
                             document->updateDocumentFrom3mfModel();
                             modified = true;
                         }
                     }
                 }
-                for (auto const & choice : colorChoices)
+                catch (std::exception const & e)
                 {
-                    std::string const label =
-                      fmt::format("{}##color_{}", choice.displayName, choice.ordinalIndex);
-                    if (ImGui::Selectable(label.c_str(), false))
-                    {
-                        document->update3mfModel();
-                        auto liveModel = document->get3mfModel();
-                        if (auto liveItem = io::getBuildItemByIndex(liveModel, buildItemIndex))
-                        {
-                            if (auto liveFunc = getFunctionByOrdinal(liveModel, choice.ordinalIndex))
-                            {
-                                if (io::attachColorFunction(liveModel,
-                                                            liveItem->GetObjectResource(),
-                                                            liveFunc,
-                                                            choice.defaultChannel))
-                                {
-                                    document->markFileAsChanged();
-                                    document->updateDocumentFrom3mfModel();
-                                    modified = true;
-                                }
-                            }
-                        }
-                    }
+                    logSceneTreeError(document, fmt::format("Failed to rename part: {}", e.what()));
                 }
-                ImGui::EndCombo();
             }
 
-            auto const scalarChoices =
-              collectFunctionChoices(document, model3mf, FunctionChoiceFilter::ScalarProperty);
-            std::string currentTranslucency = "None";
-            if (volumeData)
+            // Position (X, Y, Z)
+            if (auto posOpt = io::getBuildItemPosition(model3mf, buildItemIndex))
             {
-                if (auto prop = io::findTranslucencyProperty(volumeData))
+                std::array<float, 3> pos = *posOpt;
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted("Position");
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::DragFloat3("##PartPos", pos.data(), 0.5f, -10000.0f, 10000.0f, "%.2f"))
                 {
                     try
                     {
-                        auto const funcId = prop->GetFunctionResourceID();
-                        if (auto fn = io::findFunctionResource(model3mf, funcId))
+                        document->update3mfModel();
+                        auto liveModel = document->get3mfModel();
+                        if (io::setBuildItemPosition(liveModel, buildItemIndex, pos))
                         {
-                            currentTranslucency = fn->GetDisplayName();
+                            document->markFileAsChanged();
+                            document->updateDocumentFrom3mfModel();
+                            modified = true;
                         }
-                        if (currentTranslucency.empty() || currentTranslucency == "None")
+                    }
+                    catch (std::exception const & e)
+                    {
+                        logSceneTreeError(document,
+                                          fmt::format("Failed to move part: {}", e.what()));
+                    }
+                }
+            }
+
+            // LevelSet Shape Function & Output Channel
+            if (objectRes->IsLevelSetObject())
+            {
+                auto levelSet = model3mf->GetLevelSetByID(objectRes->GetUniqueResourceID());
+                if (levelSet)
+                {
+                    auto const shapeChoices =
+                      collectFunctionChoices(document, model3mf, FunctionChoiceFilter::LevelSet);
+                    auto currentFunc = levelSet->GetFunction();
+                    std::string currentFuncName =
+                      currentFunc ? currentFunc->GetDisplayName() : "None";
+                    if (currentFunc && currentFuncName.empty())
+                    {
+                        currentFuncName =
+                          fmt::format("Function #{}", currentFunc->GetModelResourceID());
+                    }
+
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted("Shape");
+                    ImGui::TableNextColumn();
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    if (ImGui::BeginCombo("##ShapeFunc", currentFuncName.c_str()))
+                    {
+                        for (auto const & choice : shapeChoices)
                         {
-                            currentTranslucency = fmt::format("Function #{}", funcId);
+                            bool const isCurrent =
+                              currentFunc &&
+                              currentFunc->GetModelResourceID() == choice.modelResourceId;
+                            std::string const label =
+                              fmt::format("{}##shape_{}", choice.displayName, choice.ordinalIndex);
+                            if (ImGui::Selectable(label.c_str(), isCurrent))
+                            {
+                                document->update3mfModel();
+                                auto liveModel = document->get3mfModel();
+                                if (auto liveItem =
+                                      io::getBuildItemByIndex(liveModel, buildItemIndex))
+                                {
+                                    auto liveObj = liveItem->GetObjectResource();
+                                    if (liveObj && liveObj->IsLevelSetObject())
+                                    {
+                                        auto liveLs =
+                                          liveModel->GetLevelSetByID(liveObj->GetUniqueResourceID());
+                                        auto liveFn =
+                                          getFunctionByOrdinal(liveModel, choice.ordinalIndex);
+                                        if (liveLs && liveFn)
+                                        {
+                                            liveLs->SetFunction(liveFn);
+                                            liveLs->SetChannelName(choice.defaultChannel);
+                                            document->markFileAsChanged();
+                                            document->updateDocumentFrom3mfModel();
+                                            modified = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    std::string currentChannel = levelSet->GetChannelName();
+                    std::vector<std::string> availableChannels;
+                    for (auto const & choice : shapeChoices)
+                    {
+                        if (currentFunc &&
+                            currentFunc->GetModelResourceID() == choice.modelResourceId)
+                        {
+                            availableChannels = choice.channels;
+                            break;
+                        }
+                    }
+
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted("Channel");
+                    ImGui::TableNextColumn();
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    if (ImGui::BeginCombo("##ShapeChannel", currentChannel.c_str()))
+                    {
+                        for (auto const & ch : availableChannels)
+                        {
+                            if (ImGui::Selectable(ch.c_str(), ch == currentChannel))
+                            {
+                                document->update3mfModel();
+                                auto liveModel = document->get3mfModel();
+                                if (auto liveItem =
+                                      io::getBuildItemByIndex(liveModel, buildItemIndex))
+                                {
+                                    auto liveObj = liveItem->GetObjectResource();
+                                    if (liveObj && liveObj->IsLevelSetObject())
+                                    {
+                                        if (auto liveLs = liveModel->GetLevelSetByID(
+                                              liveObj->GetUniqueResourceID()))
+                                        {
+                                            liveLs->SetChannelName(ch);
+                                            document->markFileAsChanged();
+                                            document->updateDocumentFrom3mfModel();
+                                            modified = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                }
+            }
+
+            // Color & Translucency (for mesh / level-set parts)
+            if (objectRes->IsMeshObject() || objectRes->IsLevelSetObject())
+            {
+                auto const colorChoices =
+                  collectFunctionChoices(document, model3mf, FunctionChoiceFilter::Color);
+                auto volumeData = io::getObjectVolumeData(model3mf, objectRes);
+                std::string currentColor = "None";
+                if (volumeData)
+                {
+                    try
+                    {
+                        if (auto color = volumeData->GetColor())
+                        {
+                            auto const funcId = color->GetFunctionResourceID();
+                            if (auto fn = io::findFunctionResource(model3mf, funcId))
+                            {
+                                currentColor = fn->GetDisplayName();
+                            }
+                            if (currentColor.empty() || currentColor == "None")
+                            {
+                                currentColor = fmt::format("Function #{}", funcId);
+                            }
+                            auto const ch = color->GetChannelName();
+                            if (!ch.empty())
+                            {
+                                currentColor += "." + ch;
+                            }
                         }
                     }
                     catch (...)
                     {
                     }
                 }
-            }
 
-            if (ImGui::BeginCombo("Translucency", currentTranslucency.c_str()))
-            {
-                if (ImGui::Selectable("None", currentTranslucency == "None"))
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted("Color");
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::BeginCombo("##PartColor", currentColor.c_str()))
                 {
-                    document->update3mfModel();
-                    auto liveModel = document->get3mfModel();
-                    if (auto liveItem = io::getBuildItemByIndex(liveModel, buildItemIndex))
-                    {
-                        if (io::removeTranslucencyFunction(liveModel, liveItem->GetObjectResource()))
-                        {
-                            document->markFileAsChanged();
-                            document->updateDocumentFrom3mfModel();
-                            modified = true;
-                        }
-                    }
-                }
-                for (auto const & choice : scalarChoices)
-                {
-                    std::string const label =
-                      fmt::format("{}##trans_{}", choice.displayName, choice.ordinalIndex);
-                    if (ImGui::Selectable(label.c_str(), false))
+                    if (ImGui::Selectable("None", currentColor == "None"))
                     {
                         document->update3mfModel();
                         auto liveModel = document->get3mfModel();
                         if (auto liveItem = io::getBuildItemByIndex(liveModel, buildItemIndex))
                         {
-                            if (auto liveFunc = getFunctionByOrdinal(liveModel, choice.ordinalIndex))
+                            if (io::removeColorFunction(liveModel, liveItem->GetObjectResource()))
                             {
-                                if (io::attachTranslucencyFunction(liveModel,
-                                                                   liveItem->GetObjectResource(),
-                                                                   liveFunc,
-                                                                   choice.defaultChannel))
+                                document->markFileAsChanged();
+                                document->updateDocumentFrom3mfModel();
+                                modified = true;
+                            }
+                        }
+                    }
+                    for (auto const & choice : colorChoices)
+                    {
+                        for (auto const & ch : choice.channels)
+                        {
+                            std::string const display =
+                              choice.channels.size() > 1
+                                ? fmt::format("{}.{}", choice.displayName, ch)
+                                : choice.displayName;
+                            std::string const label =
+                              fmt::format("{}##color_{}_{}", display, choice.ordinalIndex, ch);
+                            if (ImGui::Selectable(label.c_str(), false))
+                            {
+                                document->update3mfModel();
+                                auto liveModel = document->get3mfModel();
+                                if (auto liveItem =
+                                      io::getBuildItemByIndex(liveModel, buildItemIndex))
                                 {
-                                    document->markFileAsChanged();
-                                    document->updateDocumentFrom3mfModel();
-                                    modified = true;
+                                    if (auto liveFunc =
+                                          getFunctionByOrdinal(liveModel, choice.ordinalIndex))
+                                    {
+                                        if (io::attachColorFunction(liveModel,
+                                                                    liveItem->GetObjectResource(),
+                                                                    liveFunc,
+                                                                    ch))
+                                        {
+                                            document->markFileAsChanged();
+                                            document->updateDocumentFrom3mfModel();
+                                            modified = true;
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    ImGui::EndCombo();
                 }
-                ImGui::EndCombo();
+
+                auto const scalarChoices =
+                  collectFunctionChoices(document, model3mf, FunctionChoiceFilter::ScalarProperty);
+                std::string currentTranslucency = "None";
+                if (volumeData)
+                {
+                    if (auto prop = io::findTranslucencyProperty(volumeData))
+                    {
+                        try
+                        {
+                            auto const funcId = prop->GetFunctionResourceID();
+                            if (auto fn = io::findFunctionResource(model3mf, funcId))
+                            {
+                                currentTranslucency = fn->GetDisplayName();
+                            }
+                            if (currentTranslucency.empty() || currentTranslucency == "None")
+                            {
+                                currentTranslucency = fmt::format("Function #{}", funcId);
+                            }
+                            auto const ch = prop->GetChannelName();
+                            if (!ch.empty())
+                            {
+                                currentTranslucency += "." + ch;
+                            }
+                        }
+                        catch (...)
+                        {
+                        }
+                    }
+                }
+
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted("Translucency");
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::BeginCombo("##PartTrans", currentTranslucency.c_str()))
+                {
+                    if (ImGui::Selectable("None", currentTranslucency == "None"))
+                    {
+                        document->update3mfModel();
+                        auto liveModel = document->get3mfModel();
+                        if (auto liveItem = io::getBuildItemByIndex(liveModel, buildItemIndex))
+                        {
+                            if (io::removeTranslucencyFunction(liveModel,
+                                                               liveItem->GetObjectResource()))
+                            {
+                                document->markFileAsChanged();
+                                document->updateDocumentFrom3mfModel();
+                                modified = true;
+                            }
+                        }
+                    }
+                    for (auto const & choice : scalarChoices)
+                    {
+                        for (auto const & ch : choice.channels)
+                        {
+                            std::string const display =
+                              choice.channels.size() > 1
+                                ? fmt::format("{}.{}", choice.displayName, ch)
+                                : choice.displayName;
+                            std::string const label =
+                              fmt::format("{}##trans_{}_{}", display, choice.ordinalIndex, ch);
+                            if (ImGui::Selectable(label.c_str(), false))
+                            {
+                                document->update3mfModel();
+                                auto liveModel = document->get3mfModel();
+                                if (auto liveItem =
+                                      io::getBuildItemByIndex(liveModel, buildItemIndex))
+                                {
+                                    if (auto liveFunc =
+                                          getFunctionByOrdinal(liveModel, choice.ordinalIndex))
+                                    {
+                                        if (io::attachTranslucencyFunction(
+                                              liveModel,
+                                              liveItem->GetObjectResource(),
+                                              liveFunc,
+                                              ch))
+                                        {
+                                            document->markFileAsChanged();
+                                            document->updateDocumentFrom3mfModel();
+                                            modified = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
             }
+
+            ImGui::EndTable();
         }
 
         // Duplicate / Delete
-        if (ImGui::Button("Duplicate"))
+        if (ImGui::Button(reinterpret_cast<char const *>(ICON_FA_COPY " Duplicate")))
         {
             document->update3mfModel();
             auto liveModel = document->get3mfModel();
@@ -784,7 +1136,7 @@ namespace gladius::ui
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Delete"))
+        if (ImGui::Button(reinterpret_cast<char const *>(ICON_FA_TRASH " Delete")))
         {
             document->update3mfModel();
             auto liveModel = document->get3mfModel();

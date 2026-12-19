@@ -53,8 +53,8 @@ namespace gladius::ui
                      "when sending to manufacturing services.");
 
         ImGui::BeginGroup();
-        // Build Items section
-        if (ImGui::TreeNodeEx("Build Items", baseFlags | ImGuiTreeNodeFlags_DefaultOpen))
+        // Build Items section (collapsed by default; use Parts & Assemblies above)
+        if (ImGui::TreeNodeEx("Build Items (Raw 3MF)", baseFlags))
         {
             // Replace direct rendering with BuildItemView
             BuildItemView buildItemView;

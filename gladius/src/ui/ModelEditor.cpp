@@ -412,14 +412,29 @@ namespace gladius::ui
             markModelAsModified();
         }
 
+        ImGuiTreeNodeFlags const baseFlags = ImGuiTreeNodeFlags_OpenOnArrow |
+                                             ImGuiTreeNodeFlags_OpenOnDoubleClick |
+                                             ImGuiTreeNodeFlags_SpanAvailWidth;
+
+        ImGui::BeginGroup();
+        if (ImGui::TreeNodeEx("Functions", baseFlags | ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            functionOutline();
+            ImGui::TreePop();
+        }
+        ImGui::EndGroup();
+        frameOverlay(ImVec4(0.0f, 0.5f, 1.0f, 0.1f),
+                     "Functions\n\n"
+                     "These are the building blocks for creating implicit surfaces.\n"
+                     "Think of them as tools that let you combine basic shapes like\n"
+                     "spheres and cubes into more complex models.\n\n"
+                     "You can reference functions in a Level Set to define a geometry\n"
+                     "or in a Volume data to define the inner properties of your model.\n");
+
         if (m_outline.render())
         {
             markModelAsModified();
         }
-
-        ImGuiTreeNodeFlags const baseFlags = ImGuiTreeNodeFlags_OpenOnArrow |
-                                             ImGuiTreeNodeFlags_OpenOnDoubleClick |
-                                             ImGuiTreeNodeFlags_SpanAvailWidth;
 
         ImGui::BeginGroup();
         if (ImGui::TreeNodeEx("Advanced (3MF)", baseFlags))
@@ -506,21 +521,6 @@ namespace gladius::ui
                          "or create them programmatically using beam and ball primitive data.\n");
 
             resourceOutline();
-
-            ImGui::BeginGroup();
-            if (ImGui::TreeNodeEx("Functions", baseFlags))
-            {
-                functionOutline();
-                ImGui::TreePop();
-            }
-            ImGui::EndGroup();
-            frameOverlay(ImVec4(0.0f, 0.5f, 1.0f, 0.1f),
-                         "Functions\n\n"
-                         "These are the building blocks for creating implicit surfaces.\n"
-                         "Think of them as tools that let you combine basic shapes like\n"
-                         "spheres and cubes into more complex models.\n\n"
-                         "You can reference functions in a Level Set to define a geometry\n"
-                         "or in a Volume data to define the inner properties of your model.\n");
 
             ImGui::TreePop();
         }
