@@ -334,7 +334,8 @@ namespace gladius::tests
         tools::ToolExecutor executor(registry);
         io::CancellationToken cancel;
 
-        auto const initialSummary = executor.executeSync("get_model_summary", {}, cancel);
+        auto const initialSummary =
+          executor.executeSync("get_model_summary", nlohmann::json::object(), cancel);
         ASSERT_TRUE(initialSummary.value("success", false)) << initialSummary.dump();
         ASSERT_TRUE(initialSummary["scene"].contains("previewTargets"));
         ASSERT_EQ(initialSummary["scene"]["previewTargets"].size(), 3u);
@@ -403,9 +404,9 @@ namespace gladius::tests
         io::CancellationToken cancel;
 
         // Seed a minimal valid single-'pos' function
-        std::string const snippet = "// Function: main\n"
-                                    "(float shape) main(vec3 pos) {\n"
-                                    "  shape = length(pos) - 10.0;\n"
+        std::string const snippet = "// Function: sphere_part (ID: 100)\n"
+                                    "(float shape) sphere_part_100(vec3 pos) {\n"
+                                    "  shape = length(in_pos) - 10.0;\n"
                                     "}\n";
         auto const applied =
           executor.executeSync("set_program_snippet", {{"snippet", snippet}}, cancel);
@@ -413,13 +414,13 @@ namespace gladius::tests
 
         auto const badChannel = executor.executeSync(
           "add_part_from_function",
-          {{"function", "main"}, {"channel", "missing"}},
+          {{"function", "sphere_part"}, {"channel", "missing"}},
           cancel);
         EXPECT_FALSE(badChannel.value("success", true));
 
         auto const added = executor.executeSync(
           "add_part_from_function",
-          {{"function", "main"},
+          {{"function", "sphere_part"},
            {"channel", "shape"},
            {"name", "SpherePart"},
            {"positionMm", {15.0, 0.0, 0.0}},

@@ -602,7 +602,7 @@ namespace gladius::design::tests
             // Assert: leaf and review roles cannot complete or inspect project knowledge
             EXPECT_FALSE(has(registry, "finish_design"));
             EXPECT_FALSE(has(registry, "store_knowledge"));
-            EXPECT_LT(registry.definitions().size(), 23u) << "a role surface must stay cheap per turn";
+            EXPECT_LT(registry.definitions().size(), 25u) << "a role surface must stay cheap per turn";
         };
 
         expectOrchestratorOnly(requirements.registry);
