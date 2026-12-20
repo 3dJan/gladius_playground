@@ -121,6 +121,8 @@ namespace gladius::agent
         std::size_t stallEscalations = 0;
         /// @brief True when a stall persisted after escalation and the todo was blocked
         bool stallBlocked = false;
+        /// @brief Human-readable cause of the blocked repetition streak
+        std::string stallReason;
         /// @brief Steering messages the user submitted mid-run that reached the model
         std::size_t steersApplied = 0;
         /// @brief Steering messages still queued when the run ended; the host must not lose them

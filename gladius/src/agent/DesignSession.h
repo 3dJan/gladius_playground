@@ -72,6 +72,8 @@ namespace gladius::agent
     struct SessionPhaseOutcome
     {
         bool completed = false;
+        bool stallBlocked = false;
+        std::string stallReason;
         std::string error;
         std::size_t modelTurns = 0;
         std::size_t toolCalls = 0;
@@ -206,6 +208,16 @@ namespace gladius::agent
             m_eventQueue = eventQueue;
         }
 
+        /// @brief Required recovery decision shown after an automatic stall retry fails
+        /// @details Unlike ordinary autonomous design questions, this callback must not assume an
+        ///          answer: retrying requires an explicit user choice.
+        using StallDecisionCallback = std::function<coro::task<UserDecisionResult>(
+          AgentRole role, std::string const & reason, io::CancellationToken const & cancellation)>;
+        void setStallDecisionCallback(StallDecisionCallback callback)
+        {
+            m_stallDecisionCallback = std::move(callback);
+        }
+
         /// @brief Forward the host's pause/resume control to every phase run when supplied
         /// @details Without it a phase that hits an execution limit fails the session instead of
         ///          parking it, so the host never sees the continue choice.
@@ -267,6 +279,7 @@ namespace gladius::agent
         AgentEventQueue * m_eventQueue = nullptr;
         /// @brief Host pause/resume control forwarded to phase runs; null fails on a limit
         AgentRunControl * m_runControl = nullptr;
+        StallDecisionCallback m_stallDecisionCallback;
         PhaseRunner m_phaseRunner;
         /// @brief Timeline shared by role phases and the component orchestrator (all-runs reuse)
         Conversation * m_sharedRunConversation = nullptr;
