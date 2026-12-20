@@ -534,6 +534,12 @@ namespace gladius::agent
         /// @brief Wire bytes one message will carry, images counted as the base64 they become
         [[nodiscard]] std::size_t requestBytes(Message const & msg) noexcept
         {
+            // The same message is measured on every turn (payload budget and stats), so the
+            // expensive JSON/base64 serialization is cached until a part is rewritten.
+            if (msg.cachedWireBytes != 0)
+            {
+                return msg.cachedWireBytes;
+            }
             std::size_t bytes = 16;
             for (auto const & part : msg.parts)
             {
@@ -554,6 +560,7 @@ namespace gladius::agent
                     bytes += (img->data.size() / 3u) * 4u;
                 }
             }
+            msg.cachedWireBytes = bytes;
             return bytes;
         }
 
@@ -754,11 +761,14 @@ namespace gladius::agent
                   << "  Implement only this variant. Other variants are alternatives the user may "
                      "choose later; never model them in the same snippet.\n";
             }
-            if (!snapshot.libraryCandidatesSummary.empty())
-            {
-                live << "- Library candidates (search before writing math):\n"
-                     << capSection(snapshot.libraryCandidatesSummary, 1000, "search_library_items");
-            }
+        }
+
+        // Not scoped-only: a continuous run has no librarian pass, so the candidates are the only
+        // library nudge it gets.
+        if (!snapshot.libraryCandidatesSummary.empty())
+        {
+            live << "- Library candidates (search before writing math):\n"
+                 << capSection(snapshot.libraryCandidatesSummary, 1000, "search_library_items");
         }
 
         if (snapshot.isFollowUpRequest && !scoped)
@@ -873,7 +883,28 @@ namespace gladius::agent
             live << "- Assigned acceptance checklist (all must pass before you report back):\n"
                  << capSection(snapshot.assignedChecklistSummary, 3000, "list_todos");
         }
-        return live.str();
+
+        // The live block is the one part of the request that can never be cached, so its total is
+        // bounded as well: the per-section caps above add up to far more than a turn should pay.
+        // Generous enough that a scoped component contract is never cut.
+        constexpr std::size_t kMaxLiveContextChars = 12000;
+        std::string text = live.str();
+        if (text.size() > kMaxLiveContextChars)
+        {
+            std::size_t cut = kMaxLiveContextChars;
+            while (cut > 0 && text[cut - 1] != '\n')
+            {
+                --cut;
+            }
+            while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0u) == 0x80u)
+            {
+                --cut;
+            }
+            text.resize(cut);
+            text += "- ... live context truncated; use the read tools (get_design_summary, "
+                    "list_todos, check_printability) for the rest.\n";
+        }
+        return text;
     }
 
     namespace
@@ -1189,12 +1220,14 @@ namespace gladius::agent
             Message const & msg = messages[i];
             Message out;
             out.role = msg.role;
+            bool droppedPart = false;
             for (auto const & part : msg.parts)
             {
                 if (std::holds_alternative<ImageContent>(part))
                 {
                     if (!imagesAllowed)
                     {
+                        droppedPart = true;
                         continue;
                     }
                     out.parts.push_back(part);
@@ -1215,9 +1248,16 @@ namespace gladius::agent
 
                 if (std::holds_alternative<TextContent>(part) && !privacy.allowConversationText)
                 {
+                    droppedPart = true;
                     continue;
                 }
                 out.parts.push_back(part);
+            }
+            // The estimates describe the parts, so they stay valid only when nothing was dropped.
+            if (!droppedPart)
+            {
+                out.cachedTokenEstimate = msg.cachedTokenEstimate;
+                out.cachedWireBytes = msg.cachedWireBytes;
             }
             if (!out.parts.empty())
             {
@@ -1233,6 +1273,8 @@ namespace gladius::agent
         }
         // If pruning whole exchanges still leaves kept messages over maxContextTokens (e.g. a single
         // huge ToolResult at the tail), truncate oversized ToolResult payloads so the request fits.
+        // Oldest first, and the newest results are kept intact: they are the evidence the model is
+        // about to act on, while the oldest ones already did their job.
         if (m_policy.maxContextTokens > 0 && !filtered.empty())
         {
             std::size_t keptTokens = (fixedBytes + 3) / 4;
@@ -1243,22 +1285,42 @@ namespace gladius::agent
             if (keptTokens > m_policy.maxContextTokens)
             {
                 constexpr std::size_t kTruncatedToolResultChars = 1024;
-                for (auto & m : filtered)
+                constexpr std::size_t kKeepRecentToolResults = 4;
+                std::size_t recentKept = 0;
+                for (auto it = filtered.rbegin();
+                     it != filtered.rend() && keptTokens > m_policy.maxContextTokens;
+                     ++it)
                 {
-                    for (auto & part : m.parts)
+                    for (auto & part : it->parts)
                     {
-                        if (auto * tr = std::get_if<ToolResult>(&part))
+                        auto * tr = std::get_if<ToolResult>(&part);
+                        if (tr == nullptr)
                         {
-                            std::string const dumped = tr->value.dump();
-                            if (dumped.size() > kTruncatedToolResultChars)
-                            {
-                                tr->value = nlohmann::json{
-                                  {"truncated", true},
-                                  {"originalBytes", dumped.size()},
-                                  {"preview", dumped.substr(0, kTruncatedToolResultChars)}};
-                                m.cachedTokenEstimate = 0;
-                            }
+                            continue;
                         }
+                        if (recentKept < kKeepRecentToolResults)
+                        {
+                            ++recentKept;
+                            continue;
+                        }
+                        std::string const dumped = tr->value.dump();
+                        if (dumped.size() <= kTruncatedToolResultChars)
+                        {
+                            continue;
+                        }
+                        tr->value = nlohmann::json{
+                          {"truncated", true},
+                          {"originalBytes", dumped.size()},
+                          {"preview", dumped.substr(0, kTruncatedToolResultChars)}};
+                        it->cachedTokenEstimate = 0;
+                        it->cachedWireBytes = 0;
+                        if (stats != nullptr)
+                        {
+                            ++stats->toolResultsTruncated;
+                        }
+                        std::size_t const reclaimed
+                          = (dumped.size() - kTruncatedToolResultChars + 3) / 4;
+                        keptTokens = reclaimed < keptTokens ? keptTokens - reclaimed : 0;
                     }
                 }
             }

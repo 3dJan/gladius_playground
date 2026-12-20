@@ -93,7 +93,7 @@ namespace gladius::agent
         std::string signature = toolName;
         signature.push_back('\0');
         signature += arguments.dump();
-        std::size_t const fingerprint = hashObservation(signature);
+        std::size_t const fingerprint = std::hash<std::string>{}(signature);
         std::size_t const repeats = ++m_toolRepeatCounts[fingerprint];
         m_worstToolRepeatCount = std::max(m_worstToolRepeatCount, repeats);
 
@@ -117,7 +117,7 @@ namespace gladius::agent
         signature += result.dump();
 
         ++m_resultsSinceMutation;
-        m_resultWindow.push_back(hashObservation(signature));
+        m_resultWindow.push_back(std::hash<std::string>{}(signature));
         if (m_resultWindow.size() > kProgressWindowSize)
         {
             m_resultWindow.pop_front();

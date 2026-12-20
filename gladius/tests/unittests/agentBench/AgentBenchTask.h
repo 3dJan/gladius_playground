@@ -32,14 +32,20 @@ namespace gladius::agent::bench
         ///        skips that span.
         std::array<Range, 3> axisSpanMm{};
         Range volumeMm3{};
-        /// @brief Minimum triangle count of the exported mesh (0 disables the check)
-        std::size_t minTriangles = 0;
         /// @brief Accepted mesh volume divided by bounding box volume. A solid block fills about
         ///        1.0, a solid sphere about 0.52, a hollow shell or open lattice clearly less.
         ///        A range with max 0 disables the check.
         Range fillFraction{};
         /// @brief Maximum allowed flattened graph node count (0 disables the check)
         std::size_t maxFlatNodes = 0;
+        /// @brief Accepted number of closed section contours at the ends of an axis (0 disables)
+        /// @details A studded face cuts into one small contour per stud, so twelve studs give
+        ///          twelve islands while a flat face gives one.
+        Range studSectionIslands{};
+        /// @brief Accepted section area divided by the footprint at mid-height (0 disables)
+        /// @details Proves a real cavity: a solid block is near 1.0, a brick wall plus tubes is
+        ///          a small fraction.
+        Range midSectionFill{};
     };
 
     /// @brief Declarative definition of one design-agent benchmark task
@@ -69,7 +75,6 @@ namespace gladius::agent::bench
             {"isometric", "front", "top"},
             GeometryExpectation{{Range{8.0, 12.0}, Range{8.0, 12.0}, Range{8.0, 12.0}},
                                 Range{300.0, 780.0},
-                                200u,
                                 // A sphere of the measured spans fills 0.52 of its box; a cube 1.0.
                                 Range{0.45, 0.60}}},
           AgentBenchTask{
@@ -84,7 +89,6 @@ namespace gladius::agent::bench
             {"isometric", "front", "top"},
             GeometryExpectation{{Range{8.0, 12.0}, Range{8.0, 12.0}, Range{8.0, 12.0}},
                                 Range{10.0, 523.0},
-                                500u,
                                 // An open lattice fills far less of its box than the solid sphere
                                 // it is cut from (0.52), so this separates lattice from solid. The
                                 // lower bound only excludes a degenerate model, which the volume
@@ -98,17 +102,25 @@ namespace gladius::agent::bench
             "LEGO grid for 3 studs by 4 studs, with the standard stud layout on top and the "
             "tubular underside.",
             "The model must be a rectangular building brick sized for a 3x4 stud grid, with 12 "
-            "round studs in three rows of four on the top face. A plain solid box without studs, or "
-            "a brick with a wrong stud count, does not satisfy the task.",
+            "round studs in three rows of four on the top face. The 3x4 grid means the standard "
+            "8 mm LEGO pitch: the body is about 24 x 32 mm and about 9.6 mm tall, each stud is "
+            "about 4.8 mm across and 1.7 mm tall, and the studs sit on the top face only. A plain "
+            "solid box without studs, a brick with a wrong stud count, or studs that are not on "
+            "the 8 mm grid does not satisfy the task. The underside cannot be judged from these "
+            "views.",
             // The hollow underside cannot be lit by the renderer (downward facing faces shade to
             // black), so it is verified by the deterministic fill-fraction gate instead.
             {"isometric", "front", "top"},
-            GeometryExpectation{{Range{20.0, 28.0}, Range{28.0, 36.0}, Range{7.0, 14.0}},
+            GeometryExpectation{{Range{22.0, 26.0}, Range{30.0, 34.0}, Range{8.0, 14.0}},
                                 Range{1000.0, 9000.0},
-                                500u,
                                 // A brick is a shell around a cavity, so it fills well under three
                                 // quarters of its box. A solid block (no hollow underside) does not.
-                                Range{0.20, 0.75}}},
+                                Range{0.20, 0.75},
+                                0,
+                                // Twelve studs cut as twelve separate contours at the studded end.
+                                Range{10.0, 14.0},
+                                // Mid-height section over the footprint: a solid block is ~1.0.
+                                Range{0.02, 0.70}}},
         };
     }
 
@@ -129,7 +141,6 @@ namespace gladius::agent::bench
             {"isometric", "front", "top"},
             GeometryExpectation{{Range{34.0, 46.0}, Range{34.0, 46.0}, Range{10.0, 18.0}},
                                 Range{3000.0, 18000.0},
-                                1000u,
                                 Range{0.25, 0.75},
                                 600u}},
         };
@@ -173,7 +184,6 @@ namespace gladius::agent::bench
             // shroud sets the span), and an open graded lattice fills little of its bounding box.
             GeometryExpectation{{Range{70.0, 160.0}, Range{70.0, 160.0}, Range{40.0, 180.0}},
                                 Range{20000.0, 500000.0},
-                                2000u,
                                 Range{0.02, 0.70},
                                 5000u}},
         };

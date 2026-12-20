@@ -91,10 +91,12 @@ namespace gladius::agent
           .maxToolCalls = 48,
           .maxWallTime = std::chrono::minutes(4)};
         /// @brief Budget of the bounded concept loop that grounds and writes the design plan
+        /// @details Deliberately small: the plan is a convenience, the fallback is deterministic,
+        ///          and every turn here is spent before any geometry exists.
         AgentLimits conceptLimits{
-          .maxModelTurns = 6,
-          .maxToolCalls = 16,
-          .maxWallTime = std::chrono::minutes(2)};
+          .maxModelTurns = 3,
+          .maxToolCalls = 12,
+          .maxWallTime = std::chrono::seconds(60)};
         /// @brief Budget of the librarian pass that pre-imports library items for the components
         AgentLimits librarianLimits{
           .maxModelTurns = 6,
@@ -106,6 +108,10 @@ namespace gladius::agent
         AutonomyLevel autonomy = AutonomyLevel::WorkAutonomously;
         bool runRequirements = true;
         bool runDecomposition = true;
+        /// @brief Run the bounded concept phase that grounds the request and writes the plan
+        /// @details Skipped when designPlanMode is Off. A failed concept phase falls back to a
+        ///          plan derived from the requirements and never fails the session.
+        bool runConcept = false;
         /// @brief Select and import library items before any component context is built
         bool runLibrarian = true;
         bool runComponents = true;
@@ -264,6 +270,12 @@ namespace gladius::agent
                                                        AutonomyLevel autonomy,
                                                        io::CancellationToken const & cancellation,
                                                        trace::AgentTraceRecorder * trace);
+
+        /// @brief Runs `finish_design` on the full surface and returns its result JSON
+        [[nodiscard]] nlohmann::json attemptFinish(io::CancellationToken const & cancellation);
+
+        /// @brief Rejection text fed back to the agent as a user message
+        [[nodiscard]] static std::string finishRejectionText(nlohmann::json const & rejected);
 
         design::DesignToolContext & m_ctx;
         design::DesignGraph & m_graph;

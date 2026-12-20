@@ -116,6 +116,8 @@ namespace gladius::agent::bench
         std::string topology = "single";
         /// @brief Concept plan arm for the continuous topology: "off", "card" or "full"
         std::string designPlan = "full";
+        /// @brief Run the bounded concept phase before the develop loop (A/B switch)
+        bool runConcept = false;
         /// @brief Write the full request payload of every turn into the trace
         /// @details Without it, prompt-prefix changes are invisible: the cache counters say only
         ///          whether the endpoint hit, not which byte of the request moved.

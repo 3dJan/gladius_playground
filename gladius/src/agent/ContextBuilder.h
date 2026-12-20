@@ -160,6 +160,8 @@ namespace gladius::agent
         std::size_t imageBytesSent = 0;
         /// @brief Total bytes of the request as measured: system prompt, tool schemas and history
         std::size_t payloadBytes = 0;
+        /// @brief Oversized tool results that were replaced by a preview to fit the token budget
+        std::size_t toolResultsTruncated = 0;
     };
 
     /// @brief Builds provider-neutral CompletionRequests while respecting privacy settings

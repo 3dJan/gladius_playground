@@ -1408,10 +1408,6 @@ namespace gladius::agent
         std::map<std::string, std::size_t> attempts;
         std::map<std::string, std::size_t> bestGatesPassed;
         std::map<std::string, std::string> retryFeedback;
-        /// @brief Iteration in which a node first failed review; used to grant each node a
-        /// fresh retry budget once per iteration (an earlier failed iteration counts as a
-        /// new signal, so the run ends via stalemate detection instead of an early abort).
-        std::map<std::string, std::size_t> lastFailureIteration;
         /// @brief Frozen leaf function per node, in freeze order
         std::map<std::string, std::string> functionByNode;
 
@@ -1421,9 +1417,31 @@ namespace gladius::agent
         ///          component finishes. An integrator agent rewrites the root function and a
         ///          deterministic gate proves the wiring. A failed integration never fails the
         ///          run: it is recorded as a note and a document warning, and the next freeze
-        ///          retries with the full frozen set.
+        ///          retries with the full frozen set. The integrated signature skips the run when
+        ///          neither the frozen functions nor the active configuration changed, so a
+        ///          provisional validation of the same node does not pay for the agent twice.
+        std::string integratedSignature;
         auto integrateFrozen = [&]()
         {
+            std::string signature;
+            for (auto const & [nodeId, functionName] : functionByNode)
+            {
+                signature += nodeId;
+                signature += ':';
+                signature += functionName;
+                signature += ';';
+            }
+            if (auto const configuration = m_graph.activeConfiguration();
+                configuration.has_value())
+            {
+                signature += "cfg:";
+                signature += configuration->id;
+            }
+            if (signature == integratedSignature)
+            {
+                return;
+            }
+            integratedSignature = signature;
             IntegrationOutcome const integration =
               integrateMainFromFrozen(functionByNode, activeConfig, cancellation, trace);
             result.integrationSteps += integration.steps;
@@ -1467,6 +1485,13 @@ namespace gladius::agent
         {
             ++iteration;
             m_graph.setIteration(iteration);
+            // Each iteration is a fresh scrum pass for the stalemate decision: only this
+            // iteration's verdicts count, and the accepted counter is the per-iteration delta.
+            // The per-node attempt counter stays global on purpose: an unwinnable-looking node
+            // gets more attempts (and provider escalation) across iterations instead of a
+            // repeating 0..N cycle.
+            verdictReasons.clear();
+            std::size_t acceptedThisIteration = 0;
             std::map<std::string, std::size_t> iterationAttempts;
         while (!pending.empty())
         {
@@ -1546,6 +1571,7 @@ namespace gladius::agent
                                [&](std::string const & tid) { return functionByNode.contains(tid); }))
             {
                 frozen[nodeId] = true;
+                ++acceptedThisIteration;
                 (void) m_graph.freezeNode(nodeId);
                 integrateFrozen();
                 if (m_targetDocument != nullptr)
@@ -1666,10 +1692,6 @@ namespace gladius::agent
             }
             result.verdicts[nodeId] = verdict;
             verdictReasons[nodeId] = verdict.passed ? "accepted" : verdict.reason;
-            if (verdict.passed)
-            {
-                lastFailureIteration.erase(nodeId);
-            }
             if (!verdict.passed && m_targetDocument != nullptr)
             {
                 if (auto const logger = m_targetDocument->getSharedLogger(); logger)
@@ -1686,6 +1708,7 @@ namespace gladius::agent
             {
                 m_graph.freezeNode(nodeId);
                 frozen[nodeId] = true;
+                ++acceptedThisIteration;
                 result.frozenNodes.push_back(nodeId);
                 if (!verdict.importedFunctionName.empty())
                 {
@@ -1760,15 +1783,8 @@ namespace gladius::agent
 
             // Strictly-better progress guard on retries: within one iteration, a redesign only
             // counts while it improves the gate count, and at most maxRedesignsPerNode retries
-            // are spent per node. Each iteration grants a fresh budget, so an unwinnable node
-            // ends via stalemate detection at the iteration close instead of an early abort.
-            auto const failureIt = lastFailureIteration.find(nodeId);
-            if (failureIt != lastFailureIteration.end() && failureIt->second < iteration)
-            {
-                // A new iteration grants the node a fresh retry budget.
-                lastFailureIteration.erase(nodeId);
-                bestGatesPassed[nodeId] = 0;
-            }
+            // are spent per node. The attempt counter is global, so a node re-queued by the next
+            // iteration keeps getting fresh attempts until stalemate detection ends the run.
             // A looping leaf is a signal for the orchestrator, not a reason to end the run: the
             // node goes back into the queue with the stall reason as feedback and the redesign
             // budget decides when to stop. Its blocked todos are reopened so the retry can still
@@ -1799,7 +1815,6 @@ namespace gladius::agent
               && (attempt == 0 || verdict.gatesPassed <= bestGatesPassed[nodeId]);
             if (budgetExhausted)
             {
-                lastFailureIteration[nodeId] = iteration;
                 result.error =
                   "Design stalled: " + nodeId + " failed review after " +
                   std::to_string(attempt + 1) + " attempts: " + verdict.reason +
@@ -1809,7 +1824,6 @@ namespace gladius::agent
                 break;
             }
             bestGatesPassed[nodeId] = std::max(bestGatesPassed[nodeId], verdict.gatesPassed);
-            lastFailureIteration.erase(nodeId);
 
             ++result.redesigns;
             if (!outcome.stallBlocked)
@@ -1842,7 +1856,7 @@ namespace gladius::agent
         // fallback decision is "continue" while work remains, so a stalemate would burn every
         // remaining iteration. An iteration that accepted nothing while every open node carries
         // one shared failure reason is an unwinnable stalemate; stop there.
-        bool const acceptedInIteration = acceptedNodes > 0u;
+        bool const acceptedInIteration = acceptedThisIteration > 0u;
         bool stalemate = false;
         if (!acceptedInIteration)
         {
@@ -1919,9 +1933,14 @@ namespace gladius::agent
         syncUnlimitedFromRunControl();
         bool const budgetLeft =
           activeConfig.hardMaxIterations == 0 || iteration < activeConfig.hardMaxIterations;
+        // The visual review is only evidence for a decision: when the budget is gone or the run
+        // is already a stalemate, its four renders and judge call cannot change anything.
+        bool const visualReviewMatters = budgetLeft && !stalemate;
         IterationVisualReview const visualReview =
-          runIterationVisualReview(iteration, cancellation, trace,
-                                   activeConfig.runProductOwnerReview);
+          visualReviewMatters
+            ? runIterationVisualReview(iteration, cancellation, trace,
+                                       activeConfig.runProductOwnerReview)
+            : IterationVisualReview{};
         if (acceptedNodes < totalNodes && budgetLeft && !stalemate
             && (activeConfig.maxTotalModelTurns == 0
                 || result.totalModelTurns < activeConfig.maxTotalModelTurns))

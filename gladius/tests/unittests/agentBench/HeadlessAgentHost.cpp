@@ -249,6 +249,9 @@ namespace gladius::agent::bench
         }
         config.topology = envOr("GLADIUS_AGENT_BENCH_TOPOLOGY", std::string{"single"});
         config.designPlan = envOr("GLADIUS_AGENT_BENCH_DESIGN_PLAN", std::string{"full"});
+        // The concept phase is part of the productive design-plan arm unless turned off.
+        config.runConcept =
+          envOr("GLADIUS_AGENT_BENCH_CONCEPT", config.designPlan == "off" ? "0" : "1") != "0";
         config.promptDump = envOr("GLADIUS_AGENT_BENCH_PROMPT_DUMP", std::string{"0"}) != "0";
         config.taskFilter = envIdList("GLADIUS_AGENT_BENCH_TASKS");
         config.conversationReuse =
@@ -780,6 +783,7 @@ namespace gladius::agent::bench
           static_cast<std::size_t>(std::max(0, m_config.maxViewportReviews));
         config.orchestrator.componentMaxContextTokens = m_config.leafContextTokens;
         config.orchestrator.conversationReuse = agent::conversationReuseFromString(m_config.conversationReuse);
+        config.runConcept = m_config.runConcept;
         config.orchestrator.maxTotalModelTurns =
           limits.maxModelTurns > 0 ? static_cast<std::size_t>(limits.maxModelTurns) : 0;
         config.orchestrator.maxTotalToolCalls = limits.maxToolCalls;

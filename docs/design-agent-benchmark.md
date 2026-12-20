@@ -545,6 +545,34 @@ GLADIUS_AGENT_TRACE_PROMPT=1 \
 On run completion the profile summary goes to `stderr` and `trace.jsonl.timeline.json` is written next
 to the trace.
 
+### LEGO brick: hardened gates and the 5-minute objective
+
+One round on `qwen4-35b-a3b-gsq-rco-iq3_s` (`http://127.0.0.1:47831/v1`, OpenAI wire, thinking
+1024, reasoning effort low, max turns 40, wall cap 20 min, 3 repeats per arm). The LEGO gates now
+also require a studded top section (10-14 significant contours on the thinnest axis) and a mid-height
+cavity (section area below 70 % of the footprint), and the triangle-count gate is gone.
+
+| arm | task passes | agent completed | median wall | turns | prompt tokens |
+| --- | --- | --- | --- | --- | --- |
+| continuous, before the loop fixes | 0/3 | 0/3 | 1377 s | 39-54 | 726 k - 1.21 M |
+| continuous, after the loop fixes | 1/3 | 0/3 | 908 s | 45-51 | 660 k - 1.09 M |
+| single agent (fastpath) | 0/3 | 2/3 | 177 s | 4-14 | 62 k - 177 k |
+
+What the runs show:
+
+- The hardened gates are calibrated to real bricks: the judge passes the bricks and the stud gate
+  reads 12-14 islands, while the cavity gate is what still fails a nearly-solid body
+  (`midSectionFill` 0.86 against the 0.70 cap). A fill fraction above 1.0 caught one mesh with
+  overlapping shells, which the volume gate already rejects.
+- The 5-minute objective is in reach only on the single-agent path (177 s and 209 s for two
+  completed runs). The continuous topology needs 12-16 minutes because requirements, concept and
+  develop run as separate agent conversations, each with its own prompt and turn budget.
+- The continuous agent usually produces a brick the independent judge accepts, but it burns the
+  turn budget on bookkeeping (plan updates, todo updates, repeated `ensure_output_chain`) before
+  it can finish, so `agentCompleted` stays false and `taskPassed` is not reached.
+- Turn cost dominates: 45-51 turns at roughly 20 s per turn. Cutting context or tool failures
+  cannot close a 3x gap; the number of agent turns (and phases) has to drop.
+
 ## Known limitations
 
 * Local-model runs are nondeterministic: a single run per task is noisy, which is why the comparer

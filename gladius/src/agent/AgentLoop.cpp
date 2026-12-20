@@ -729,6 +729,14 @@ namespace gladius::agent
         {
             if (response.success)
             {
+                // The tightened policy was only needed to get past the overflow: once a turn
+                // fits again, the run goes back to its configured window instead of keeping the
+                // degraded one (which, in autonomous mode, would strip every later image).
+                if (m_contextPolicyBeforeOverflow.has_value())
+                {
+                    m_contextBuilder.setContextPolicy(*m_contextPolicyBeforeOverflow);
+                    m_contextPolicyBeforeOverflow.reset();
+                }
                 co_return TurnOutcome::Proceed;
             }
             ProviderError const errInfo =
@@ -754,6 +762,10 @@ namespace gladius::agent
             if (canCompactAndRetry)
             {
                 ++m_contextOverflowRetries;
+                if (!m_contextPolicyBeforeOverflow.has_value())
+                {
+                    m_contextPolicyBeforeOverflow = m_contextBuilder.contextPolicy();
+                }
                 ContextPolicy tightened = m_contextBuilder.contextPolicy();
                 tightened.imagePruneChunk = 1;
                 tightened.maxHistoryMessages =

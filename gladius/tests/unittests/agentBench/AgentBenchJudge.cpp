@@ -19,6 +19,7 @@ namespace gladius::agent::bench
           "Answer with a single JSON object and nothing else, using exactly this shape:\n"
           "{\"passes\": true|false, \"confidence\": 0.0-1.0, \"observed\": \"<what you see>\", "
           "\"issues\": [\"<each reason the model fails, empty if none>\"]}\n"
+          "The first character of your answer must be '{'.\n"
           "Set passes to false whenever a rubric requirement is not clearly visible.";
 
         /// @brief Find the closing brace of the first balanced JSON object in `text`
@@ -180,7 +181,34 @@ namespace gladius::agent::bench
             return verdict;
         }
 
-        auto const parsed = extractJson(response.text);
+        auto parsed = extractJson(response.text);
+        if (!parsed.is_object() || !parsed.contains("passes"))
+        {
+            // One cheap repair call: a model that answered with prose is asked to reformat its
+            // own verdict. No images are re-sent, so this costs a short text turn, not a second
+            // vision pass.
+            Conversation repair;
+            repair.appendUserText(
+              "Your previous answer did not contain the required JSON verdict object. Reformat "
+              "it now as exactly {\"passes\": true|false, \"confidence\": 0.0-1.0, \"observed\": "
+              "\"...\", \"issues\": [...]} and nothing else. Previous answer:\n"
+              + response.text);
+            CompletionRequest repairRequest;
+            repairRequest.systemPrompt = kJudgeSystemPrompt;
+            repairRequest.messages = repair.messages();
+            CompletionResponse const repairResponse = coro::sync_wait(
+              m_provider->complete(repairRequest, nullptr, io::CancellationToken{}));
+            m_usage.accumulate(repairResponse.usage);
+            verdict.usage.accumulate(repairResponse.usage);
+            if (repairResponse.success)
+            {
+                auto const repaired = extractJson(repairResponse.text);
+                if (repaired.is_object() && repaired.contains("passes"))
+                {
+                    parsed = repaired;
+                }
+            }
+        }
         if (!parsed.is_object() || !parsed.contains("passes"))
         {
             verdict.error = "Judge answer had no usable verdict JSON";

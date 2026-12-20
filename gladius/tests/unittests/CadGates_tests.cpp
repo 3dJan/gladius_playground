@@ -224,6 +224,20 @@ namespace gladius::design::tests
         EXPECT_NE(result.message.find("clipped"), std::string::npos);
     }
 
+    TEST(CadGates_Dimensions, PlatePlacedModel_PassesSpanCheckDespiteWorldOffset)
+    {
+        // Arrange: a correct 24 x 32 x 11.3 mm brick placed on the build plate at (200, 200, 100),
+        // so its world box crosses the origin-centred evaluation domain without being clipped
+        auto facts = factsWithBounds({188.0, 184.0, 100.0, 212.0, 216.0, 111.3});
+
+        // Act
+        auto const result = checkDimensions(
+          facts, dimensionsEntry({{"dimensionsMm", {24.0, 32.0, 11.3}}, {"toleranceMm", 0.2}}));
+
+        // Assert
+        EXPECT_TRUE(result.passed) << result.message;
+    }
+
     TEST(CadGates_Dimensions, CenterOffsetOutsideTolerance_FailsWithPlacementHint)
     {
         auto facts = factsWithBounds({-9.0, -12.4, -12.4, 11.0, 12.4, 12.4});

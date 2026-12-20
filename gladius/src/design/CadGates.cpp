@@ -185,36 +185,41 @@ namespace gladius::design
             worstOvershoot = std::max(worstOvershoot, std::abs(measured - nominal[axis]) - toleranceMm);
         }
 
-        // A box that touches the domain edge is clipped there, so its extent is a lower bound only.
-        if (std::abs(facts.boundsMinMax[0]) >= kDomainHalfExtentMm ||
-            std::abs(facts.boundsMinMax[1]) >= kDomainHalfExtentMm ||
-            std::abs(facts.boundsMinMax[2]) >= kDomainHalfExtentMm ||
-            std::abs(facts.boundsMinMax[3]) >= kDomainHalfExtentMm ||
-            std::abs(facts.boundsMinMax[4]) >= kDomainHalfExtentMm ||
-            std::abs(facts.boundsMinMax[5]) >= kDomainHalfExtentMm)
-        {
-            // Repeat the measured box in the message: the verdict contradicts an offset
-            // get_bounding_box result unless both readings are stated together.
-            return GateResult::fail(
-              "The measured box [" + std::to_string(facts.boundsMinMax[0]) + ", "
-              + std::to_string(facts.boundsMinMax[1]) + ", " + std::to_string(facts.boundsMinMax[2])
-              + "]..[" + std::to_string(facts.boundsMinMax[3]) + ", "
-              + std::to_string(facts.boundsMinMax[4]) + ", " + std::to_string(facts.boundsMinMax[5])
-              + "] touches the evaluation domain of +/-" + std::to_string(kDomainHalfExtentMm)
-              + " mm, so it is clipped and proves nothing about the true dimensions. Bounds are "
-                "world coordinates measured against the origin, not against the box's own center.",
-              std::move(evidence));
-        }
+        // A box that touches the domain edge may be clipped there, so its extent is a lower
+        // bound only. But bounds are world coordinates: a model placed on the build plate can
+        // cross the origin-centred domain without being clipped at all. Only the span mismatch
+        // proves a clip, so the touch is used to explain a failure, never to cause one.
+        bool const touchesDomain = std::abs(facts.boundsMinMax[0]) >= kDomainHalfExtentMm
+                                   || std::abs(facts.boundsMinMax[1]) >= kDomainHalfExtentMm
+                                   || std::abs(facts.boundsMinMax[2]) >= kDomainHalfExtentMm
+                                   || std::abs(facts.boundsMinMax[3]) >= kDomainHalfExtentMm
+                                   || std::abs(facts.boundsMinMax[4]) >= kDomainHalfExtentMm
+                                   || std::abs(facts.boundsMinMax[5]) >= kDomainHalfExtentMm;
 
         if (worstOvershoot > 0.0)
         {
-            return GateResult::fail(
-              "Measured dimensions deviate from the requirement by more than " + std::to_string(toleranceMm) +
-              "mm (probe error margin " + (std::isfinite(facts.boundsErrorBound)
-                                             ? std::to_string(facts.boundsErrorBound)
-                                             : std::string("unknown")) +
-              "mm); widen the tolerance to cover the probe error if the design is correct",
-              std::move(evidence));
+            std::string message =
+              "Measured dimensions deviate from the requirement by more than "
+              + std::to_string(toleranceMm) + "mm (probe error margin "
+              + (std::isfinite(facts.boundsErrorBound) ? std::to_string(facts.boundsErrorBound)
+                                                      : std::string("unknown"))
+              + "mm); widen the tolerance to cover the probe error if the design is correct";
+            if (touchesDomain)
+            {
+                // Repeat the measured box in the message: the verdict contradicts an offset
+                // get_bounding_box result unless both readings are stated together.
+                message +=
+                  ". The measured box [" + std::to_string(facts.boundsMinMax[0]) + ", "
+                  + std::to_string(facts.boundsMinMax[1]) + ", "
+                  + std::to_string(facts.boundsMinMax[2]) + "]..["
+                  + std::to_string(facts.boundsMinMax[3]) + ", "
+                  + std::to_string(facts.boundsMinMax[4]) + ", "
+                  + std::to_string(facts.boundsMinMax[5])
+                  + "] touches the evaluation domain of +/-" + std::to_string(kDomainHalfExtentMm)
+                  + " mm, so it may be clipped; bounds are world coordinates measured against "
+                    "the origin, not against the box's own center";
+            }
+            return GateResult::fail(std::move(message), std::move(evidence));
         }
 
         if (hasCenter)

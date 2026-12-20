@@ -162,7 +162,9 @@ namespace gladius::agent::bench
         if (stlExported)
         {
             auto const measureMark = host.traceMark();
-            record.geometry = measureStl(stlPath.string());
+            bool const needsSections = !task.geometry.studSectionIslands.isDisabled()
+                                       || !task.geometry.midSectionFill.isDisabled();
+            record.geometry = measureStl(stlPath.string(), needsSections);
             host.tracePhase("measure_mesh",
                             measureMark,
                             {{"triangles", record.geometry.triangleCount}});
@@ -322,6 +324,12 @@ namespace gladius::agent::bench
                   {"visualPassed",
                    countIf([](BenchRunRecord const & r) {
                        return r.judge.available && r.judge.passes;
+                   })},
+                  // The speed objective is tracked separately from the pass gate: a run can pass
+                  // the task and still be too slow to be useful.
+                  {"passedWithin5Min",
+                   countIf([](BenchRunRecord const & r) {
+                       return r.taskPassed() && r.metrics.wallMs <= 300000;
                    })}}},
                 {"runs", std::move(runs)}};
     }

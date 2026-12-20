@@ -184,32 +184,25 @@ namespace gladius::agent::bench::tests
               true,
               ""});
         }
-    } // namespace
 
-    TEST(AgentBenchGeometry, SignedVolumeOfBoxMesh_ReportsBoxVolumeAndBBox)
-    {
-        // Arrange: cube from 0..10 mm written as binary STL (12 triangles, closed and consistently wound)
-        std::vector<std::array<float, 3>> const tris = {
-          {0, 0, 0}, {10, 0, 0}, {10, 10, 0}, {0, 0, 0}, {10, 10, 0}, {0, 10, 0},
-          {0, 0, 10}, {0, 10, 10}, {10, 10, 10}, {0, 0, 10}, {10, 10, 10}, {10, 0, 10},
-          {0, 0, 0}, {0, 0, 10}, {10, 0, 10}, {0, 0, 0}, {10, 0, 10}, {10, 0, 0},
-          {0, 10, 0}, {10, 10, 0}, {10, 10, 10}, {0, 10, 0}, {10, 10, 10}, {0, 10, 10},
-          {0, 0, 0}, {0, 10, 0}, {0, 10, 10}, {0, 0, 0}, {0, 10, 10}, {0, 0, 10},
-          {10, 0, 0}, {10, 0, 10}, {10, 10, 10}, {10, 0, 0}, {10, 10, 10}, {10, 10, 0}};
-
-        std::string path = (std::filesystem::temp_directory_path()
-                            / ("agent_bench_box_" + std::to_string(::testing::UnitTest::GetInstance()
-                                                                     ->random_seed())
-                               + ".stl"))
-                             .string();
+        /// @brief Writes a binary STL of the given triangle soup; empty path on failure
+        std::string writeBinaryStl(std::string const & name,
+                                   std::vector<std::array<float, 3>> const & tris)
         {
-            std::FILE * out = std::fopen(path.c_str(), "wb");
-            ASSERT_NE(out, nullptr);
+            std::filesystem::path const path =
+              std::filesystem::temp_directory_path()
+              / (name + "_"
+                 + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + ".stl");
+            std::FILE * out = std::fopen(path.string().c_str(), "wb");
+            if (out == nullptr)
+            {
+                return {};
+            }
             char header[80] = {};
             std::fwrite(header, 1, 80, out);
-            std::uint32_t const count = static_cast<std::uint32_t>(tris.size() / 3u);
+            auto const count = static_cast<std::uint32_t>(tris.size() / 3u);
             std::fwrite(&count, 4, 1, out);
-            for (std::size_t i = 0; i < tris.size(); i += 3u)
+            for (std::size_t i = 0; i + 2 < tris.size(); i += 3)
             {
                 float normal[3] = {0.0f, 0.0f, 0.0f};
                 std::fwrite(normal, 4, 3, out);
@@ -217,11 +210,79 @@ namespace gladius::agent::bench::tests
                 {
                     std::fwrite(tris[i + v].data(), 4, 3, out);
                 }
-                std::uint16_t attr = 0;
-                std::fwrite(&attr, 2, 1, out);
+                std::uint16_t attribute = 0;
+                std::fwrite(&attribute, 2, 1, out);
             }
             std::fclose(out);
+            return path.string();
         }
+
+        /// @brief Closed box triangle soup; `inward` flips the winding, which turns it into a cavity
+        std::vector<std::array<float, 3>>
+        boxTriangles(std::array<float, 3> const & lo,
+                     std::array<float, 3> const & hi,
+                     bool inward = false)
+        {
+            std::array<std::array<float, 3>, 8> const v = {{
+              {lo[0], lo[1], lo[2]}, {hi[0], lo[1], lo[2]}, {hi[0], hi[1], lo[2]},
+              {lo[0], hi[1], lo[2]}, {lo[0], lo[1], hi[2]}, {hi[0], lo[1], hi[2]},
+              {hi[0], hi[1], hi[2]}, {lo[0], hi[1], hi[2]}}};
+            std::array<std::array<int, 3>, 12> const faces = {{
+              {0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4},
+              {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}}};
+            std::vector<std::array<float, 3>> tris;
+            tris.reserve(faces.size() * 3u);
+            for (auto const & face : faces)
+            {
+                std::array<std::array<float, 3>, 3> const tri
+                  = {v[static_cast<std::size_t>(face[0])],
+                     v[static_cast<std::size_t>(face[1])],
+                     v[static_cast<std::size_t>(face[2])]};
+                for (std::size_t k = 0; k < 3u; ++k)
+                {
+                    tris.push_back(tri[inward ? 2u - k : k]);
+                }
+            }
+            return tris;
+        }
+
+        /// @brief One benchmark task by id; empty when unknown
+        agent::bench::AgentBenchTask findBenchTask(std::string const & id)
+        {
+            for (auto const & task : agent::bench::allBenchTasks())
+            {
+                if (task.id == id)
+                {
+                    return task;
+                }
+            }
+            return {};
+        }
+
+        /// @brief Facts of a plausible 3x4 brick with overridable section measurements
+        agent::bench::GeometryFacts brickFacts()
+        {
+            agent::bench::GeometryFacts facts;
+            facts.meshValid = true;
+            facts.triangleCount = 50000u;
+            facts.meshMin = {0.0, 0.0, 0.0};
+            // 11.4 high (axis 0), 24 x 32 footprint
+            facts.meshMax = {11.4, 24.0, 32.0};
+            facts.volumeMm3 = 4000.0;
+            facts.updateDerivedFacts();
+            facts.sections[0][0].islandCount = 12;   // studded end
+            facts.sections[0][2].islandCount = 5;    // underside wall plus tubes
+            facts.sections[0][1].netAreaMm2 = 150.0; // wall ring plus tubes at mid-height
+            return facts;
+        }
+    } // namespace
+
+    TEST(AgentBenchGeometry, SignedVolumeOfBoxMesh_ReportsBoxVolumeAndBBox)
+    {
+        // Arrange: cube from 0..10 mm written as binary STL (12 triangles, closed and consistently wound)
+        std::string const path
+          = writeBinaryStl("agent_bench_box", boxTriangles({0, 0, 0}, {10, 10, 10}));
+        ASSERT_FALSE(path.empty());
 
         // Act
         auto const facts = agent::bench::measureStl(path);
@@ -232,6 +293,49 @@ namespace gladius::agent::bench::tests
         EXPECT_EQ(facts.triangleCount, 12u);
         EXPECT_NEAR(facts.volumeMm3, 1000.0, 1.0e-6);
         EXPECT_NEAR(facts.axisSpans()[0], 10.0, 1.0e-6);
+    }
+
+    TEST(AgentBenchGeometry, SectionOfBox_ReportsFullAreaAndOneIsland)
+    {
+        // Arrange
+        std::string const path
+          = writeBinaryStl("agent_bench_section_box", boxTriangles({0, 0, 0}, {10, 10, 10}));
+        ASSERT_FALSE(path.empty());
+
+        // Act
+        auto const facts = agent::bench::measureStl(path, /*measureSections=*/true);
+        std::remove(path.c_str());
+
+        // Assert: the middle of every axis cuts the full 10x10 face
+        ASSERT_TRUE(facts.meshValid) << facts.error;
+        for (auto const & axisSections : facts.sections)
+        {
+            EXPECT_NEAR(axisSections[1].netAreaMm2, 100.0, 1.0e-6);
+            EXPECT_EQ(axisSections[1].islandCount, 1u);
+            EXPECT_EQ(axisSections[1].openChainCount, 0u);
+        }
+    }
+
+    TEST(AgentBenchGeometry, SectionOfHollowBox_ReportsWallAreaAndTwoIslands)
+    {
+        // Arrange: 10 mm cube with a 6 mm cavity, wound inward so it is a hole in the material
+        auto tris = boxTriangles({0, 0, 0}, {10, 10, 10});
+        auto const cavity = boxTriangles({2, 2, 2}, {8, 8, 8}, /*inward=*/true);
+        tris.insert(tris.end(), cavity.begin(), cavity.end());
+        std::string const path = writeBinaryStl("agent_bench_section_hollow", tris);
+        ASSERT_FALSE(path.empty());
+
+        // Act
+        auto const facts = agent::bench::measureStl(path, /*measureSections=*/true);
+        std::remove(path.c_str());
+
+        // Assert: mid-height is the outer square minus the cavity, two contours; 1 mm inside
+        // the end the cavity has not started yet, so it is one solid face.
+        ASSERT_TRUE(facts.meshValid) << facts.error;
+        EXPECT_NEAR(facts.sections[2][1].netAreaMm2, 100.0 - 36.0, 1.0e-6);
+        EXPECT_EQ(facts.sections[2][1].islandCount, 2u);
+        EXPECT_NEAR(facts.sections[2][0].netAreaMm2, 100.0, 1.0e-6);
+        EXPECT_EQ(facts.sections[2][0].islandCount, 1u);
     }
 
     TEST(AgentBenchGeometry, WrongSizeModel_FailsSpanGate)
@@ -265,24 +369,8 @@ namespace gladius::agent::bench::tests
     TEST(AgentBenchGeometry, ReorientedBrick_SpanGatesMatchRegardlessOfAxis)
     {
         // Arrange: a correct 3x4 brick (24 x 32 x 11.4 mm) that the agent stood up on its side
-        agent::bench::GeometryFacts facts;
-        facts.meshValid = true;
-        facts.triangleCount = 50000u;
-        facts.volumeMm3 = 4000.0;
-        facts.meshMin = {0.0, 0.0, 0.0};
-        facts.meshMax = {11.4, 24.0, 32.0};
-        facts.updateDerivedFacts();
-
-        auto const task = [&] {
-            for (auto const & t : agent::bench::defaultBenchTasks())
-            {
-                if (t.id == "lego_brick_3x4")
-                {
-                    return t;
-                }
-            }
-            return agent::bench::AgentBenchTask{};
-        }();
+        auto const facts = brickFacts();
+        auto const task = findBenchTask("lego_brick_3x4");
 
         // Act
         auto const checks = agent::bench::evaluateGeometry(task, facts);
@@ -290,6 +378,62 @@ namespace gladius::agent::bench::tests
         // Assert
         EXPECT_TRUE(agent::bench::geometryPassed(checks))
           << agent::bench::checksToJson(checks).dump();
+    }
+
+    TEST(AgentBenchGeometry, StudlessBrick_FailsStudSectionGate)
+    {
+        // Arrange: hollow brick, but with a flat top
+        auto facts = brickFacts();
+        facts.sections[0][0].islandCount = 1;
+        auto const task = findBenchTask("lego_brick_3x4");
+
+        // Act
+        auto const checks = agent::bench::evaluateGeometry(task, facts);
+
+        // Assert
+        EXPECT_FALSE(agent::bench::geometryPassed(checks));
+        auto const failed = std::any_of(checks.begin(), checks.end(), [](auto const & c) {
+            return !c.passed && c.name == "stud_section_islands";
+        });
+        EXPECT_TRUE(failed) << agent::bench::checksToJson(checks).dump();
+    }
+
+    TEST(AgentBenchGeometry, BrickWithFullMidSection_FailsCavityGate)
+    {
+        // Arrange: studded, but the body is solid at mid-height
+        auto facts = brickFacts();
+        facts.sections[0][1].netAreaMm2 = 24.0 * 32.0;
+        auto const task = findBenchTask("lego_brick_3x4");
+
+        // Act
+        auto const checks = agent::bench::evaluateGeometry(task, facts);
+
+        // Assert
+        EXPECT_FALSE(agent::bench::geometryPassed(checks));
+        auto const failed = std::any_of(checks.begin(), checks.end(), [](auto const & c) {
+            return !c.passed && c.name == "mid_section_fill";
+        });
+        EXPECT_TRUE(failed) << agent::bench::checksToJson(checks).dump();
+    }
+
+    TEST(AgentBenchGeometry, NoTaskGatesOnTriangleCount)
+    {
+        // Arrange: any measurable facts; only the emitted check names matter
+        agent::bench::GeometryFacts facts;
+        facts.meshValid = true;
+        facts.meshMin = {0.0, 0.0, 0.0};
+        facts.meshMax = {10.0, 10.0, 10.0};
+        facts.volumeMm3 = 500.0;
+        facts.updateDerivedFacts();
+
+        // Act / Assert
+        for (auto const & task : agent::bench::allBenchTasks())
+        {
+            for (auto const & check : agent::bench::evaluateGeometry(task, facts))
+            {
+                EXPECT_NE(check.name, "triangle_count") << task.id;
+            }
+        }
     }
 
     TEST(AgentBenchGeometry, SolidBrickWithoutCavity_FailsFillGate)

@@ -1072,6 +1072,167 @@ namespace gladius::agent::tests
         EXPECT_TRUE(sawPlanCard);
     }
 
+    TEST(DesignSession_ConceptPhase, RunsBeforeDevelopAndSurfacesItsPlan)
+    {
+        // Arrange: no requirements, a scripted concept phase that writes a valid plan, then a
+        // develop loop that only has to finish.
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        SessionHarness harness;
+        design::DesignToolContext ctx{
+          harness.graph, harness.catalogue, harness.transactions, harness.checkpoints, &targetDoc};
+        ctx.todos = &harness.todos;
+
+        bool sawPlanCardInDevelop = false;
+        struct FinishProvider final : IAiProvider
+        {
+            bool & sawPlanCard;
+            explicit FinishProvider(bool & flag)
+              : sawPlanCard(flag)
+            {
+            }
+            std::string name() const override
+            {
+                return "finish-mock";
+            }
+            coro::task<CompletionResponse> complete(CompletionRequest const & req,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                std::string allText;
+                for (auto const & message : req.messages)
+                {
+                    for (auto const & part : message.parts)
+                    {
+                        if (auto const * text = std::get_if<TextContent>(&part))
+                        {
+                            allText += text->text;
+                        }
+                    }
+                }
+                sawPlanCard = sawPlanCard || allText.find("DESIGN PLAN") != std::string::npos;
+                co_return CompletionResponse{
+                  "Finish",
+                  {ToolCall{"f1", "finish_design", nlohmann::json::object()}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+        };
+
+        DesignSession session(ctx, harness.graph, harness.todos, &targetDoc);
+        session.setProviderFactory(
+          [&]() -> std::unique_ptr<IAiProvider> {
+              return std::make_unique<FinishProvider>(sawPlanCardInDevelop);
+          });
+        session.setPhaseRunner(
+          [&](AgentRole role, std::string const &, AgentLimits const &) {
+              SessionPhaseOutcome outcome;
+              if (role != AgentRole::Concept)
+              {
+                  return outcome;
+              }
+              design::DesignPlan & plan = harness.graph.plan();
+              std::vector<design::PlanMilestone> milestones(3);
+              milestones[0].title = "Body";
+              milestones[0].doneWhen = "outer spans measure 24 x 32 x 9.6 mm";
+              milestones[0].verification = {"get_bounding_box"};
+              milestones[1].title = "Studs";
+              milestones[1].doneWhen = "twelve studs are visible on the top face";
+              milestones[1].verification = {"check_printability"};
+              milestones[2].title = "Underside";
+              milestones[2].doneWhen = "a mid-height section shows the cavity";
+              milestones[2].verification = {"finish_design"};
+              std::string reason;
+              plan.create("3x4 brick", {"8 mm LEGO pitch"}, {}, std::move(milestones), {}, {}, &reason);
+              plan.activateMilestone(plan.milestones().front().id);
+              outcome.completed = true;
+              outcome.modelTurns = 2;
+              outcome.toolCalls = 2;
+              return outcome;
+          });
+
+        DesignSessionConfig config;
+        config.runRequirements = false;
+        config.continuousDevelop = true;
+        config.runConcept = true;
+        config.designPlanMode = DesignPlanMode::Full;
+        config.developLimits.maxModelTurns = 4;
+
+        // Act
+        auto const result = session.run("Design a 3x4 LEGO brick", config, io::CancellationToken{});
+
+        // Assert
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_EQ(result.conceptTurns, 2u);
+        EXPECT_TRUE(result.planCreated);
+        EXPECT_FALSE(result.planDerivedByHarness);
+        ASSERT_NE(harness.graph.plan().activeMilestone(), nullptr);
+        EXPECT_TRUE(sawPlanCardInDevelop);
+    }
+
+    TEST(DesignSession_ConceptPhase, UnusablePlan_FallsBackToRequirementsDerivedPlan)
+    {
+        // Arrange: the concept phase runs but never writes a plan.
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        SessionHarness harness;
+        design::DesignToolContext ctx{
+          harness.graph, harness.catalogue, harness.transactions, harness.checkpoints, &targetDoc};
+        ctx.todos = &harness.todos;
+
+        struct FinishProvider final : IAiProvider
+        {
+            std::string name() const override
+            {
+                return "finish-mock";
+            }
+            coro::task<CompletionResponse> complete(CompletionRequest const &,
+                                                    TextDeltaCallback,
+                                                    io::CancellationToken const &) override
+            {
+                co_return CompletionResponse{
+                  "Finish",
+                  {ToolCall{"f1", "finish_design", nlohmann::json::object()}},
+                  "tool_calls",
+                  true,
+                  ""};
+            }
+        };
+
+        DesignSession session(ctx, harness.graph, harness.todos, &targetDoc);
+        session.setProviderFactory(
+          []() -> std::unique_ptr<IAiProvider> { return std::make_unique<FinishProvider>(); });
+        session.setPhaseRunner(
+          [](AgentRole role, std::string const &, AgentLimits const &) {
+              SessionPhaseOutcome outcome;
+              if (role == AgentRole::Concept)
+              {
+                  outcome.modelTurns = 1;
+                  outcome.error = "concept budget spent";
+              }
+              return outcome;
+          });
+
+        DesignSessionConfig config;
+        config.runRequirements = false;
+        config.continuousDevelop = true;
+        config.runConcept = true;
+        config.designPlanMode = DesignPlanMode::Full;
+        config.developLimits.maxModelTurns = 4;
+
+        // Act
+        auto const result = session.run("Design a 3x4 LEGO brick", config, io::CancellationToken{});
+
+        // Assert: the harness derived a plan instead of failing the session
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_TRUE(result.planCreated);
+        EXPECT_TRUE(result.planDerivedByHarness);
+        EXPECT_GE(harness.graph.plan().milestones().size(), 3u);
+    }
+
     namespace
     {
         /// @brief Develop provider that never finishes, and records whether the rejection reached it

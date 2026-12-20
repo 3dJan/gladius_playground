@@ -55,6 +55,8 @@ namespace gladius::agent
         std::vector<Content> parts;
         /// @brief Cached token estimate; messages are immutable once appended, so it is measured once
         mutable std::size_t cachedTokenEstimate = 0;
+        /// @brief Cached wire byte count of the parts; reset when a part is rewritten
+        mutable std::size_t cachedWireBytes = 0;
     };
 
     /// @brief Provider-neutral conversation history

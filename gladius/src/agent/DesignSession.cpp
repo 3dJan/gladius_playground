@@ -50,7 +50,6 @@ namespace gladius::agent
         void recordConceptTrace(trace::AgentTraceRecorder * trace,
                                 std::int64_t startedMark,
                                 SessionPhaseOutcome const & outcome,
-                                DesignSessionResult const & result,
                                 std::string const & gateError,
                                 design::DesignGraph const & graph)
         {
@@ -71,10 +70,10 @@ namespace gladius::agent
             {
                 trace->recordNote("concept_plan_gate_failed", {{"gate", gateError}});
             }
-            nlohmann::json planRecord = {{"derivedByHarness", result.planDerivedByHarness},
-                                         {"planCreated", result.planCreated},
-                                         {"conceptTurns", result.conceptTurns},
-                                         {"conceptToolCalls", result.conceptToolCalls},
+            nlohmann::json planRecord = {{"derivedByHarness", graph.plan().derivedByHarness()},
+                                         {"planCreated", !graph.plan().empty()},
+                                         {"conceptTurns", outcome.modelTurns},
+                                         {"conceptToolCalls", outcome.toolCalls},
                                          {"plan", graph.plan().toJson()}};
             trace->recordNote("design_plan", std::move(planRecord));
         }
@@ -843,26 +842,39 @@ namespace gladius::agent
                                                         trace::AgentTraceRecorder * trace)
     {
         SessionPhaseOutcome outcome;
+        std::int64_t const startedMark = trace != nullptr ? trace->mark() : 0;
 
         std::ostringstream prompt;
         prompt << userRequest
                << "\n\nPHASE: CONCEPT. Before any geometry work, ground the request and write the "
                   "design plan.\n"
-                  "1. Read what you need: get_design_summary, get_model_summary, list_todos, "
-                  "get_bounding_box, search_library_items. Do not guess numbers you can read.\n"
-                  "2. Call create_design_plan with the intent, 3-6 ordered milestones (each with an "
-                  "observable doneWhen), at least one invariant, and the approaches you reject.\n"
-                     "3. Treat the User goal as authoritative. Give only supported, user-stated "
-                     "mandatory requirement ids to a milestone's addressesRequirements; do not plan "
-                     "around an AI-derived assumption that adds or conflicts with user intent. Give "
-                     "every milestone a verification anchor (a "
-                  "checklist entry label or kind, or a deterministic tool such as check_printability, "
-                  "get_bounding_box, inspect_plane_intersection, measure_thickness or "
-                  "validate_program_snippet).\n"
+                  "1. Read what you need in one turn: get_design_summary, get_model_summary, "
+                  "list_todos, get_bounding_box, search_library_items. Do not guess numbers you "
+                  "can read.\n"
+                  "2. Call create_design_plan ONCE with the intent, 3-6 ordered milestones (each "
+                  "with an observable doneWhen), at least one invariant, and the approaches you "
+                  "reject. Do not re-create the plan to fix a detail; use update_design_plan.\n"
+                  "3. Treat the User goal as authoritative. Every milestone must list the "
+                  "mandatory requirement ids it covers in addressesRequirements, and every "
+                  "milestone must have a verification anchor (a checklist entry label or kind, or "
+                  "a deterministic tool such as check_printability, get_bounding_box, "
+                  "inspect_plane_intersection, measure_thickness or validate_program_snippet).\n"
                   "4. Activate the first milestone with update_design_plan (action "
                   "activate_milestone), then call report_subtask.\n"
-                  "You cannot edit geometry in this phase. report_subtask is rejected until the "
-                  "plan passes the gate.";
+                  "You cannot edit geometry in this phase. report_subtask is rejected until every "
+                  "mandatory requirement is covered and every milestone has a verification anchor.";
+        if (!m_graph.requirements().empty())
+        {
+            prompt << "\nMANDATORY REQUIREMENT IDS TO COVER:";
+            for (auto const & requirement : m_graph.requirements())
+            {
+                if (requirement.mandatory)
+                {
+                    prompt << " " << requirement.id;
+                }
+            }
+            prompt << "\n";
+        }
 
         if (m_phaseRunner)
         {
@@ -958,6 +970,7 @@ namespace gladius::agent
         {
             outcome.error = "Concept phase ended without report_subtask";
         }
+        recordConceptTrace(trace, startedMark, outcome, designPlanGate(m_graph, m_todos), m_graph);
         return outcome;
     }
 
@@ -1039,6 +1052,41 @@ namespace gladius::agent
         return prompt.str();
     }
 
+    nlohmann::json DesignSession::attemptFinish(io::CancellationToken const & cancellation)
+    {
+        tools::ToolRegistry finishRegistry;
+        design::registerDesignTools(finishRegistry, m_ctx, design::DesignToolSurface::Full);
+        auto const finish = finishRegistry.getTool("finish_design");
+        if (finish == nullptr)
+        {
+            return nlohmann::json{{"success", false}, {"error", "finish_design is unavailable"}};
+        }
+        return coro::sync_wait(finish->execute(nlohmann::json::object(), cancellation));
+    }
+
+    std::string DesignSession::finishRejectionText(nlohmann::json const & rejected)
+    {
+        std::ostringstream out;
+        out << "The harness called finish_design and it was REJECTED.\nReason: "
+            << rejected.value("error", std::string{"finish_design did not succeed"})
+            << "\n";
+        if (rejected.contains("hint"))
+        {
+            out << "Hint: " << rejected["hint"].get<std::string>() << "\n";
+        }
+        for (char const * key : {"visualVerdict", "abortEvidence",
+                                "renderabilityBlockers", "unverifiedVisualEntries"})
+        {
+            if (rejected.contains(key))
+            {
+                out << key << ": " << rejected[key].dump() << "\n";
+            }
+        }
+        out << "This evidence came from the independent checks, not from you. Fix the "
+               "named problems and call finish_design yourself when they are solved.";
+        return out.str();
+    }
+
     DesignSessionResult DesignSession::run(std::string const & userRequest,
                                            DesignSessionConfig const & config,
                                            io::CancellationToken const & cancellation,
@@ -1086,6 +1134,34 @@ namespace gladius::agent
             }
         }
 
+        if (config.runConcept && config.designPlanMode != DesignPlanMode::Off)
+        {
+            // Ground the request and write the plan before any geometry work. A bounded phase:
+            // the develop loop below can still create a plan itself if this one produces nothing.
+            Conversation conceptConversation;
+            Conversation & conversation = m_sharedRunConversation != nullptr
+                                             ? *m_sharedRunConversation
+                                             : conceptConversation;
+            auto const outcome = runConceptPhase(userRequest,
+                                                 conversation,
+                                                 config.conceptLimits,
+                                                 config.autonomy,
+                                                 cancellation,
+                                                 trace);
+            session.conceptTurns = outcome.modelTurns;
+            session.conceptToolCalls = outcome.toolCalls;
+            session.conceptUsage = outcome.usage;
+            // A plan is a convenience, never a gate on the design: when the concept loop did not
+            // produce a usable one, derive it from the requirements instead of failing.
+            if (auto const gateError = designPlanGate(m_graph, m_todos); !gateError.empty())
+            {
+                m_graph.plan().clear();
+                derivePlanFromRequirements(m_graph, m_todos);
+            }
+            session.planCreated = !m_graph.plan().empty();
+            session.planDerivedByHarness = m_graph.plan().derivedByHarness();
+        }
+
         if (config.continuousDevelop)
         {
             RollingSnapshotRecorder snapshotRecorder(
@@ -1111,14 +1187,27 @@ namespace gladius::agent
                 {
                     (void) snapshotRecorder.captureAndWrite(*targetDoc, label);
                 };
+                // Capturing a save snapshot is synchronous on the agent thread while the write is
+                // queued; a document modified many times per turn must not capture every time.
+                auto const lastCapture =
+                  std::make_shared<std::chrono::steady_clock::time_point>(std::chrono::steady_clock::now());
                 auto prevModified = m_ctx.onDocumentModified;
                 m_ctx.onDocumentModified =
-                  [&snapshotRecorder, targetDoc, prevModified = std::move(prevModified)]()
+                  [&snapshotRecorder,
+                   targetDoc,
+                   lastCapture,
+                   prevModified = std::move(prevModified)]()
                 {
                     if (prevModified)
                     {
                         prevModified();
                     }
+                    auto const now = std::chrono::steady_clock::now();
+                    if (now - *lastCapture < std::chrono::seconds(5))
+                    {
+                        return;
+                    }
+                    *lastCapture = now;
                     (void) snapshotRecorder.captureAndWrite(*targetDoc, "document_modified");
                 };
             }
@@ -1183,12 +1272,23 @@ namespace gladius::agent
                       "checklist match the request.";
             if (planEnabled)
             {
-                prompt << "\nBefore your first geometry edit, call `create_design_plan` with your "
-                          "goal and 1-6 short steps (each with title and measurable doneWhen). "
-                          "Step 1 activates automatically; as you finish each step, call "
-                          "`update_design_plan` (complete_milestone) with what you observed. If an "
-                          "approach fails, record it with add_rejected_approach instead of retrying "
-                          "it.";
+                if (m_graph.plan().empty())
+                {
+                    prompt << "\nBefore your first geometry edit, call `create_design_plan` with "
+                              "your goal and 3-6 short steps (each with title and measurable "
+                              "doneWhen). Step 1 activates automatically; as you finish each step, "
+                              "call `update_design_plan` (complete_milestone) with what you "
+                              "observed. If an approach fails, record it with "
+                              "add_rejected_approach instead of retrying it.";
+                }
+                else
+                {
+                    prompt << "\nA design plan already exists (see CURRENT STATE). Work the active "
+                              "milestone and keep the plan current: call `update_design_plan` "
+                              "(complete_milestone) with what you observed when a step is done, "
+                              "and record failed approaches with add_rejected_approach instead of "
+                              "retrying them.";
+                }
             }
             conversation.appendUserText(prompt.str());
 
@@ -1223,6 +1323,29 @@ namespace gladius::agent
               planEnabled && m_ctx.supportsVision && static_cast<bool>(m_ctx.visualJudge)
               && static_cast<bool>(m_ctx.captureViewport);
 
+            // Put the best library matches in front of the model from turn 1. In the continuous
+            // topology there is no librarian pass, and the prompt's "check the library" hint is
+            // easy to skip; a short candidate list makes reuse the obvious move.
+            std::string libraryCandidatesText;
+            {
+                auto const hits = m_libraryIndex.search(userRequest, "", 0, 3);
+                for (auto const & hit : hits.items)
+                {
+                    libraryCandidatesText += "- " + hit.entry.category + "/" + hit.entry.name;
+                    if (!hit.shortDescription.empty())
+                    {
+                        libraryCandidatesText += ": " + hit.shortDescription;
+                    }
+                    libraryCandidatesText += "\n";
+                }
+                if (!libraryCandidatesText.empty())
+                {
+                    libraryCandidatesText +=
+                      "If one of these already implements part of the design, import it with "
+                      "import_library_item and adapt it instead of re-deriving the math.\n";
+                }
+            }
+
             AgentEventQueue localEvents;
             AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
             AgentLoop loop;
@@ -1230,13 +1353,15 @@ namespace gladius::agent
                 .isDesignComplete =
                   [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
                 .snapshotProvider =
-                  [this, autonomy = config.autonomy, userGoal = userRequest]()
+                  [this, autonomy = config.autonomy, userGoal = userRequest,
+                   libraryCandidates = libraryCandidatesText]()
                   {
                       DesignContextSnapshot snap;
                       snap.autonomy = autonomy;
                       snap.supportsVision = m_ctx.supportsVision;
                       snap.designPhase = design::toString(m_graph.phase());
                       snap.goalSummary = userGoal;
+                      snap.libraryCandidatesSummary = libraryCandidates;
                       for (auto const & requirement : m_graph.requirements())
                       {
                           snap.requirementsSummary += "- " + requirement.id + " ["
@@ -1360,51 +1485,13 @@ namespace gladius::agent
             if (config.finishAtEnd && m_targetDocument != nullptr
                 && config.maxFinishContinuations != 0 && !cancellation.isCancelled())
             {
-                auto const runFinish =
-                  [this](io::CancellationToken const & token)
-                  {
-                      tools::ToolRegistry finishRegistry;
-                      design::registerDesignTools(finishRegistry, m_ctx,
-                                                  design::DesignToolSurface::Full);
-                      auto const finish = finishRegistry.getTool("finish_design");
-                      if (finish == nullptr)
-                      {
-                          return nlohmann::json{{"success", false},
-                                                {"error", "finish_design is unavailable"}};
-                      }
-                      return coro::sync_wait(finish->execute(nlohmann::json::object(), token));
-                  };
-                auto const failureText =
-                  [](nlohmann::json const & rejected)
-                  {
-                      std::ostringstream out;
-                      out << "The harness called finish_design and it was REJECTED.\nReason: "
-                          << rejected.value("error", std::string{"finish_design did not succeed"})
-                          << "\n";
-                      if (rejected.contains("hint"))
-                      {
-                          out << "Hint: " << rejected["hint"].get<std::string>() << "\n";
-                      }
-                      for (char const * key : {"visualVerdict", "abortEvidence",
-                                              "renderabilityBlockers", "unverifiedVisualEntries"})
-                      {
-                          if (rejected.contains(key))
-                          {
-                              out << key << ": " << rejected[key].dump() << "\n";
-                          }
-                      }
-                      out << "This evidence came from the independent checks, not from you. Fix the "
-                             "named problems and call finish_design yourself when they are solved.";
-                      return out.str();
-                  };
-
-                auto finishResult = runFinish(cancellation);
+                auto finishResult = attemptFinish(cancellation);
                 if (finishResult.value("success", false))
                 {
                     session.completed = true;
                     return session;
                 }
-                conversation.appendUserText(failureText(finishResult));
+                conversation.appendUserText(finishRejectionText(finishResult));
 
                 int continuations = 0;
                 while ((config.maxFinishContinuations < 0
@@ -1438,7 +1525,7 @@ namespace gladius::agent
                         (void) m_targetDocument->waitForAssemblyToken();
                         (void) m_ctx.transactions.commitEdit(*m_targetDocument->getAssembly());
                     }
-                    finishResult = runFinish(cancellation);
+                    finishResult = attemptFinish(cancellation);
                     if (finishResult.value("success", false))
                     {
                         break;
@@ -1447,7 +1534,7 @@ namespace gladius::agent
                         || static_cast<std::size_t>(continuations)
                              < static_cast<std::size_t>(config.maxFinishContinuations))
                     {
-                        conversation.appendUserText(failureText(finishResult));
+                        conversation.appendUserText(finishRejectionText(finishResult));
                     }
                 }
 
@@ -1610,8 +1697,84 @@ namespace gladius::agent
             if (auto finish = fullRegistry.getTool("finish_design");
                 finish && m_targetDocument != nullptr)
             {
-                auto const finishResult = coro::sync_wait(
+                auto finishResult = coro::sync_wait(
                   finish->execute(nlohmann::json::object(), cancellation));
+                // The continuous path already ran its own continuation loop above. The
+                // hierarchical path gets the same chance here: a rejection carries the judge
+                // verdict and the failing gates, so a bounded repair run can fix them instead of
+                // ending the session with the evidence unseen.
+                if (!finishResult.value("success", false) && !config.continuousDevelop
+                    && config.maxFinishContinuations != 0 && m_providerFactory
+                    && !cancellation.isCancelled())
+                {
+                    auto provider = m_providerFactory();
+                    if (provider)
+                    {
+                        PermissionPolicy repairPolicy;
+                        repairPolicy.setAutonomy(config.autonomy);
+                        tools::ToolExecutor repairExecutor(
+                          fullRegistry,
+                          [&repairPolicy](tools::ToolDefinition const & def,
+                                          nlohmann::json const & args)
+                          { return repairPolicy.evaluateTool(def, args); });
+                        ContextBuilder repairBuilder;
+                        repairBuilder.setRole(AgentRole::Default);
+                        repairBuilder.setGeometryToolSurface(false);
+                        AgentEventQueue localEvents;
+                        AgentEventQueue & repairEvents = m_eventQueue != nullptr
+                                                           ? *m_eventQueue
+                                                           : localEvents;
+                        Conversation repairConversation;
+                        repairConversation.appendUserText(finishRejectionText(finishResult));
+                        AgentLoop repairLoop;
+                        int continuations = 0;
+                        while (!finishResult.value("success", false)
+                               && (config.maxFinishContinuations < 0
+                                   || static_cast<std::size_t>(continuations)
+                                        < static_cast<std::size_t>(
+                                          config.maxFinishContinuations))
+                               && !cancellation.isCancelled())
+                        {
+                            ++continuations;
+                            auto const repairResult = coro::sync_wait(repairLoop.run(
+                              repairConversation,
+                              *provider,
+                              fullRegistry,
+                              repairExecutor,
+                              repairBuilder,
+                              repairPolicy,
+                              repairEvents,
+                              config.continuationLimits,
+                              cancellation,
+                              AgentRunOptions{
+                                .isDesignComplete =
+                                  [this]()
+                                  { return m_graph.phase() == design::DesignPhase::Complete; },
+                                .traceRecorder = trace,
+                                .runControl = m_runControl}));
+                            session.developTurns += repairResult.modelTurns;
+                            session.developToolCalls += repairResult.toolCalls;
+                            session.developUsage.accumulate(repairResult.usage);
+                            if (m_ctx.transactions.isActive()
+                                && m_targetDocument->getAssembly() != nullptr)
+                            {
+                                (void) m_targetDocument->waitForAssemblyToken();
+                                (void) m_ctx.transactions.commitEdit(
+                                  *m_targetDocument->getAssembly());
+                            }
+                            finishResult = attemptFinish(cancellation);
+                            if (!finishResult.value("success", false)
+                                && (config.maxFinishContinuations < 0
+                                    || static_cast<std::size_t>(continuations)
+                                         < static_cast<std::size_t>(
+                                           config.maxFinishContinuations)))
+                            {
+                                repairConversation.appendUserText(
+                                  finishRejectionText(finishResult));
+                            }
+                        }
+                    }
+                }
                 if (!finishResult.value("success", false))
                 {
                     session.error = finishResult.value(

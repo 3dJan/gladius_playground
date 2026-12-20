@@ -190,6 +190,8 @@ namespace gladius::agent::detail
         std::size_t m_autonomousNudges = 0;
         std::size_t m_emptyCompletionRetries = 0;
         std::size_t m_contextOverflowRetries = 0;
+        /// @brief Policy before the first overflow retry tightened it; restored on a successful turn
+        std::optional<ContextPolicy> m_contextPolicyBeforeOverflow;
         bool m_previousTurnHadFailure = false;
         std::size_t m_consecutiveFailedTurns = 0;
         bool m_previousTurnTruncated = false;
