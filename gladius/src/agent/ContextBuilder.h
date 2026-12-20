@@ -160,6 +160,8 @@ namespace gladius::agent
         std::size_t imageBytesSent = 0;
         /// @brief Total bytes of the request as measured: system prompt, tool schemas and history
         std::size_t payloadBytes = 0;
+        /// @brief Estimated tokens of the fixed part: system prompt, tool schemas and live context
+        std::size_t fixedTokens = 0;
         /// @brief Oversized tool results that were replaced by a preview to fit the token budget
         std::size_t toolResultsTruncated = 0;
     };
@@ -226,6 +228,12 @@ namespace gladius::agent
         void setGeometryToolSurface(bool geometryOnly) noexcept
         {
             m_geometryToolSurface = geometryOnly;
+        }
+
+        /// @brief True while only the geometry tool surface is registered
+        [[nodiscard]] bool geometryToolSurface() const noexcept
+        {
+            return m_geometryToolSurface;
         }
 
         /**

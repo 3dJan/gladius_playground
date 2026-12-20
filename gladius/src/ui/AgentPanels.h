@@ -532,6 +532,9 @@ namespace gladius::ui
         std::unique_ptr<design::DesignToolContext> m_toolCtx;
 
         agent::Conversation m_conversation;
+        /// @brief Sticky-routing key of the current conversation; providers such as OpenRouter
+        ///        keep one upstream provider per key, preserving the prompt cache across turns
+        std::string m_providerSessionId;
         agent::ContextBuilder m_contextBuilder;
         agent::PermissionPolicy m_policy;
         /// @brief Run the hierarchical DesignSession instead of one monolithic loop (desktop)

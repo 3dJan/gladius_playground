@@ -659,6 +659,7 @@ namespace gladius::agent
         if (stats != nullptr)
         {
             stats->payloadBytes = fixedBytes + requestBytes(req.messages);
+            stats->fixedTokens = (fixedBytes + 3) / 4;
         }
 
         if (!liveContext.empty())

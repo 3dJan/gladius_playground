@@ -91,6 +91,9 @@ namespace gladius::agent
         std::vector<std::string> extraHeaders;
         /// @brief Per-request HTTP timeout; local models need far more than cloud endpoints
         int timeoutSeconds = 120;
+        /// @brief Stable key for provider-side sticky routing and prompt-cache reuse
+        /// @details Sent by providers that support it (OpenRouter's `session_id`); empty disables it
+        std::string sessionId;
     };
 
     /// @brief Provider-neutral completion request

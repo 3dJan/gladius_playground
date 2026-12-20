@@ -49,12 +49,28 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 
 
 namespace gladius::ui
 {
     namespace
     {
+        /// @brief Opaque per-conversation key for provider-side sticky routing
+        std::string makeProviderSessionId()
+        {
+            std::random_device device;
+            std::mt19937_64 generator(device());
+            std::uniform_int_distribution<std::uint64_t> distribution;
+            char buffer[48];
+            std::snprintf(buffer,
+                          sizeof(buffer),
+                          "gladius-%016llx%016llx",
+                          static_cast<unsigned long long>(distribution(generator)),
+                          static_cast<unsigned long long>(distribution(generator)));
+            return buffer;
+        }
+
         /// @brief Instantiates the provider implementation for an API type
         std::unique_ptr<agent::IAiProvider> makeProvider(agent::ApiType apiType,
                                                          agent::ProviderConfig config)
@@ -398,6 +414,13 @@ namespace gladius::ui
             }
         }
 
+        // One sticky-routing key per conversation: providers that support it (OpenRouter) keep
+        // answering from the same upstream endpoint, so the prompt cache survives across turns.
+        if (m_providerSessionId.empty())
+        {
+            m_providerSessionId = makeProviderSessionId();
+        }
+
         // Candidates, credentials included, are resolved once here on the UI thread. The run
         // thread and the browser coroutine both get the finished list and never look a key up
         // from a settings object.
@@ -411,6 +434,7 @@ namespace gladius::ui
         legacyCfg.model = m_modelBuf;
         legacyCfg.apiKey = legacyCredential();
         legacyCfg.stream = true;
+        legacyCfg.sessionId = m_providerSessionId;
         applyRequestTuning(legacyCfg,
                            legacyProviderIdx == 1 ? agent::ApiType::Anthropic
                                                   : agent::ApiType::OpenAiCompatible,
@@ -537,11 +561,12 @@ namespace gladius::ui
               }
               auto * trace = m_liveTraceRecorder.get();
               agent::AgentRunResult runResult;
-#ifndef __EMSCRIPTEN__
               // One obvious primitive does not need requirements, decomposition and a leaf
               // round-trip; anything the classifier does not recognise keeps the hierarchy.
+              // The same flag also trims the single loop to the geometry-only surface.
               bool const simpleRequest =
                 m_simpleRequestFastPath && agent::isSimpleDesignRequest(promptForKnowledge);
+#ifndef __EMSCRIPTEN__
               if ((m_useHierarchicalSession || m_useContinuousDevelop) && !simpleRequest
                   && m_toolCtx != nullptr && m_document != nullptr)
               {
@@ -680,11 +705,41 @@ namespace gladius::ui
               else
 #endif
               {
+                  // The fast path runs on the geometry-only surface: a simple primitive needs
+                  // neither the planning/variant/knowledge tools nor the full five-phase
+                  // workflow prompt, and every tool definition and prompt line is fixed
+                  // per-request cost that history compaction can never reclaim.
+                  bool const fastSurface = simpleRequest && m_toolCtx != nullptr;
+                  tools::ToolRegistry fastRegistry;
+                  tools::ToolExecutor fastExecutor(
+                    fastRegistry,
+                    [this](tools::ToolDefinition const & def, nlohmann::json const & args)
+                    { return m_policy.evaluateTool(def, args); });
+                  if (fastSurface)
+                  {
+                      design::registerDesignTools(
+                        fastRegistry, *m_toolCtx, design::DesignToolSurface::GeometryOnly);
+                  }
+                  struct GeometrySurfaceGuard
+                  {
+                      agent::ContextBuilder & builder;
+                      bool previous;
+                      ~GeometrySurfaceGuard()
+                      {
+                          builder.setGeometryToolSurface(previous);
+                      }
+                  } const surfaceGuard{m_contextBuilder,
+                                       m_contextBuilder.geometryToolSurface()};
+                  if (fastSurface)
+                  {
+                      m_contextBuilder.setGeometryToolSurface(true);
+                  }
     coro::sync_wait(loop.run(
                     m_conversation,
                     provider,
-                    m_registry,
-                    m_executor,
+                    fastSurface ? static_cast<tools::ToolRegistry const &>(fastRegistry)
+                                : m_registry,
+                    fastSurface ? fastExecutor : m_executor,
                     m_contextBuilder,
                     m_policy,
                     m_eventQueue,

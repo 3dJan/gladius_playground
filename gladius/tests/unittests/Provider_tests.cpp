@@ -514,6 +514,53 @@ namespace gladius::agent::tests
         EXPECT_EQ(payload["tools"].dump().find("cache_control"), std::string::npos);
     }
 
+    TEST(OpenAiProvider, BuildPayload_OpenRouterWithSessionId_IncludesSessionId)
+    {
+        // Arrange: OpenRouter uses the key for sticky provider routing, which keeps the KV cache
+        ProviderConfig cfg;
+        cfg.endpoint = "https://openrouter.ai/api/v1";
+        cfg.model = "openai/gpt-test";
+        cfg.sessionId = "design-session-42";
+        OpenAiProvider provider(cfg, std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const payload = provider.buildPayload(CompletionRequest{});
+
+        // Assert
+        EXPECT_EQ(payload.value("session_id", ""), "design-session-42");
+    }
+
+    TEST(OpenAiProvider, BuildPayload_NonOpenRouterEndpoint_OmitsSessionId)
+    {
+        // Arrange: the field is OpenRouter-specific
+        ProviderConfig cfg;
+        cfg.endpoint = "https://api.openai.com/v1";
+        cfg.model = "gpt-test";
+        cfg.sessionId = "design-session-42";
+        OpenAiProvider provider(cfg, std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const payload = provider.buildPayload(CompletionRequest{});
+
+        // Assert
+        EXPECT_FALSE(payload.contains("session_id"));
+    }
+
+    TEST(OpenAiProvider, BuildPayload_OpenRouterWithoutSessionId_OmitsSessionId)
+    {
+        // Arrange: no key configured means OpenRouter keeps its own hash-based routing
+        ProviderConfig cfg;
+        cfg.endpoint = "https://openrouter.ai/api/v1";
+        cfg.model = "openai/gpt-test";
+        OpenAiProvider provider(cfg, std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const payload = provider.buildPayload(CompletionRequest{});
+
+        // Assert
+        EXPECT_FALSE(payload.contains("session_id"));
+    }
+
     TEST(OpenAiProvider, BuildPayload_WithJpegImage_IncludesJpegDataUrl)
     {
         OpenAiProvider provider({"", "", "gpt-test"}, std::make_shared<MockHttpTransport>());

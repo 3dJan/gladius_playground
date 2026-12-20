@@ -343,6 +343,7 @@ namespace gladius::ui
     {
         m_graph.clear();
         m_conversation.clear();
+        m_providerSessionId.clear();
         m_todos.clear();
         m_checkpoints.clear();
         m_activityLog.clear();

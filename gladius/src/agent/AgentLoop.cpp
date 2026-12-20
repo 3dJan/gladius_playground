@@ -745,12 +745,18 @@ namespace gladius::agent
                 : classifyErrorText(response.error, false, false, response.providerName);
             bool const isHttp400 = response.error.find("HTTP 400") != std::string::npos;
             bool const autonomous = m_policy.autonomy() == AutonomyLevel::WorkAutonomously;
+            // The fixed part (system prompt, tool schemas, live context) is never pruned, so a
+            // request whose fixed part alone fills the window cannot be saved by shrinking the
+            // history: retrying would only cycle until the cap and then fail with the same error.
+            std::size_t const contextBudget = m_contextBuilder.contextPolicy().maxContextTokens;
+            bool const fixedPartOverflows = contextBudget > 0 && stats.fixedTokens >= contextBudget;
             bool const canShrinkMore =
-              stats.messagesSent > 1
-              || stats.imageBytesSent > 0
-              || !m_historySummary.empty()
-              || m_contextBuilder.contextPolicy().maxPayloadBytes > 4096
-              || m_contextBuilder.contextPolicy().maxContextTokens > 2048;
+              !fixedPartOverflows
+              && (stats.messagesSent > 1
+                  || stats.imageBytesSent > 0
+                  || !m_historySummary.empty()
+                  || m_contextBuilder.contextPolicy().maxPayloadBytes > 4096
+                  || contextBudget > 2048);
             std::size_t const overflowRetryCap = autonomous
                                                    ? MAX_AUTONOMOUS_CONTEXT_OVERFLOW_RETRIES
                                                    : MAX_CONTEXT_OVERFLOW_RETRIES;
@@ -816,16 +822,15 @@ namespace gladius::agent
                     m_historySummary.resize(cut);
                     m_contextBuilder.setSummary(m_historySummary);
                 }
-                if (autonomous)
-                {
-                    // Tighten first, then measure the new prune boundary so maybeCompactHistory
-                    // actually folds the newly-dropped messages into the rolling summary before
-                    // retrying.
-                    ContextBuildStats nextStats;
-                    (void) m_contextBuilder.build(
-                      m_providerConversation, m_registry, m_policy.privacy(), snapshot, &nextStats);
-                    co_await maybeCompactHistory(nextStats, snapshot, /*force=*/true);
-                }
+                // Tighten first, then measure the new prune boundary so maybeCompactHistory
+                // actually folds the newly-dropped messages into the rolling summary before
+                // retrying. This runs for every autonomy level: a retry that silently drops
+                // history loses the model's memory of it, and an interactive user would only
+                // find out after the fact.
+                ContextBuildStats nextStats;
+                (void) m_contextBuilder.build(
+                  m_providerConversation, m_registry, m_policy.privacy(), snapshot, &nextStats);
+                co_await maybeCompactHistory(nextStats, snapshot, /*force=*/true);
                 recordNote("context_overflow_retry",
                            {{"turnIndex", m_result.modelTurns},
                             {"attempt", m_contextOverflowRetries},
@@ -838,6 +843,18 @@ namespace gladius::agent
             }
             m_result.error =
               response.error.empty() ? "Provider completion failed" : response.error;
+            if (fixedPartOverflows)
+            {
+                // Retrying cannot help, so say what actually does not fit instead of leaving the
+                // provider's generic overflow text as the only clue.
+                m_result.error += " The request overhead alone (system prompt, tool schemas and "
+                                  "live context, about "
+                               + std::to_string(stats.fixedTokens)
+                               + " tokens) fills the model's context window of "
+                               + std::to_string(contextBudget)
+                               + " tokens, so history compaction cannot help. Pick a model with "
+                                 "a larger context window, or reduce the registered tools.";
+            }
             m_eventQueue.push(AgentFailedEvent{m_result.error, errInfo});
             co_return TurnOutcome::End;
         }

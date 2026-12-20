@@ -724,6 +724,7 @@ namespace gladius::ui
     void AgentPanels::clearSession()
     {
         m_conversation.clear();
+        m_providerSessionId.clear();
         m_activityLog.clear();
         m_lastError.clear();
         m_lastToolError.clear();

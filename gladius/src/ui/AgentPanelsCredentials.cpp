@@ -136,6 +136,7 @@ namespace gladius::ui
             candidate.config.apiKey = std::move(apiKey);
             candidate.config.model = sel.model;
             candidate.config.stream = true;
+            candidate.config.sessionId = m_providerSessionId;
             applyRequestTuning(candidate.config,
                                pit->apiType,
                                m_maxOutputTokens,
@@ -190,6 +191,7 @@ namespace gladius::ui
             candidate.config.apiKey = std::move(apiKey);
             candidate.config.model = sel.model;
             candidate.config.stream = true;
+            candidate.config.sessionId = m_providerSessionId;
             applyRequestTuning(candidate.config,
                                pit->apiType,
                                m_maxOutputTokens,

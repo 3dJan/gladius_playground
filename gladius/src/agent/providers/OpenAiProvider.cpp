@@ -200,6 +200,15 @@ namespace gladius::agent
             payload["stream_options"] = {{"include_usage", true}};
         }
 
+        // OpenRouter pins a conversation to one upstream provider while its prompt cache is warm.
+        // An explicit key keeps that pin stable even when the system prompt changes between turns.
+        // Other OpenAI-compatible servers do not know the field, so it is OpenRouter-only.
+        if (!m_config.sessionId.empty() &&
+            m_config.endpoint.find("openrouter.ai") != std::string::npos)
+        {
+            payload["session_id"] = m_config.sessionId;
+        }
+
         if (!request.tools.empty())
         {
             nlohmann::json toolsArr = nlohmann::json::array();
