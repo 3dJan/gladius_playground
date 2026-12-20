@@ -399,8 +399,16 @@ namespace gladius::ui
         void renderKnowledgeBase();
         /// @brief The provider failure in user terms, empty when nothing failed
         [[nodiscard]] std::string errorSummary() const;
-        /// @brief Right-aligned autonomy chip: shows the mode and switches it
-        void renderModeChip();
+        /// @brief Label and icon of the autonomy chip ("Autonomous", "Ask often", ...)
+        [[nodiscard]] std::string modeChipText() const;
+        /// @brief What the current mode and topology flags actually run, in one sentence
+        [[nodiscard]] std::string effectiveModeText() const;
+        /// @brief Width the autonomy chip occupies in the header title row
+        [[nodiscard]] float modeChipWidth() const;
+        /// @brief Right-aligned autonomy chip in the panel header: shows the mode and switches it
+        void drawHeaderModeChip(AgentPanelHeader::Commands const & commands);
+        /// @brief The mode/topology popup body opened by the header chip
+        void renderModePopup();
         /// @brief Continues a run that stopped on a question, optionally after a mode change
         void continueAfterReply();
         void renderComposer(PromptInput::CardMetrics const & metrics);

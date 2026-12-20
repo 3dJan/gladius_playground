@@ -43,7 +43,18 @@ namespace gladius::ui
              + ImGui::GetTextLineHeight();
     }
 
-    AgentPanelHeader::Commands AgentPanelHeader::render(std::string const & goal)
+    float AgentPanelHeader::padding()
+    {
+        return ImGui::GetFontSize() * agentMetrics::headerPadding;
+    }
+
+    float AgentPanelHeader::menuWidth()
+    {
+        return ImGui::GetFontSize() * 1.50f;
+    }
+
+    AgentPanelHeader::Commands AgentPanelHeader::render(std::string const & goal,
+                                                        float trailingWidth)
     {
         using namespace agentMetrics;
         Commands commands;
@@ -59,6 +70,8 @@ namespace gladius::ui
         float const menuSize = fontSize * 1.50f;
         float const titleRowY = origin.y + pad;
         float const goalRowY = titleRowY + fontSize * headerTitleLine;
+        commands.origin = origin;
+        commands.right = origin.x + width;
 
         drawList.AddRectFilled(origin,
                                ImVec2(origin.x + width, origin.y + headerHeight),
@@ -72,8 +85,10 @@ namespace gladius::ui
 
         // --- Drag handle: what the native title bar used to provide -------------------
         // ButtonBehavior with PressedOnClick is required here: the move has to start while the
-        // mouse is still down, which a clicked InvisibleButton is too late for.
-        ImVec2 const dragSize(std::max(0.f, width - menuSize - pad * 2.f),
+        // mouse is still down, which a clicked InvisibleButton is too late for. A press only arms
+        // the drag; the window moves once the mouse actually travels, so a plain click (for
+        // example on a header control) neither moves nor undocks the panel.
+        ImVec2 const dragSize(std::max(0.f, width - menuSize - pad * 2.f - trailingWidth),
                               fontSize * headerTitleLine);
         ImGui::SetCursorScreenPos(ImVec2(origin.x + pad, titleRowY));
         ImGui::ItemSize(dragSize);
@@ -84,7 +99,20 @@ namespace gladius::ui
         if (ImGui::ButtonBehavior(dragRect, ImGui::GetID("##headerDrag"), &hovered, &held,
                                   ImGuiButtonFlags_PressedOnClick))
         {
-            startWindowDrag(window);
+            m_dragArmed = true;
+        }
+        if (m_dragArmed)
+        {
+            ImGuiIO const & io = ImGui::GetIO();
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                m_dragArmed = false;
+            }
+            else if (io.MouseDragMaxDistanceSqr[0] > io.MouseDragThreshold * io.MouseDragThreshold)
+            {
+                m_dragArmed = false;
+                startWindowDrag(window);
+            }
         }
         if (hovered)
         {

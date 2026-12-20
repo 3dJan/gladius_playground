@@ -1158,19 +1158,19 @@ namespace gladius::ui
             float const alpha = noteArrival(key, animation);
             pushRowAlpha(alpha);
             ImGui::PushID(todo.id.c_str());
-            char const * marker = "○";
+            char const * marker = ICON_FA_CIRCLE;
             ImVec4 todoColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
             switch (todo.status)
             {
             case design::TodoStatus::Done:
-                marker = "✓";
+                marker = ICON_FA_CHECK;
                 todoColor = colorOk();
                 break;
             case design::TodoStatus::InProgress:
-                marker = "◉";
+                marker = ICON_FA_DOT_CIRCLE;
                 break;
             case design::TodoStatus::Blocked:
-                marker = "!";
+                marker = ICON_FA_EXCLAMATION;
                 todoColor = colorWarn();
                 break;
             case design::TodoStatus::Pending:
@@ -1286,7 +1286,7 @@ namespace gladius::ui
             }
             for (auto const & pass : active->evaluation.deterministicPassed)
             {
-                ImGui::TextColored(colorOk(), "✓ %s", pass.c_str());
+                ImGui::TextColored(colorOk(), ICON_FA_CHECK " %s", pass.c_str());
             }
             for (auto const & warn : active->evaluation.deterministicWarnings)
             {

@@ -217,7 +217,15 @@ namespace gladius::ui
 
         renderRemotePrivacyWarning();
 
-        auto const headerCommands = m_header.render(uiGraph().goal());
+        // The chip is drawn after the header, so the header has to reserve its width up front;
+        // otherwise its drag handle would sit underneath the chip and swallow the clicks.
+        float const chipWidth = modeChipWidth() + AgentPanelHeader::padding();
+        AgentPanelHeader::Commands const headerCommands = m_header.render(uiGraph().goal(),
+                                                                          chipWidth);
+        // The autonomy chip lives in the header, opposite the title: the status line above the
+        // composer can be scrolled away or hidden while a run is active, and the mode has to stay
+        // visible there.
+        drawHeaderModeChip(headerCommands);
         if (headerCommands.goalCommitRequested)
         {
             stageGoalEdit(headerCommands.goalDraft);

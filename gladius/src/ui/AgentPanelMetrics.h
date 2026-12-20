@@ -74,8 +74,8 @@ namespace gladius::ui
         /// @brief Opacity of a chip that reports a harmless state
         constexpr float chipMutedAlpha = 0.78f;
         /// @brief Opacity of the chip fill and border
-        constexpr float chipFillAlpha = 0.08f;
-        constexpr float chipBorderAlpha = 0.34f;
+        constexpr float chipFillAlpha = 0.10f;
+        constexpr float chipBorderAlpha = 0.45f;
 
         // --- Header ---
         constexpr float headerPadding = 0.55f;

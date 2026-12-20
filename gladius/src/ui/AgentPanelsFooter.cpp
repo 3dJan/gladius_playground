@@ -11,6 +11,7 @@
 
 #include <IconsFontAwesome5.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_stdlib.h>
 
 #include <algorithm>
@@ -55,6 +56,42 @@ namespace gladius::ui
                 ImGui::SetTooltip("%s", tooltip);
             }
             return true;
+        }
+
+        /// @brief Leading glyph of a single-choice row
+        char const * radioGlyph(bool selected)
+        {
+            return selected ? ICON_FA_DOT_CIRCLE : ICON_FA_CIRCLE;
+        }
+
+        /// @brief Leading glyph of a toggle row
+        char const * toggleGlyph(bool selected)
+        {
+            return selected ? ICON_FA_TOGGLE_ON : ICON_FA_TOGGLE_OFF;
+        }
+
+        /**
+         * @brief One row of the mode popup: state glyph, label and hover help.
+         * @details The theme's selected background is quiet, so the glyph carries the state and
+         *          the row tint only reinforces it.
+         * @return True when the row was activated
+         */
+        bool modeEntry(char const * glyph,
+                       char const * label,
+                       bool selected,
+                       char const * tooltip,
+                       bool keepOpen = false)
+        {
+            std::string const text = std::string(glyph) + "  " + label;
+            ImGui::PushID(label);
+            bool const activated = ImGui::Selectable(
+              text.c_str(), selected, keepOpen ? ImGuiSelectableFlags_DontClosePopups : 0);
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("%s", tooltip);
+            }
+            ImGui::PopID();
+            return activated;
         }
     } // namespace
 
@@ -372,155 +409,229 @@ namespace gladius::ui
         }
         else
         {
-            // Nothing is running, so the mode is the other thing worth pinning here.
-            renderModeChip();
+            // The mode chip lives in the panel header; the status line keeps only run state.
         }
     }
 
-    void AgentPanels::renderModeChip()
+    std::string AgentPanels::modeChipText() const
     {
-        // The mode decides whether the agent can act without asking, so it has to be visible without
-        // opening Settings. The chip is the same control in both places, on the same setting.
-        char const * icon = ICON_FA_USER;
-        char const * label = "Ask at major decisions";
         switch (m_policy.autonomy())
         {
         case agent::AutonomyLevel::AskFrequently:
-            icon = ICON_FA_QUESTION_CIRCLE;
-            label = "Ask often";
-            break;
+            return std::string("Mode: ") + ICON_FA_QUESTION_CIRCLE + " Ask often " + ICON_FA_CARET_DOWN;
         case agent::AutonomyLevel::AskAtMajorDecisions:
-            icon = ICON_FA_USER_CIRCLE;
-            label = "Ask at major decisions";
-            break;
+            return std::string("Mode: ") + ICON_FA_USER_CIRCLE + " Ask at major decisions "
+                 + ICON_FA_CARET_DOWN;
         case agent::AutonomyLevel::WorkAutonomously:
-            icon = ICON_FA_BOLT;
-            label = "Autonomous";
-            break;
+            return std::string("Mode: ") + ICON_FA_BOLT + " Autonomous " + ICON_FA_CARET_DOWN;
         }
+        return std::string("Mode: ") + ICON_FA_USER + " Ask at major decisions "
+             + ICON_FA_CARET_DOWN;
+    }
 
+    float AgentPanels::modeChipWidth() const
+    {
         using namespace agentMetrics;
-        // The chip sits at the right edge of the status line, opposite the status text. It reports a
-        // setting rather than a problem, so it reads as a bordered label in the normal text colour:
-        // an accent-coloured chip made the default mode look like a warning.
+        std::string const text = modeChipText();
+        return ImGui::CalcTextSize(text.c_str()).x + ImGui::GetFontSize() * chipPaddingX * 2.f;
+    }
+
+    void AgentPanels::drawHeaderModeChip(AgentPanelHeader::Commands const & commands)
+    {
+        // The mode chip lives in the panel header so it is visible in every run state. The header
+        // draws with raw draw-list commands, so the chip is drawn the same way: an InvisibleButton
+        // carries the hit test, the draw list paints the pill. The header rect comes from its
+        // Commands, because the layout cursor was already moved past the header divider.
+        using namespace agentMetrics;
+        ImDrawList & drawList = *ImGui::GetWindowDrawList();
         float const fontSize = ImGui::GetFontSize();
-        std::string const text = std::string(icon) + " " + label;
-        ImVec2 const textSize = ImGui::CalcTextSize(text.c_str());
-        ImVec2 const chipSize(textSize.x + fontSize * chipPaddingX * 2.f,
+        float const pad = AgentPanelHeader::padding();
+        float const menuSize = AgentPanelHeader::menuWidth();
+        ImVec2 const headerOrigin = commands.origin;
+        float const headerRight = commands.right;
+        std::string const text = modeChipText();
+        ImVec2 const chipSize(modeChipWidth(),
                               ImGui::GetTextLineHeight() + fontSize * chipPaddingY * 2.f);
-        float const chipX = ImGui::GetCursorPosX()
-                          + std::max(0.f, ImGui::GetContentRegionAvail().x - chipSize.x);
-        // The pill straddles the status text instead of sitting on its baseline.
-        ImGui::SameLine(chipX);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() - fontSize * chipPaddingY);
-        ImGui::InvisibleButton("##agentModeChip", chipSize);
+        // Right edge of the title row, opposite the kebab menu.
+        float const chipX = headerRight - menuSize - pad * 0.5f - chipSize.x;
+        float const chipY = headerOrigin.y + pad;
+        ImGui::SetCursorScreenPos(ImVec2(chipX, chipY));
+        ImGui::InvisibleButton("##agentModeChipHeader", chipSize);
         bool const chipClicked = ImGui::IsItemClicked();
         bool const chipHovered = ImGui::IsItemHovered();
-        ImDrawList & drawList = *ImGui::GetWindowDrawList();
         ImVec2 const chipMin = ImGui::GetItemRectMin();
         ImVec2 const chipMax = ImGui::GetItemRectMax();
         ImVec4 const chipColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
         agentWidgets::drawChip(drawList, chipMin, chipMax, chipColor, chipHovered);
-        ImVec4 labelText = chipColor;
-        labelText.w *= chipHovered ? 1.f : chipMutedAlpha;
+        ImVec4 const labelText = chipColor;
         drawList.AddText(ImVec2(chipMin.x + fontSize * chipPaddingX,
                                 chipMin.y + fontSize * chipPaddingY),
                          ImGui::GetColorU32(labelText),
                          text.c_str());
-        if (ImGui::BeginPopup("agentModePopup"))
-        {
-            if (ImGui::Selectable("Ask often", m_policy.autonomy() == agent::AutonomyLevel::AskFrequently))
-            {
-                m_policy.setAutonomy(agent::AutonomyLevel::AskFrequently);
-                saveSettings();
-                ImGui::CloseCurrentPopup();
-            }
-            if (ImGui::Selectable("Ask at major decisions",
-                                  m_policy.autonomy()
-                                    == agent::AutonomyLevel::AskAtMajorDecisions))
-            {
-                m_policy.setAutonomy(agent::AutonomyLevel::AskAtMajorDecisions);
-                saveSettings();
-                ImGui::CloseCurrentPopup();
-            }
-            if (ImGui::Selectable("Work autonomously",
-                                  m_policy.autonomy()
-                                    == agent::AutonomyLevel::WorkAutonomously))
-            {
-                m_policy.setAutonomy(agent::AutonomyLevel::WorkAutonomously);
-                saveSettings();
-                ImGui::CloseCurrentPopup();
-            }
-#ifndef __EMSCRIPTEN__
-            ImGui::Separator();
-            if (ImGui::Selectable("Hierarchical design session",
-                                  m_useHierarchicalSession,
-                                  ImGuiSelectableFlags_DontClosePopups))
-            {
-                m_useHierarchicalSession = !m_useHierarchicalSession;
-                saveSettings();
-            }
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("Requirements, decomposition, one scoped agent per component, "
-                                  "review gate and library export.\nOff runs the single "
-                                  "monolithic agent loop.");
-            }
-            if (ImGui::Selectable("Continuous checklist develop",
-                                  m_useContinuousDevelop,
-                                  ImGuiSelectableFlags_DontClosePopups))
-            {
-                m_useContinuousDevelop = !m_useContinuousDevelop;
-                saveSettings();
-            }
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("Requirements + deterministic checklist first, then one "
-                                  "continuous Develop & Validate loop on the live main assembly "
-                                  "(cache-friendly, no leaf isolation).");
-            }
-            if (ImGui::Selectable("Concept plan (recall + re-anchor)",
-                                  m_useDesignPlan,
-                                  ImGuiSelectableFlags_DontClosePopups))
-            {
-                m_useDesignPlan = !m_useDesignPlan;
-                saveSettings();
-            }
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("A bounded concept loop writes a design plan first; the plan card "
-                                  "is re-surfaced every turn, geometry edits wait for it, and a "
-                                  "repetition stall re-anchors on the active milestone.");
-            }
-            if (ImGui::Selectable("Fast path for simple requests",
-                                  m_simpleRequestFastPath,
-                                  ImGuiSelectableFlags_DontClosePopups))
-            {
-                m_simpleRequestFastPath = !m_simpleRequestFastPath;
-                saveSettings();
-            }
-            if (ImGui::IsItemHovered())
-            {
-                ImGui::SetTooltip("A request that is one obvious primitive runs in the single agent\n"
-                                  "instead of the three-phase session. Complex requests always\n"
-                                  "use the hierarchical session.");
-            }
-#endif
-            ImGui::EndPopup();
-        }
         if (chipClicked)
         {
             ImGui::OpenPopup("agentModePopup");
         }
-        if (ImGui::IsItemHovered())
+        renderModePopup();
+        if (chipHovered)
         {
+#ifdef __EMSCRIPTEN__
+            ImGui::SetTooltip("Agent mode - click to change.\n%s\n"
+                              "The browser build always runs the single agent loop; the "
+                              "hierarchical modes are desktop-only.",
+#else
             ImGui::SetTooltip("Agent mode - click to change.\n%s",
+#endif
                               m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously
                                 ? "The agent decides on its own and never waits for you."
                                 : (m_policy.autonomy() == agent::AutonomyLevel::AskFrequently
                                      ? "The agent asks before changing the model."
                                      : "The agent asks before big changes: commits, saves, exports."));
         }
+    }
+
+    std::string AgentPanels::effectiveModeText() const
+    {
+#ifdef __EMSCRIPTEN__
+        return "Runs: single agent loop.";
+#else
+        // Mirrors the dispatch in AgentPanelsRun.cpp: the design session runs when either
+        // topology flag is on, continuous develop wins inside it, and the fast path can still
+        // short-circuit a simple request into the single agent.
+        if (!m_useHierarchicalSession && !m_useContinuousDevelop)
+        {
+            std::string text = "Runs: single agent loop.";
+            if (m_useDesignPlan)
+            {
+                text += " Concept plan is ignored without a session.";
+            }
+            return text;
+        }
+        std::string text = m_useContinuousDevelop
+                             ? "Runs: design session - continuous checklist develop."
+                             : "Runs: hierarchical design session.";
+        if (m_simpleRequestFastPath)
+        {
+            text += " Simple requests may still take the fast path.";
+        }
+        return text;
+#endif
+    }
+
+    void AgentPanels::renderModePopup()
+    {
+        if (!ImGui::BeginPopup("agentModePopup"))
+        {
+            return;
+        }
+        // The theme's selected row is nearly invisible; a text-tinted header keeps the state
+        // readable without introducing a second accent colour into the agent panel.
+        ImVec4 const textColor = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+        ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(textColor.x, textColor.y, textColor.z, 0.16f));
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
+                              ImVec4(textColor.x, textColor.y, textColor.z, 0.10f));
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive,
+                              ImVec4(textColor.x, textColor.y, textColor.z, 0.22f));
+
+        ImGui::TextDisabled("Autonomy");
+        auto const selectAutonomy = [this](agent::AutonomyLevel level)
+        {
+            m_policy.setAutonomy(level);
+            saveSettings();
+            ImGui::CloseCurrentPopup();
+        };
+        bool const asksOften = m_policy.autonomy() == agent::AutonomyLevel::AskFrequently;
+        bool const asksAtDecisions =
+          m_policy.autonomy() == agent::AutonomyLevel::AskAtMajorDecisions;
+        bool const worksAlone = m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously;
+        if (modeEntry(radioGlyph(asksOften),
+                      "Ask often",
+                      asksOften,
+                      "The agent asks before changing the model."))
+        {
+            selectAutonomy(agent::AutonomyLevel::AskFrequently);
+        }
+        if (modeEntry(radioGlyph(asksAtDecisions),
+                      "Ask at major decisions",
+                      asksAtDecisions,
+                      "The agent asks before big changes: commits, saves, exports."))
+        {
+            selectAutonomy(agent::AutonomyLevel::AskAtMajorDecisions);
+        }
+        if (modeEntry(radioGlyph(worksAlone),
+                      "Work autonomously",
+                      worksAlone,
+                      "The agent decides on its own and never waits for you."))
+        {
+            selectAutonomy(agent::AutonomyLevel::WorkAutonomously);
+        }
+
+        ImGui::Separator();
+        ImGui::TextDisabled("Topology");
+#ifdef __EMSCRIPTEN__
+        // The web run path always executes the single-agent AgentLoop, so the topology is
+        // reported as fixed information instead of being changeable.
+        ImGui::TextDisabled("%s  single agent loop", ICON_FA_INFO_CIRCLE);
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::SetTooltip("In the browser the agent runs as one continuous loop on the\n"
+                              "model. Requirements, decomposition and per-component reviews\n"
+                              "need the desktop build.");
+        }
+#else
+        if (modeEntry(toggleGlyph(m_useHierarchicalSession),
+                      "Hierarchical design session",
+                      m_useHierarchicalSession,
+                      "Requirements, decomposition, one scoped agent per component, review "
+                      "gate and library export.\nThe design session runs while this or "
+                      "continuous develop is on.",
+                      true))
+        {
+            m_useHierarchicalSession = !m_useHierarchicalSession;
+            saveSettings();
+        }
+        if (modeEntry(toggleGlyph(m_useContinuousDevelop),
+                      "Continuous checklist develop",
+                      m_useContinuousDevelop,
+                      "Requirements + deterministic checklist first, then one continuous "
+                      "Develop & Validate loop on the live main assembly (cache-friendly, no "
+                      "leaf isolation).\nTakes over the develop phase when the design session "
+                      "runs.",
+                      true))
+        {
+            m_useContinuousDevelop = !m_useContinuousDevelop;
+            saveSettings();
+        }
+        if (modeEntry(toggleGlyph(m_useDesignPlan),
+                      "Concept plan (recall + re-anchor)",
+                      m_useDesignPlan,
+                      "A bounded concept loop writes a design plan first; the plan card is "
+                      "re-surfaced every turn, geometry edits wait for it, and a repetition "
+                      "stall re-anchors on the active milestone.\nOnly used by the design "
+                      "session.",
+                      true))
+        {
+            m_useDesignPlan = !m_useDesignPlan;
+            saveSettings();
+        }
+        if (modeEntry(toggleGlyph(m_simpleRequestFastPath),
+                      "Fast path for simple requests",
+                      m_simpleRequestFastPath,
+                      "A request that is one obvious primitive runs in the single agent "
+                      "instead of the three-phase session.\nComplex requests always use the "
+                      "hierarchical session.",
+                      true))
+        {
+            m_simpleRequestFastPath = !m_simpleRequestFastPath;
+            saveSettings();
+        }
+#endif
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(0.f);
+        ImGui::TextDisabled("%s", effectiveModeText().c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor(3);
+        ImGui::EndPopup();
     }
 
     std::string AgentPanels::errorSummary() const
