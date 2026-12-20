@@ -25,6 +25,7 @@ namespace gladius::design
                                                               "get_library_item",
                                                               "import_library_item",
                                                               "inspect_plane_intersection",
+                                                              "remove_part",
                                                               "request_visual_review",
                                                               "search_library_items",
                                                               "set_preview_target",
@@ -50,6 +51,7 @@ namespace gladius::design
                                                                     "inspect_plane_intersection",
                                                                     "list_todos",
                                                                     "measure_thickness",
+                                                                    "remove_part",
                                                                     "request_visual_review",
                                                                     "reclassify_checklist_entry",
                                                                     "rollback_edit",
@@ -129,6 +131,7 @@ namespace gladius::design
                                                             "search_knowledge",
                                                             "get_knowledge",
                                                             "search_library_items",
+                                                            "set_preview_target",
                                                             "report_component",
                                                             "set_program_snippet",
                                                             "set_program_snippets",
@@ -158,6 +161,7 @@ namespace gladius::design
                                                                "report_iteration_decision",
                                                                "request_visual_review",
                                                                "search_library_items",
+                                                               "set_preview_target",
                                                                "update_todo_item"};
 
         /// @brief Review gate: reads, one capture and verdicts; geometry stays untouched

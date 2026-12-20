@@ -507,8 +507,10 @@ namespace gladius::agent
         std::vector<std::pair<std::string, std::vector<std::byte>>> views;
         std::vector<std::pair<std::string, nlohmann::json>> viewFraming;
         bool captureFailed = false;
+        std::size_t const buildItemCount = m_targetDocument->getBuildItems().size();
         try
         {
+            ScopedFullPreviewTarget const fullPreviewGuard(m_targetDocument);
             coro::sync_wait([&]() -> coro::task<void>
             {
                 for (char const * preset : {"isometric", "front", "top", "side"})
@@ -521,6 +523,11 @@ namespace gladius::agent
                     {
                         captureFailed = true;
                         continue;
+                    }
+                    if (buildItemCount > 1u && capture.framing.is_object())
+                    {
+                        capture.framing["previewTarget"] = "Full Document";
+                        capture.framing["buildItemCount"] = buildItemCount;
                     }
                     views.emplace_back(preset, std::move(capture.png));
                     viewFraming.emplace_back(preset, std::move(capture.framing));

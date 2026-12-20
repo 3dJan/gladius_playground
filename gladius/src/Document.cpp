@@ -3205,6 +3205,62 @@ namespace gladius
         return !m_previewHiddenTargets.empty();
     }
 
+    std::vector<PreviewRenderTarget> Document::getHiddenPreviewTargets() const
+    {
+        std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+        return m_previewHiddenTargets;
+    }
+
+    void Document::setHiddenPreviewTargets(std::vector<PreviewRenderTarget> const & hiddenTargets)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            m_previewHiddenTargets = hiddenTargets;
+            if (!m_previewHiddenTargets.empty())
+            {
+                m_previewRenderTarget = PreviewRenderTarget{};
+            }
+            m_previewTargetRevision.fetch_add(1u, std::memory_order_relaxed);
+        }
+
+        if (hiddenTargets.empty())
+        {
+            std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+            if (m_previewRenderTarget.isFullDocument())
+            {
+                m_previewAssembly.reset();
+                m_previewFlatAssembly.reset();
+#if defined(GLADIUS_ENABLE_OPENCL)
+                if (m_core)
+                {
+                    m_core->setPreviewOnlyAssembly(nullptr);
+                }
+#endif
+                return;
+            }
+        }
+
+        auto const nanoVdbBuildPolicy = getNanoVdbBuildPolicy();
+        {
+            auto assemblyToken = waitForAssemblyToken();
+            rebuildPreviewAssemblyLocked(nanoVdbBuildPolicy);
+        }
+
+#if defined(GLADIUS_ENABLE_OPENCL)
+        if (m_core)
+        {
+            nodes::SharedAssembly previewFlat;
+            bool isFull = true;
+            {
+                std::lock_guard<std::mutex> lock(m_previewTargetMutex);
+                isFull = m_previewRenderTarget.isFullDocument() && m_previewHiddenTargets.empty();
+                previewFlat = m_previewFlatAssembly;
+            }
+            m_core->setPreviewOnlyAssembly(isFull ? nullptr : previewFlat);
+        }
+#endif
+    }
+
     void Document::showAllPreviewTargets()
     {
         {

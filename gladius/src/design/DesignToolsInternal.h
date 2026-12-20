@@ -250,6 +250,13 @@ namespace gladius::design::detail
     [[nodiscard]] nlohmann::json spatialContext(Document const & document);
 
     /**
+     * @brief Lightweight metadata describing the active preview render target.
+     * @details Includes @c activePreviewTarget, @c previewTargetCount (count of selectable
+     *          build items/components), and when multiple parts exist a concise @c viewNote.
+     */
+    [[nodiscard]] nlohmann::json previewTargetMetadata(Document const & document);
+
+    /**
      * @brief Appends a structured validation summary for an issue list to a response.
      * @details Shared by the document-based check above and by dry-run validation, which has a
      *          candidate issue list but must not touch the live document.

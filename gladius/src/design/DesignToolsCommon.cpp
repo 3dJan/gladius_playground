@@ -599,47 +599,57 @@ namespace gladius::design::detail
         }
         std::vector<std::pair<std::string, std::vector<std::byte>>> views;
         std::vector<std::pair<std::string, nlohmann::json>> viewFraming;
-        for (char const * preset : {"isometric", "front", "top", "side"})
+        std::size_t const buildItemCount =
+          ctx.document != nullptr ? ctx.document->getBuildItems().size() : 0u;
         {
-            ViewportCaptureResult capture;
-            if (ctx.document != nullptr)
+            ScopedFullPreviewTarget const fullPreviewGuard(ctx.document);
+            for (char const * preset : {"isometric", "front", "top", "side"})
             {
-                ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
-            }
-            std::uint64_t const currentPreviewRevision =
-              ctx.document != nullptr ? ctx.document->previewTargetRevision() : 0u;
-            bool fromCache = false;
-            for (auto const & entry : ctx.cache.viewportCache)
-            {
-                if (entry.revision == ctx.cache.assemblyRevision
-                    && entry.previewRevision == currentPreviewRevision && entry.width == 512
-                    && entry.height == 512 && entry.cameraPreset == preset
-                    && entry.projection == compute::ProjectionMode::Orthographic)
+                ViewportCaptureResult capture;
+                if (ctx.document != nullptr)
                 {
-                    capture = entry.result;
-                    fromCache = true;
-                    break;
+                    ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
                 }
-            }
-            if (!fromCache)
-            {
-                capture = co_await ctx.captureViewport(
-                  512, 512, preset, compute::ProjectionMode::Orthographic);
+                std::uint64_t const currentPreviewRevision =
+                  ctx.document != nullptr ? ctx.document->previewTargetRevision() : 0u;
+                bool fromCache = false;
+                for (auto const & entry : ctx.cache.viewportCache)
+                {
+                    if (entry.revision == ctx.cache.assemblyRevision
+                        && entry.previewRevision == currentPreviewRevision && entry.width == 512
+                        && entry.height == 512 && entry.cameraPreset == preset
+                        && entry.projection == compute::ProjectionMode::Orthographic)
+                    {
+                        capture = entry.result;
+                        fromCache = true;
+                        break;
+                    }
+                }
+                if (!fromCache)
+                {
+                    capture = co_await ctx.captureViewport(
+                      512, 512, preset, compute::ProjectionMode::Orthographic);
+                    if (!capture.png.empty())
+                    {
+                        ctx.cache.viewportCache.push_back({ctx.cache.assemblyRevision,
+                                                           currentPreviewRevision,
+                                                           512,
+                                                           512,
+                                                           preset,
+                                                           compute::ProjectionMode::Orthographic,
+                                                           capture});
+                    }
+                }
                 if (!capture.png.empty())
                 {
-                    ctx.cache.viewportCache.push_back({ctx.cache.assemblyRevision,
-                                                       currentPreviewRevision,
-                                                       512,
-                                                       512,
-                                                       preset,
-                                                       compute::ProjectionMode::Orthographic,
-                                                       capture});
+                    if (buildItemCount > 1u && capture.framing.is_object())
+                    {
+                        capture.framing["previewTarget"] = "Full Document";
+                        capture.framing["buildItemCount"] = buildItemCount;
+                    }
+                    views.emplace_back(preset, std::move(capture.png));
+                    viewFraming.emplace_back(preset, std::move(capture.framing));
                 }
-            }
-            if (!capture.png.empty())
-            {
-                views.emplace_back(preset, std::move(capture.png));
-                viewFraming.emplace_back(preset, std::move(capture.framing));
             }
         }
         if (views.empty())
@@ -1734,5 +1744,65 @@ namespace gladius::design::detail
           {"buildItems", std::move(buildItems)},
           {"activePreviewTarget", targetToJson(document.getPreviewRenderTarget())},
           {"previewTargets", std::move(previewTargets)}};
+    }
+
+    nlohmann::json previewTargetMetadata(Document const & document)
+    {
+        auto const targetKindToString = [](PreviewRenderTarget::Kind const kind) -> char const *
+        {
+            switch (kind)
+            {
+            case PreviewRenderTarget::Kind::FullDocument:
+                return "full";
+            case PreviewRenderTarget::Kind::BuildItem:
+                return "build_item";
+            case PreviewRenderTarget::Kind::Component:
+                return "component";
+            }
+            return "full";
+        };
+
+        auto const active = document.getPreviewRenderTarget();
+        nlohmann::json activeJson = {{"kind", targetKindToString(active.kind)},
+                                     {"buildItemIndex", active.buildItemIndex},
+                                     {"componentPath", active.componentPath},
+                                     {"resourceId", active.resourceId},
+                                     {"label", active.label}};
+
+        auto const buildItemCount = document.getBuildItems().size();
+        std::size_t selectableCount = 0u;
+        for (auto const & option : document.getPreviewRenderTargetOptions())
+        {
+            if (!option.target.isFullDocument())
+            {
+                ++selectableCount;
+            }
+        }
+        bool const hasHidden = document.hasHiddenPreviewTargets();
+
+        nlohmann::json meta = {{"activePreviewTarget", std::move(activeJson)},
+                               {"previewTargetCount", selectableCount}};
+        if (selectableCount > 1u || buildItemCount > 1u || !active.isFullDocument() || hasHidden)
+        {
+            if (!active.isFullDocument())
+            {
+                meta["viewNote"] =
+                  "Viewing isolated part '" + active.label
+                  + "'. Use set_preview_target({\"target\":\"full\"}) to view the full plate.";
+            }
+            else if (hasHidden)
+            {
+                meta["viewNote"] =
+                  "Viewing Full Document with some preview targets hidden. Use "
+                  "set_preview_target({\"showAll\":true}) to show all parts.";
+            }
+            else
+            {
+                meta["viewNote"] = "Viewing Full Document (" + std::to_string(buildItemCount)
+                                   + " build items). Use set_preview_target to inspect a single "
+                                     "part.";
+            }
+        }
+        return meta;
     }
 } // namespace gladius::design::detail

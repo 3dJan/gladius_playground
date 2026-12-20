@@ -443,4 +443,305 @@ namespace gladius::tests
         }
         EXPECT_TRUE(foundSpherePart);
     }
+
+    TEST(PreviewRenderTarget_ScopedFullGuard, RestoresIsolatedAndHiddenTargetsOnExit)
+    {
+        // Arrange: create a two-part document
+        auto logger = std::make_shared<events::Logger>();
+        Document doc{logger};
+        doc.newEmptyModel();
+
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        design::TodoStore todos;
+        agent::KnowledgeStore knowledge(std::filesystem::temp_directory_path()
+                                        / "gladius_scoped_full_guard_test.json");
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      transactions,
+                                      checkpoints,
+                                      &doc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      &knowledge};
+
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::ContinuousDevelop);
+        tools::ToolExecutor executor(registry);
+        io::CancellationToken cancel;
+
+        std::string const snippet = "// Function: testbed_part (ID: 100)\n"
+                                    "(float shape) testbed_part_100(vec3 pos) {\n"
+                                    "  shape = length(in_pos) - 10.0;\n"
+                                    "}\n";
+        auto const applied =
+          executor.executeSync("set_program_snippet", {{"snippet", snippet}}, cancel);
+        ASSERT_TRUE(applied.value("success", false)) << applied.dump();
+        ASSERT_TRUE(executor
+                      .executeSync("add_part_from_function",
+                                   {{"function", "testbed_part"},
+                                    {"channel", "shape"},
+                                    {"name", "BasePart"},
+                                    {"minPoint", {-20.0, -20.0, -20.0}},
+                                    {"maxPoint", {20.0, 20.0, 20.0}}},
+                                   cancel)
+                      .value("success", false));
+        ASSERT_TRUE(executor
+                      .executeSync("add_part_from_function",
+                                   {{"function", "testbed_part"},
+                                    {"channel", "shape"},
+                                    {"name", "TestbedPart"},
+                                    {"positionMm", {40.0, 0.0, 0.0}},
+                                    {"minPoint", {-20.0, -20.0, -20.0}},
+                                    {"maxPoint", {20.0, 20.0, 20.0}}},
+                                   cancel)
+                      .value("success", false));
+
+        // Isolate the second build item
+        ASSERT_TRUE(executor
+                      .executeSync("set_preview_target", {{"buildItemIndex", 1}}, cancel)
+                      .value("success", false));
+        ASSERT_FALSE(doc.getPreviewRenderTarget().isFullDocument());
+        auto const isolatedIndex = doc.getPreviewRenderTarget().buildItemIndex;
+
+        // Act: enter ScopedFullPreviewTarget
+        {
+            ScopedFullPreviewTarget const guard(&doc);
+            EXPECT_TRUE(doc.getPreviewRenderTarget().isFullDocument());
+            EXPECT_FALSE(doc.hasHiddenPreviewTargets());
+        }
+
+        // Assert: isolated target is restored on exit
+        EXPECT_FALSE(doc.getPreviewRenderTarget().isFullDocument());
+        EXPECT_EQ(doc.getPreviewRenderTarget().buildItemIndex, isolatedIndex);
+
+        // Also verify hidden target set is cleared inside guard and restored on exit
+        auto const options = doc.getPreviewRenderTargetOptions();
+        PreviewRenderTarget partToHide;
+        for (auto const & opt : options)
+        {
+            if (opt.target.kind == PreviewRenderTarget::Kind::BuildItem)
+            {
+                partToHide = opt.target;
+                break;
+            }
+        }
+        doc.setPreviewTargetHidden(partToHide, true);
+        ASSERT_TRUE(doc.hasHiddenPreviewTargets());
+        {
+            ScopedFullPreviewTarget const guard(&doc);
+            EXPECT_FALSE(doc.hasHiddenPreviewTargets());
+        }
+        EXPECT_TRUE(doc.hasHiddenPreviewTargets());
+        EXPECT_TRUE(doc.isPreviewTargetHidden(partToHide));
+    }
+
+    TEST(RemovePartTool, RemovesTestbedPartAndKeepsFunctionAndRefusesLastItem)
+    {
+        // Arrange
+        auto logger = std::make_shared<events::Logger>();
+        Document doc{logger};
+        doc.newEmptyModel();
+
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        design::TodoStore todos;
+        agent::KnowledgeStore knowledge(std::filesystem::temp_directory_path()
+                                        / "gladius_remove_part_test.json");
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      transactions,
+                                      checkpoints,
+                                      &doc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      &knowledge};
+
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::ContinuousDevelop);
+        tools::ToolExecutor executor(registry);
+        io::CancellationToken cancel;
+
+        // Cannot remove the sole initial build item
+        auto const refused =
+          executor.executeSync("remove_part", {{"buildItemIndex", 0}}, cancel);
+        EXPECT_FALSE(refused.value("success", true));
+
+        std::string const snippet = "// Function: temp_testbed (ID: 100)\n"
+                                    "(float shape) temp_testbed_100(vec3 pos) {\n"
+                                    "  shape = length(in_pos) - 8.0;\n"
+                                    "}\n";
+        auto const applied =
+          executor.executeSync("set_program_snippet", {{"snippet", snippet}}, cancel);
+        ASSERT_TRUE(applied.value("success", false)) << applied.dump();
+        ASSERT_TRUE(executor
+                      .executeSync("add_part_from_function",
+                                   {{"function", "temp_testbed"},
+                                    {"channel", "shape"},
+                                    {"name", "MainPart"},
+                                    {"minPoint", {-20.0, -20.0, -20.0}},
+                                    {"maxPoint", {20.0, 20.0, 20.0}}},
+                                   cancel)
+                      .value("success", false));
+        auto const added = executor.executeSync("add_part_from_function",
+                                                {{"function", "temp_testbed"},
+                                                 {"channel", "shape"},
+                                                 {"name", "TempTestbed"},
+                                                 {"positionMm", {40.0, 0.0, 0.0}},
+                                                 {"minPoint", {-20.0, -20.0, -20.0}},
+                                                 {"maxPoint", {20.0, 20.0, 20.0}}},
+                                                cancel);
+        ASSERT_TRUE(added.value("success", false)) << added.dump();
+        auto const addedIdx = added.value("buildItemIndex", std::size_t{0});
+
+        // Select the added part, then remove it
+        ASSERT_TRUE(executor
+                      .executeSync("set_preview_target", {{"buildItemIndex", addedIdx}}, cancel)
+                      .value("success", false));
+
+        // Act
+        auto const removed =
+          executor.executeSync("remove_part", {{"buildItemIndex", addedIdx}}, cancel);
+
+        // Assert: removed, active target reset to full, and main function remains callable
+        ASSERT_TRUE(removed.value("success", false)) << removed.dump();
+        EXPECT_EQ(doc.getBuildItems().size(), 1u);
+        EXPECT_TRUE(doc.getPreviewRenderTarget().isFullDocument());
+        EXPECT_EQ(removed["activePreviewTarget"]["kind"], "full");
+        auto const summary =
+          executor.executeSync("get_model_summary", nlohmann::json::object(), cancel);
+        EXPECT_NE(summary.dump().find("temp_testbed"), std::string::npos);
+    }
+
+    TEST(CaptureViewportAndVisualReview, ReportsActivePreviewTargetAndJudgesFullDocument)
+    {
+        // Arrange: two-part document with part 1 isolated
+        auto logger = std::make_shared<events::Logger>();
+        Document doc{logger};
+        doc.newEmptyModel();
+
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        tools::TransactionManager transactions;
+        tools::CheckpointManager checkpoints;
+        design::TodoStore todos;
+        agent::KnowledgeStore knowledge(std::filesystem::temp_directory_path()
+                                        / "gladius_capture_preview_target_test.json");
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      transactions,
+                                      checkpoints,
+                                      &doc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      &knowledge};
+
+        std::vector<bool> observedFullDuringJudgeCapture;
+        ctx.captureViewport =
+          [&](int, int, std::string const &, compute::ProjectionMode)
+          -> coro::task<design::ViewportCaptureResult>
+        {
+            observedFullDuringJudgeCapture.push_back(
+              doc.getPreviewRenderTarget().isFullDocument() && !doc.hasHiddenPreviewTargets());
+            design::ViewportCaptureResult res;
+            res.png = {std::byte{0x89}, std::byte{0x50}, std::byte{0x4E}, std::byte{0x47}};
+            res.framing = nlohmann::json::object();
+            co_return res;
+        };
+        ctx.visualJudge =
+          [](std::string const &,
+             std::string const &,
+             std::vector<std::string> const &,
+             std::vector<std::string> const &,
+             std::vector<std::pair<std::string, std::vector<std::byte>>> const &,
+             std::vector<std::pair<std::string, nlohmann::json>> const & framing,
+             std::vector<design::ReferenceImage> const &)
+          -> coro::task<design::VisualJudgeResult>
+        {
+            design::VisualJudgeResult res;
+            res.available = true;
+            res.passes = true;
+            if (!framing.empty() && framing[0].second.contains("previewTarget"))
+            {
+                res.observed = framing[0].second["previewTarget"].get<std::string>();
+            }
+            co_return res;
+        };
+
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::ContinuousDevelop);
+        tools::ToolExecutor executor(registry);
+        io::CancellationToken cancel;
+
+        std::string const snippet = "// Function: second_part (ID: 100)\n"
+                                    "(float shape) second_part_100(vec3 pos) {\n"
+                                    "  shape = length(in_pos) - 8.0;\n"
+                                    "}\n";
+        auto const applied =
+          executor.executeSync("set_program_snippet", {{"snippet", snippet}}, cancel);
+        ASSERT_TRUE(applied.value("success", false)) << applied.dump();
+        ASSERT_TRUE(executor
+                      .executeSync("add_part_from_function",
+                                   {{"function", "second_part"},
+                                    {"channel", "shape"},
+                                    {"name", "FirstPart"},
+                                    {"minPoint", {-20.0, -20.0, -20.0}},
+                                    {"maxPoint", {20.0, 20.0, 20.0}}},
+                                   cancel)
+                      .value("success", false));
+        ASSERT_TRUE(executor
+                      .executeSync("add_part_from_function",
+                                   {{"function", "second_part"},
+                                    {"channel", "shape"},
+                                    {"name", "SecondPart"},
+                                    {"positionMm", {40.0, 0.0, 0.0}},
+                                    {"minPoint", {-20.0, -20.0, -20.0}},
+                                    {"maxPoint", {20.0, 20.0, 20.0}}},
+                                   cancel)
+                      .value("success", false));
+        ASSERT_TRUE(executor
+                      .executeSync("set_preview_target", {{"buildItemIndex", 1}}, cancel)
+                      .value("success", false));
+
+        // Act 1: capture_viewport reports the isolated part
+        auto const cap =
+          executor.executeSync("capture_viewport", nlohmann::json::object(), cancel);
+        ASSERT_TRUE(cap.value("success", false)) << cap.dump();
+        EXPECT_EQ(cap["activePreviewTarget"]["kind"], "build_item");
+        EXPECT_EQ(cap["activePreviewTarget"]["buildItemIndex"], 1);
+        EXPECT_TRUE(cap.contains("viewNote"));
+
+        // Act 2: request_visual_review switches to FullDocument during capture and restores afterward
+        observedFullDuringJudgeCapture.clear();
+        auto const review =
+          executor.executeSync("request_visual_review", nlohmann::json::object(), cancel);
+        ASSERT_TRUE(review.value("success", false)) << review.dump();
+        EXPECT_EQ(review["activePreviewTarget"]["kind"], "full");
+        ASSERT_FALSE(observedFullDuringJudgeCapture.empty());
+        for (bool const isFull : observedFullDuringJudgeCapture)
+        {
+            EXPECT_TRUE(isFull);
+        }
+        EXPECT_EQ(doc.getPreviewRenderTarget().kind, PreviewRenderTarget::Kind::BuildItem);
+        EXPECT_EQ(doc.getPreviewRenderTarget().buildItemIndex, 1u);
+    }
 } // namespace gladius::tests

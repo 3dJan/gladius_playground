@@ -626,6 +626,9 @@ namespace gladius::design::tests
         EXPECT_TRUE(has(component.registry, "import_library_item"));
         EXPECT_TRUE(has(component.registry, "preview_component"));
         EXPECT_TRUE(has(component.registry, "restore_main"));
+        EXPECT_TRUE(has(component.registry, "set_preview_target"));
+        EXPECT_FALSE(has(component.registry, "add_part_from_function"));
+        EXPECT_FALSE(has(component.registry, "remove_part"));
         EXPECT_FALSE(has(component.registry, "create_variant"));
         EXPECT_FALSE(has(component.registry, "create_configuration"));
 
@@ -633,8 +636,17 @@ namespace gladius::design::tests
         EXPECT_TRUE(has(review.registry, "reject_variant"));
         EXPECT_TRUE(has(review.registry, "set_preview_target"));
         EXPECT_FALSE(has(review.registry, "add_part_from_function"));
+        EXPECT_FALSE(has(review.registry, "remove_part"));
         EXPECT_FALSE(has(review.registry, "commit_edit"));
         EXPECT_FALSE(has(review.registry, "create_configuration"));
+
+        SurfaceHarness productOwner{DesignToolSurface::ProductOwner};
+        EXPECT_TRUE(has(productOwner.registry, "set_preview_target"));
+        EXPECT_FALSE(has(productOwner.registry, "add_part_from_function"));
+        EXPECT_FALSE(has(productOwner.registry, "remove_part"));
+
+        EXPECT_FALSE(has(decomposition.registry, "add_part_from_function"));
+        EXPECT_FALSE(has(decomposition.registry, "remove_part"));
 
         // The concept loop grounds a plan but can never write geometry
         EXPECT_TRUE(has(conceptSurface.registry, "create_design_plan"));
@@ -663,18 +675,20 @@ namespace gladius::design::tests
         EXPECT_FALSE(registry.hasTool("update_design_plan"));
         EXPECT_TRUE(registry.hasTool("list_todos"));
         EXPECT_TRUE(registry.hasTool("add_part_from_function"));
+        EXPECT_TRUE(registry.hasTool("remove_part"));
         EXPECT_TRUE(registry.hasTool("set_preview_target"));
     }
 
     TEST(RegisterDesignTools_RoleSurfaces, GeometrySurface_StaysAtItsRecordedSize)
     {
-        // Arrange / Act: baseline GeometryOnly surface plus add_part_from_function & set_preview_target
+        // Arrange / Act: baseline GeometryOnly surface plus add_part_from_function, remove_part & set_preview_target
         SurfaceHarness geometry{DesignToolSurface::GeometryOnly};
         auto const names = geometry.registry.definitions();
 
         // Assert
-        EXPECT_EQ(names.size(), 16u);
+        EXPECT_EQ(names.size(), 18u);
         EXPECT_TRUE(geometry.registry.hasTool("add_part_from_function"));
+        EXPECT_TRUE(geometry.registry.hasTool("remove_part"));
         EXPECT_TRUE(geometry.registry.hasTool("set_preview_target"));
         EXPECT_TRUE(geometry.registry.hasTool("inspect_plane_intersection"));
         EXPECT_TRUE(geometry.registry.hasTool("set_program_snippets"));

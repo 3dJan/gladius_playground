@@ -362,6 +362,10 @@ namespace gladius
         void setPreviewTargetHidden(PreviewRenderTarget const & target, bool hidden);
         /// @brief Returns true if at least one preview target is hidden.
         [[nodiscard]] bool hasHiddenPreviewTargets() const;
+        /// @brief Returns a snapshot of all currently hidden preview targets.
+        [[nodiscard]] std::vector<PreviewRenderTarget> getHiddenPreviewTargets() const;
+        /// @brief Restores a previously captured hidden preview target set and rebuilds the preview assembly.
+        void setHiddenPreviewTargets(std::vector<PreviewRenderTarget> const & hiddenTargets);
         /// @brief Clears all hidden preview targets and resets to Full Document.
         void showAllPreviewTargets();
         /// @brief Monotonic counter incremented whenever the active preview target or hidden set changes.
@@ -846,4 +850,55 @@ namespace gladius
     };
 
     using SharedDocument = std::shared_ptr<Document>;
+
+    /**
+     * @brief RAII guard that temporarily switches a Document's preview target to Full Document
+     *        (clearing any hidden targets) and restores the previous preview state on scope exit.
+     */
+    class ScopedFullPreviewTarget
+    {
+      public:
+        explicit ScopedFullPreviewTarget(Document * document)
+            : m_document(document)
+        {
+            if (m_document == nullptr)
+            {
+                return;
+            }
+            m_previousTarget = m_document->getPreviewRenderTarget();
+            m_previousHidden = m_document->getHiddenPreviewTargets();
+            if (!m_previousTarget.isFullDocument() || !m_previousHidden.empty())
+            {
+                m_needsRestore = true;
+                m_document->showAllPreviewTargets();
+            }
+        }
+
+        ScopedFullPreviewTarget(ScopedFullPreviewTarget const &) = delete;
+        ScopedFullPreviewTarget & operator=(ScopedFullPreviewTarget const &) = delete;
+        ScopedFullPreviewTarget(ScopedFullPreviewTarget &&) = delete;
+        ScopedFullPreviewTarget & operator=(ScopedFullPreviewTarget &&) = delete;
+
+        ~ScopedFullPreviewTarget()
+        {
+            if (m_document == nullptr || !m_needsRestore)
+            {
+                return;
+            }
+            if (!m_previousHidden.empty())
+            {
+                m_document->setHiddenPreviewTargets(m_previousHidden);
+            }
+            else if (!m_previousTarget.isFullDocument())
+            {
+                m_document->setPreviewRenderTarget(m_previousTarget);
+            }
+        }
+
+      private:
+        Document * m_document = nullptr;
+        PreviewRenderTarget m_previousTarget{};
+        std::vector<PreviewRenderTarget> m_previousHidden{};
+        bool m_needsRestore = false;
+    };
 }

@@ -486,6 +486,10 @@ namespace gladius::design::detail
                                     {"framing", capture.framing},
                                     {"mimeType", "image/png"},
                                     {"base64", agent::encodeBase64(capture.png)}};
+              if (ctx.document != nullptr)
+              {
+                  res.update(detail::previewTargetMetadata(*ctx.document));
+              }
               if (capture.framing.contains("warning"))
               {
                   res["framingWarning"] = capture.framing["warning"];
@@ -707,8 +711,8 @@ namespace gladius::design::detail
                                         {"mimeType", "image/png"},
                                         {"base64", agent::encodeBase64(bytes)},
                                         {"plane", resolved.toMetadataJson()},
-                                        {"activePreviewTarget", spatial["activePreviewTarget"]},
                                         {"metrics", metrics.toJson()}};
+                  res.update(detail::previewTargetMetadata(*ctx.document));
                   res.update(framing.toJson());
                   res["spatialContext"] = std::move(spatial);
                   if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
@@ -821,16 +825,34 @@ namespace gladius::design::detail
               {
                   detail::recordVisualVerdict(ctx.graph, active->id, verdict);
               }
-              co_return {{"success", verdict.available},
-                         {"abortedNotRenderable", verdict.abortedNotRenderable},
-                         {"fromCache", verdict.fromCache},
-                         {"visualVerdict", detail::visualVerdictAsJson(verdict)},
-                         {"hint",
-                          verdict.available
-                            ? "Act on the issues with set_program_snippets, then call "
-                              "finish_design; a reference image or a visual checklist entry makes a "
-                              "failed verdict blocking."
-                            : verdict.hint}};
+              nlohmann::json response = {{"success", verdict.available},
+                                         {"abortedNotRenderable", verdict.abortedNotRenderable},
+                                         {"fromCache", verdict.fromCache},
+                                         {"visualVerdict", detail::visualVerdictAsJson(verdict)},
+                                         {"activePreviewTarget",
+                                          {{"kind", "full"},
+                                           {"buildItemIndex", 0},
+                                           {"componentPath", nlohmann::json::array()},
+                                           {"resourceId", 0},
+                                           {"label", "Full Document"}}},
+                                         {"hint",
+                                          verdict.available
+                                            ? "Act on the issues with set_program_snippets, then call "
+                                              "finish_design; a reference image or a visual checklist entry makes a "
+                                              "failed verdict blocking."
+                                            : verdict.hint}};
+              if (ctx.document != nullptr)
+              {
+                  auto const buildItemCount = ctx.document->getBuildItems().size();
+                  if (buildItemCount > 1u)
+                  {
+                      response["previewTargetCount"] = buildItemCount;
+                      response["viewNote"] =
+                        "Visual review evaluated the Full Document ("
+                        + std::to_string(buildItemCount) + " build items).";
+                  }
+              }
+              co_return response;
           });
 
         design::registerCoroutineTool(registry,

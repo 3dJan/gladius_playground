@@ -2136,6 +2136,152 @@ namespace gladius::design::detail
           });
 
         registry.registerSyncTool(
+          {"remove_part",
+           "Remove a 3MF build item (for example a temporary testbed part created while "
+           "developing a component) without deleting its underlying function definition, so the "
+           "component remains callable when integrated into another part. Refuses to remove the "
+           "last remaining build item.",
+           {{"type", "object"},
+            {"properties",
+             {{"buildItemIndex",
+               {{"type", "integer"},
+                {"description", "0-based index of the build item to remove."}}},
+              {"target",
+               {{"type", "string"},
+                {"description",
+                 "Label of the build_item target from get_model_summary.scene.previewTargets."}}}}}},
+           tools::ToolPolicy::ModelModification},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document)
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              auto model3mf = ctx.document->get3mfModel();
+              if (!model3mf)
+              {
+                  return {{"success", false}, {"error", "No 3MF model loaded"}};
+              }
+
+              auto const toLower = [](std::string value)
+              {
+                  std::transform(value.begin(),
+                                 value.end(),
+                                 value.begin(),
+                                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                  return value;
+              };
+
+              std::vector<Lib3MF::PBuildItem> items;
+              {
+                  auto it = model3mf->GetBuildItems();
+                  while (it->MoveNext())
+                  {
+                      items.push_back(it->GetCurrent());
+                  }
+              }
+              if (items.size() <= 1u)
+              {
+                  return {{"success", false},
+                          {"error", "Cannot remove the last remaining build item in the document"}};
+              }
+
+              std::optional<std::size_t> removeIndex;
+              std::string removedLabel;
+              auto const options = ctx.document->getPreviewRenderTargetOptions();
+
+              if (args.contains("buildItemIndex") && args["buildItemIndex"].is_number_integer())
+              {
+                  int const rawIdx = args["buildItemIndex"].get<int>();
+                  if (rawIdx < 0 || static_cast<std::size_t>(rawIdx) >= items.size())
+                  {
+                      return {{"success", false},
+                              {"error",
+                               "buildItemIndex out of range (valid: 0.."
+                                 + std::to_string(items.size() - 1u) + ")"}};
+                  }
+                  removeIndex = static_cast<std::size_t>(rawIdx);
+                  for (auto const & opt : options)
+                  {
+                      if (opt.target.kind == PreviewRenderTarget::Kind::BuildItem
+                          && opt.target.buildItemIndex == *removeIndex)
+                      {
+                          removedLabel = opt.label;
+                          break;
+                      }
+                  }
+              }
+              else if (args.contains("target") && args["target"].is_string())
+              {
+                  std::string const wanted = toLower(args["target"].get<std::string>());
+                  for (auto const & opt : options)
+                  {
+                      if (opt.target.kind == PreviewRenderTarget::Kind::BuildItem
+                          && toLower(opt.label) == wanted)
+                      {
+                          if (opt.target.buildItemIndex < items.size())
+                          {
+                              removeIndex = opt.target.buildItemIndex;
+                              removedLabel = opt.label;
+                          }
+                          break;
+                      }
+                  }
+                  if (!removeIndex.has_value())
+                  {
+                      return {{"success", false},
+                              {"error",
+                               "Unknown build_item target '" + args["target"].get<std::string>()
+                                 + "'"}};
+                  }
+              }
+              else
+              {
+                  return {{"success", false},
+                          {"error", "Provide either buildItemIndex or target label."}};
+              }
+
+              try
+              {
+                  auto const activeBefore = ctx.document->getPreviewRenderTarget();
+                  bool const activeAffected =
+                    !activeBefore.isFullDocument() && activeBefore.buildItemIndex >= *removeIndex;
+
+                  model3mf->RemoveBuildItem(items[*removeIndex].get());
+
+                  ctx.document->updateDocumentFrom3mfModel();
+                  ctx.document->refreshModelBlocking();
+                  ctx.document->refreshPreviewRenderTargetOptions();
+                  if (activeAffected)
+                  {
+                      ctx.document->setPreviewRenderTarget(PreviewRenderTarget{});
+                  }
+                  ctx.cache.invalidate();
+                  ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
+                  if (ctx.onDocumentModified)
+                  {
+                      ctx.onDocumentModified();
+                  }
+                  if (ctx.onSnapshotRequested)
+                  {
+                      ctx.onSnapshotRequested("remove_part");
+                  }
+
+                  nlohmann::json spatial = spatialContext(*ctx.document);
+                  return {{"success", true},
+                          {"removedBuildItemIndex", *removeIndex},
+                          {"removedLabel", removedLabel},
+                          {"activePreviewTarget", spatial["activePreviewTarget"]},
+                          {"previewTargets", spatial["previewTargets"]}};
+              }
+              catch (std::exception const & ex)
+              {
+                  return {{"success", false},
+                          {"error", std::string("remove_part failed: ") + ex.what()}};
+              }
+          });
+
+        registry.registerSyncTool(
           {"set_preview_target",
            "Switch the active preview target so subsequent capture_viewport and "
            "inspect_plane_intersection calls (and the Preview window dropdown) isolate a single "

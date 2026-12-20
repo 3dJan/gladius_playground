@@ -662,6 +662,44 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_EQ(legacyGeometry, geometryViaRole);
     }
 
+    TEST(ContextBuilder, RolePrompts_MentionOptionalMultiPartUseCasesAndActivePreviewTarget)
+    {
+        // Arrange / Act
+        auto const fullPrompt = ContextBuilder::defaultSystemPrompt(false);
+        auto const geometryPrompt = ContextBuilder::defaultSystemPrompt(true);
+        auto const decompPrompt = ContextBuilder::defaultSystemPrompt(
+          gladius::agent::RolePrompt{gladius::agent::AgentRole::Decomposition, false});
+        auto const componentPrompt = ContextBuilder::defaultSystemPrompt(
+          gladius::agent::RolePrompt{gladius::agent::AgentRole::Component, false});
+        auto const poPrompt = ContextBuilder::defaultSystemPrompt(
+          gladius::agent::RolePrompt{gladius::agent::AgentRole::ProductOwner, false});
+        auto const reviewPrompt = ContextBuilder::defaultSystemPrompt(
+          gladius::agent::RolePrompt{gladius::agent::AgentRole::Review, false});
+
+        // Assert: Use Case A (testbed + remove_part) and Use Case B (printability gate)
+        EXPECT_NE(fullPrompt.find("testbed"), std::string::npos);
+        EXPECT_NE(fullPrompt.find("remove_part"), std::string::npos);
+        EXPECT_NE(fullPrompt.find("printability"), std::string::npos);
+        EXPECT_NE(fullPrompt.find("activePreviewTarget"), std::string::npos);
+
+        EXPECT_NE(geometryPrompt.find("testbed"), std::string::npos);
+        EXPECT_NE(geometryPrompt.find("remove_part"), std::string::npos);
+        EXPECT_NE(geometryPrompt.find("printability"), std::string::npos);
+        EXPECT_NE(geometryPrompt.find("activePreviewTarget"), std::string::npos);
+
+        EXPECT_NE(decompPrompt.find("separate"), std::string::npos);
+        EXPECT_NE(decompPrompt.find("printability"), std::string::npos);
+
+        EXPECT_NE(componentPrompt.find("activePreviewTarget"), std::string::npos);
+        EXPECT_NE(componentPrompt.find("set_preview_target"), std::string::npos);
+
+        EXPECT_NE(poPrompt.find("Full Document"), std::string::npos);
+        EXPECT_NE(poPrompt.find("separately printable"), std::string::npos);
+        EXPECT_NE(poPrompt.find("set_preview_target"), std::string::npos);
+
+        EXPECT_NE(reviewPrompt.find("activePreviewTarget"), std::string::npos);
+    }
+
     TEST(ContextBuilder, RolePrompts_AreDistinctAndNeverOwnFinishDesign)
     {
         // Arrange / Act
