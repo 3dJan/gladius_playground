@@ -38,10 +38,10 @@ namespace gladius::agent
         /// @details Hard constraints only; the full language reference lives in the on-demand `sdf-modeling` skill.
         char const * const kSnippetRules
           =
-            "\nGLADIUS SNIPPET LANGUAGE RULES (follow strictly; load the `sdf-modeling` skill for the full language reference):\n"
+            "\nGLADIUS SNIPPET LANGUAGE RULES (follow strictly):\n"
             "- Every snippet you send to set_program_snippet lists one block per function, and each block MUST start with the "
             "header comment `// Function: <name> (ID: <n>)` on the line directly above its signature. A snippet without these "
-            "headers is rejected as a whole. Copy the IDs from get_program_snippet / get_function_snippet; reuse existing IDs "
+            "headers is rejected as a whole. Copy the IDs from get_program_snippet; reuse existing IDs "
             "for existing functions and pick unused IDs for new ones.\n"
             "- Declare local variables with a type prefix (`float name = ...;` or `vec3 name = ...;`) and reference them by "
             "their plain name, NEVER `in_name` (that prefix is only for function parameters).\n"
@@ -54,7 +54,7 @@ namespace gladius::agent
             "(never invert `min`/`max`, and remember `b` must be positive outside / negative inside).\n"
             "- Template and library primitives (e.g. `sphere`, `difference`, or imported helpers) are external functions, "
             "NOT built-in snippet keywords: always inspect their signatures and parameter conventions (full extents vs "
-            "half-extents, axis orientation, sign) via `get_program_snippet` or `get_function_snippet` before sizing.\n"
+            "half-extents, axis orientation, sign) via `get_program_snippet` before sizing.\n"
             "- Before defining a helper, check what already exists: `get_model_summary` lists every function with its "
             "signature, and `get_program_snippet` shows the bodies. If a primitive or helper is already there (a `box`, "
             "a `sphere`, a fillet, ...), call it by its qualified name instead of re-implementing or wrapping it.\n"
@@ -190,6 +190,30 @@ namespace gladius::agent
     }
 
 
+    std::string ContextBuilder::roleCompletionGuidance(AgentRole role)
+    {
+        switch (role)
+        {
+        case AgentRole::Default:
+            return "Complete the overall design by calling finish_design when the geometry and checklist match the request.";
+        case AgentRole::Requirements:
+        case AgentRole::Decomposition:
+        case AgentRole::Concept:
+            return "Complete this phase by calling report_subtask when its gate passes; the orchestrator owns finish_design.";
+        case AgentRole::Component:
+            return "Complete this component by calling report_component; the orchestrator owns finish_design.";
+        case AgentRole::Librarian:
+            return "Complete this phase by calling report_library_selection; the orchestrator owns finish_design.";
+        case AgentRole::ProductOwner:
+            return "Complete this review by calling report_iteration_decision; the orchestrator owns finish_design.";
+        case AgentRole::Review:
+            return "Complete this review with a final PASS or REDO verdict; do not call finish_design.";
+        case AgentRole::Integrator:
+            return "Complete integration by calling validate_program_snippet, committing the edit with commit_edit, and stopping; do not call finish_design.";
+        }
+        return "Complete the current role using its existing completion tool or verdict.";
+    }
+
     std::string ContextBuilder::defaultSystemPrompt(RolePrompt const & prompt)
     {
         if (prompt.role == AgentRole::Default)
@@ -199,8 +223,8 @@ namespace gladius::agent
 
         std::string out = "You are one specialised agent inside the Gladius Native Design Agent pipeline.\n"
                           "The orchestrator owns the overall design, the schedule, and the final finish_design call.\n"
-                          "Never call finish_design, never restate the whole design task, and stop as soon as your own\n"
-                          "sub-task is answered. Work only on the state given in CURRENT STATE.\n\n";
+                          "Complete only your own sub-task and stop as soon as it is answered. Work only on the state\n"
+                          "given in CURRENT STATE.\n\n";
 
         switch (prompt.role)
         {
@@ -405,10 +429,10 @@ namespace gladius::agent
                    "  from the envelope to preview_component so probes are not clipped.\n"
                    "- Report what you produced against each requirement and stop. Do not touch "
                    "other nodes.\n"
-                   "- The language is an expression subset: typed assignments (`float name = ...;`, "
-                   "`vec3 name = ...;`) and `return` only — no if/for/while control flow, no "
-                   "braces. Express repetition with mod() or finiteRepetition(), conditionals with "
-                   "min/max/clamp, and split complex shapes into helper functions.\n";
+                   "- The language uses typed assignments (`float name = ...;`, `vec3 name = ...;`) "
+                   "and `return`. Do not use for/while loops or recursion; express repetition with "
+                   "mod() or finiteRepetition(). Conditionals require fully braced if/else blocks; "
+                   "split complex shapes into helper functions.\n";
             break;
         case AgentRole::ProductOwner:
             out += "ROLE - PRODUCT OWNER (SCRUM):\n"
@@ -524,6 +548,7 @@ namespace gladius::agent
         {
             out += kSnippetRules;
         }
+        out += "\nCOMPLETION: " + roleCompletionGuidance(prompt.role) + "\n";
         return out;
     }
 
@@ -688,7 +713,8 @@ namespace gladius::agent
                    "requirements or acceptance criteria or override the original request. When a "
                    "material detail is unspecified, do not invent a target; implement only what the "
                    "request supports and state any necessary unresolved assumption. Execute the "
-                   "required steps and call finish_design when the stated intent is met.\n";
+                   "required steps and use the completion mechanism for your role: ";
+            sys << roleCompletionGuidance(m_role) << "\n";
         }
         if (snapshot.isIncremental)
         {
@@ -699,39 +725,59 @@ namespace gladius::agent
         if (!snapshot.supportsVision)
         {
             sys << "\nNO-VISION MODE (overrides any visual-inspection instruction above):\n"
-                   "The active model cannot see images. capture_viewport still renders for the user, but no "
-                   "image reaches you: it returns framing metadata only, so never treat it as visual proof "
-                   "and request it at most once per run.\n"
-                   "Verify with numbers instead: inspect_plane_intersection with mode \"distance_field\" "
-                   "(filled area mm^2, contour length mm, perimeter-to-area ratio), measure_thickness, "
-                   "get_model_summary, domain bounds, interface contracts and manufacturing gates. A "
-                   "cross-section is the only way to see walls, bores, channels and lattice internals.\n"
-                   "Never create checklist entries of kind \"visual\": without a vision judge they can never "
-                   "be checked and they block finish_design. Express each acceptance criterion as a "
-                   "measurable gate instead: \"plane_intersection\" with a specification and at least one "
-                   "threshold, \"dimensions\" with dimensionsMm for a target size, \"geometry\", "
-                   "\"domain_bounds\" (the geometry reaches but does not touch the evaluation-domain "
-                   "boundary, i.e. is not clipped), \"interface\", \"manufacturing\" or "
-                   "\"renderability\".\n"
-                   "Probes (get_bounding_box, plane specs) measure world coordinates: center a part at "
-                   "the origin by placing it with the origin-centered primitive, not by offsetting "
-                   "the probe or specification.\n"
-                   "Reference images cannot be seen: ask the user for a textual description or dimensions "
-                   "with ask_user and record them with add_requirement. Never claim reference-image "
-                   "fidelity.\n"
-                   "For an inherently aesthetic criterion that cannot be measured, add a \"user\" checklist "
-                   "entry and close it only through ask_user (explicit sign-off), never by checking it "
-                   "yourself.\n";
+                   "The active model cannot see images. Never claim visual proof or reference-image "
+                   "fidelity.\n";
+            if (m_role == AgentRole::Default || m_role == AgentRole::Component
+                || m_role == AgentRole::Review)
+            {
+                sys << "Verify with numbers instead: inspect_plane_intersection with mode \"distance_field\" "
+                       "(filled area mm^2, contour length mm, perimeter-to-area ratio), measure_thickness, "
+                       "get_model_summary, domain bounds, interface contracts and manufacturing gates. A "
+                       "cross-section is the only way to see walls, bores, channels and lattice internals.\n"
+                       "Probes (get_bounding_box, plane specs) measure world coordinates: center a part at "
+                       "the origin by placing it with the origin-centered primitive, not by offsetting "
+                       "the probe or specification.\n";
+            }
+            else if (m_role == AgentRole::Integrator)
+            {
+                sys << "Verify the integration with get_model_summary, get_program_snippet, and "
+                       "validate_program_snippet before commit_edit.\n";
+            }
+            if (m_role == AgentRole::Default || m_role == AgentRole::Requirements)
+            {
+                sys << "Never create checklist entries of kind \"visual\": without a vision judge they can "
+                       "never be checked. Express each acceptance criterion as a measurable gate instead: "
+                       "\"plane_intersection\" with a specification and at least one threshold, "
+                       "\"dimensions\" with dimensionsMm for a target size, \"geometry\", "
+                       "\"domain_bounds\" (the geometry reaches but does not touch the evaluation-domain "
+                       "boundary, i.e. is not clipped), \"interface\", \"manufacturing\" or "
+                       "\"renderability\".\n";
+            }
+            if (m_role == AgentRole::Default || m_role == AgentRole::Requirements)
+            {
+                sys << "Reference images cannot be seen: ask the user for a textual description or "
+                       "dimensions with ask_user when interaction is allowed, and record them with "
+                       "add_requirement when that tool is available. For an inherently aesthetic criterion "
+                       "that cannot be measured, use a \"user\" checklist entry and close it only through "
+                       "an explicit user sign-off, never by checking it yourself.\n";
+            }
         }
         // Skills are fixed for the whole run: paying them once in the system prompt is cheaper than
         // repeating them in every live-context message.
-        if (!m_geometryToolSurface && snapshot.scopeNodeId.empty()
-            && !snapshot.availableSkillsSummary.empty())
+        if (m_skillLoadingAvailable && !m_availableSkillsSummary.empty())
         {
             appendSection(sys, "Available skills (use load_skill to read detailed guidance)",
-                          snapshot.availableSkillsSummary);
+                          m_availableSkillsSummary);
         }
         return sys.str();
+    }
+
+    void ContextBuilder::setAvailableSkills(tools::ToolRegistry const & registry,
+                                            SkillLoader const & skills)
+    {
+        m_skillLoadingAvailable = registry.hasTool("list_skills") && registry.hasTool("load_skill");
+        m_availableSkillsSummary = m_skillLoadingAvailable ? skills.summarizeForPrompt(registry)
+                                                            : std::string{};
     }
 
     std::string ContextBuilder::buildLiveContext(DesignContextSnapshot const & snapshot,
@@ -803,12 +849,12 @@ namespace gladius::agent
                  << capSection(snapshot.libraryCandidatesSummary, 1000, "search_library_items");
         }
 
-        if (snapshot.isFollowUpRequest && !scoped)
+        if (snapshot.isFollowUpRequest && !scoped && m_role == AgentRole::Default)
         {
             live << "FOLLOW-UP REQUEST ON A FINISHED DESIGN:\n"
                     "A previous design was already completed and validated. The user's newest message "
                     "is a new request that has NOT been considered yet. Do NOT assume the work is done "
-                    "and do NOT call finish_design before addressing it: extend the requirements with "
+                    "or call finish_design before addressing it: extend the requirements with "
                     "add_requirement for the new wish, revise the plan (todos), variants and "
                     "configuration, apply the model edits, inspect with capture_viewport, and only then "
                     "call finish_design.\n";

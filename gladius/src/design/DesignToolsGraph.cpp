@@ -256,10 +256,7 @@ namespace gladius::design::detail
            "The orchestrator treats a run without this report as failed work.",
            {{"type", "object"},
             {"required", {"summary"}},
-            {"properties",
-             {{"summary", {{"type", "string"}}},
-              {"completed", {{"type", "array"}, {"items", {{"type", "string"}}}}},
-              {"blocked", {{"type", "array"}, {"items", {{"type", "string"}}}}}}}},
+            {"properties", {{"summary", {{"type", "string"}}}}}},
            tools::ToolPolicy::ReadOnly},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
           {

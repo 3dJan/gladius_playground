@@ -1,5 +1,7 @@
 #include "SkillLoader.h"
 
+#include <algorithm>
+#include <iterator>
 #include <sstream>
 
 namespace gladius::agent
@@ -52,18 +54,20 @@ namespace gladius::agent
            "- Copy-paste variants: one parameterized function called with different args, not three near-identical functions.\n"
            "- Hand-placed duplicates: use `operations/polar_repetition` or `operations/symmetryX|Y|Z` for radial/mirrored arrays.\n"
            "- Deep min/max chains: import `csg/smooth_union` instead of writing polynomial blends inline.\n"
-           "- Volumetric noise in the shape channel: use it for color or a custom property, not `shape`.\n"});
+           "- Volumetric noise in the shape channel: use it for color or a custom property, not `shape`.\n",
+           {"get_model_summary", "get_program_snippet", "set_program_snippet"}});
 
         registerSkill(
           {"library-reuse",
            "How to inventory required parts/functions, search the Gladius library, and import reusable items.",
            "# Library Reuse Workflow\n"
-           "1. Call `add_function` to list every required part/feature before writing geometry.\n"
+           "1. List every required part or feature from the current design plan or task context.\n"
            "2. For each item, call `search_library_items` with one keyword at a time (the part or feature name). It returns ranked, compact, paged hits.\n"
            "3. Call `get_library_item(category, name)` only for a hit you are considering; it returns the full description, tags and function names.\n"
            "4. Decide explicitly: REUSE from library (`import_library_item`) or CREATE new.\n"
-           "5. Call `import_library_item(category, name)` to merge reusable functions into the active document, then inspect the returned function signature and call it from `main` in `set_program_snippet`.\n"
-           "6. Never page through the whole library: search, inspect one candidate, import or move on.\n"});
+           "5. Call `import_library_item(category, name)` to merge reusable functions into the active document. When geometry authoring is available, inspect the returned signature with `get_program_snippet` before calling the function.\n"
+           "6. Never page through the whole library: search, inspect one candidate, import or move on.\n",
+           {"get_library_item", "import_library_item", "search_library_items"}});
 
         registerSkill(
           {"morphological-design",
@@ -73,7 +77,16 @@ namespace gladius::agent
            "2. Decompose into functions/components with `add_function`.\n"
            "3. Propose 2-3 solution principles per key function with `create_variant` at `envelope` fidelity first.\n"
            "4. Combine compatible variants into configurations (`create_configuration`, `activate_configuration`).\n"
-           "5. Freeze finalized components (`freeze_component`), refine geometry with `set_program_snippet`, verify with `capture_viewport`, and call `finish_design`.\n"});
+           "5. Freeze finalized components (`freeze_component`), refine geometry with `set_program_snippet`, verify with `capture_viewport`, and call `finish_design`.\n",
+           {"activate_configuration",
+            "add_function",
+            "add_requirement",
+            "capture_viewport",
+            "create_configuration",
+            "create_variant",
+            "finish_design",
+            "freeze_component",
+            "set_program_snippet"}});
     }
 
     void SkillLoader::registerSkill(SkillInfo skill)
@@ -101,19 +114,54 @@ namespace gladius::agent
         return std::nullopt;
     }
 
+    std::optional<SkillInfo>
+    SkillLoader::findSkill(std::string const & name, tools::ToolRegistry const & registry) const
+    {
+        for (auto const & skill : availableSkills(registry))
+        {
+            if (skill.name == name)
+            {
+                return skill;
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::vector<SkillInfo> SkillLoader::availableSkills(tools::ToolRegistry const & registry) const
+    {
+        std::vector<SkillInfo> available;
+        std::copy_if(m_skills.begin(), m_skills.end(), std::back_inserter(available), [&](SkillInfo const & skill) {
+            return std::all_of(skill.requiredTools.begin(),
+                               skill.requiredTools.end(),
+                               [&](std::string const & tool) { return registry.hasTool(tool); });
+        });
+        return available;
+    }
+
     std::string SkillLoader::summarizeForPrompt() const
     {
-        if (m_skills.empty())
-        {
-            return {};
-        }
         std::ostringstream out;
-        for (auto const & s : m_skills)
+        for (auto const & skill : m_skills)
         {
-            out << "- " << s.name;
-            if (!s.description.empty())
+            out << "- " << skill.name;
+            if (!skill.description.empty())
             {
-                out << ": " << s.description;
+                out << ": " << skill.description;
+            }
+            out << "\n";
+        }
+        return out.str();
+    }
+
+    std::string SkillLoader::summarizeForPrompt(tools::ToolRegistry const & registry) const
+    {
+        std::ostringstream out;
+        for (auto const & skill : availableSkills(registry))
+        {
+            out << "- " << skill.name;
+            if (!skill.description.empty())
+            {
+                out << ": " << skill.description;
             }
             out << "\n";
         }

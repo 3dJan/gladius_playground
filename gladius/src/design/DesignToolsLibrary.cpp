@@ -22,50 +22,6 @@ namespace gladius::design::detail
     void registerDesignLibraryTools(tools::ToolRegistry & registry, DesignToolContext & ctx)
     {
         registry.registerSyncTool(
-          {"list_skills",
-           "List available built-in Gladius design skills.",
-           {{"type", "object"}, {"properties", nlohmann::json::object()}},
-           tools::ToolPolicy::ReadOnly},
-          [&ctx](nlohmann::json const &) -> nlohmann::json
-          {
-              if (!ctx.skills)
-              {
-                  return {{"success", true}, {"skills", nlohmann::json::array()}};
-              }
-              nlohmann::json arr = nlohmann::json::array();
-              for (auto const & s : ctx.skills->skills())
-              {
-                  arr.push_back({{"name", s.name}, {"description", s.description}});
-              }
-              return {{"success", true}, {"skills", std::move(arr)}};
-          });
-
-        registry.registerSyncTool(
-          {"load_skill",
-           "Load detailed instructions for a built-in Gladius design skill by name.",
-           {{"type", "object"},
-            {"required", {"name"}},
-            {"properties", {{"name", {{"type", "string"}}}}}},
-           tools::ToolPolicy::ReadOnly},
-          [&ctx](nlohmann::json const & args) -> nlohmann::json
-          {
-              if (!ctx.skills)
-              {
-                  return {{"success", false}, {"error", "Skills registry unavailable"}};
-              }
-              std::string const name = args.value("name", "");
-              auto const skill = ctx.skills->findSkill(name);
-              if (!skill.has_value())
-              {
-                  return {{"success", false}, {"error", "Unknown skill: " + name}};
-              }
-              return {{"success", true},
-                      {"name", skill->name},
-                      {"description", skill->description},
-                      {"content", skill->content}};
-          });
-
-        registry.registerSyncTool(
           {"search_library_items",
            "Search the Gladius 3MF library by keyword, category, and page. Returns compact ranked "
            "hits; use get_library_item for details and import_library_item to use one.",
@@ -566,4 +522,48 @@ namespace gladius::design::detail
               return {{"success", true}, {"count", items.size()}, {"entries", std::move(items)}};
           });
     }
+
+    void registerDesignSkillTools(tools::ToolRegistry & registry,
+                                  std::vector<agent::SkillInfo> skills)
+    {
+        registry.registerSyncTool(
+          {"list_skills",
+           "List skills whose required tools are available in this run.",
+           {{"type", "object"}, {"properties", nlohmann::json::object()}},
+           tools::ToolPolicy::ReadOnly},
+          [skills](nlohmann::json const &) -> nlohmann::json
+          {
+              nlohmann::json arr = nlohmann::json::array();
+              for (auto const & skill : skills)
+              {
+                  arr.push_back({{"name", skill.name}, {"description", skill.description}});
+              }
+              return {{"success", true}, {"skills", std::move(arr)}};
+          });
+
+        registry.registerSyncTool(
+          {"load_skill",
+           "Load detailed instructions for an available design skill by name.",
+           {{"type", "object"},
+            {"required", {"name"}},
+            {"properties", {{"name", {{"type", "string"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [skills](nlohmann::json const & args) -> nlohmann::json
+          {
+              std::string const name = args.value("name", "");
+              auto const it = std::find_if(
+                skills.begin(),
+                skills.end(),
+                [&](agent::SkillInfo const & skill) { return skill.name == name; });
+              if (it == skills.end())
+              {
+                  return {{"success", false}, {"error", "Unknown or unavailable skill: " + name}};
+              }
+              return {{"success", true},
+                      {"name", it->name},
+                      {"description", it->description},
+                      {"content", it->content}};
+          });
+    }
+
 } // namespace gladius::design::detail

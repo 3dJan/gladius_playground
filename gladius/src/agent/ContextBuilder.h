@@ -2,6 +2,7 @@
 
 #include "Conversation.h"
 #include "PermissionPolicy.h"
+#include "SkillLoader.h"
 #include "providers/IAiProvider.h"
 #include "../tools/ToolRegistry.h"
 
@@ -34,7 +35,6 @@ namespace gladius::agent
         std::string activeConfigurationSummary;
         std::string manufacturingConstraints;
         std::string relevantCatalogueSummary;
-        std::string availableSkillsSummary;
         std::string validationSummary;
         std::string todoSummary;
         /// @brief Checklist entries owned by the scoped node only (acceptance criteria for it)
@@ -196,6 +196,9 @@ namespace gladius::agent
         /// @brief Legacy overload: Default role, optional geometry-only tool surface
         [[nodiscard]] static std::string defaultSystemPrompt(bool geometryToolSurface = false);
 
+        /// @brief Completion instruction for the active role, shared by prompts and retry guidance
+        [[nodiscard]] static std::string roleCompletionGuidance(AgentRole role);
+
         /// @brief History budget used for image and tool-result retention
         void setContextPolicy(ContextPolicy policy) noexcept
         {
@@ -252,6 +255,10 @@ namespace gladius::agent
             return m_role;
         }
 
+        /// @brief Fix the skills advertised for this run from its final tool registry
+        void setAvailableSkills(tools::ToolRegistry const & registry,
+                                SkillLoader const & skills);
+
       private:
         [[nodiscard]] std::string buildStaticSystemPrompt(DesignContextSnapshot const & snapshot,
                                                           PrivacySettings const & privacy) const;
@@ -271,5 +278,7 @@ namespace gladius::agent
         bool m_geometryToolSurface = false;
         AgentRole m_role = AgentRole::Default;
         std::string m_summary;
+        std::string m_availableSkillsSummary;
+        bool m_skillLoadingAvailable = false;
     };
 } // namespace gladius::agent

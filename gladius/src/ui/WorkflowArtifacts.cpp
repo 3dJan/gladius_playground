@@ -223,7 +223,7 @@ namespace gladius::ui
             }
             else
             {
-                m_graph->updateRequirement(requirement.id, descBuf, catBuf, mandatory, true);
+                m_graph->updateRequirement(requirement.id, descBuf, catBuf, mandatory, true, false);
             }
         }
         if (removed)
@@ -310,7 +310,7 @@ namespace gladius::ui
             else
             {
                 std::string const newId = m_graph->addRequirement(
-                  m_newRequirementBuf, m_newRequirementCategoryBuf, m_newRequirementMandatory);
+                  m_newRequirementBuf, m_newRequirementCategoryBuf, m_newRequirementMandatory, false);
                 m_graph->recordUserAddedRequirement(newId);
             }
             m_newRequirementBuf[0] = '\0';

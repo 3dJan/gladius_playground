@@ -109,7 +109,8 @@ namespace gladius::design
                                         std::string description,
                                         std::string category,
                                         bool mandatory,
-                                        bool trackUserChange)
+                                        bool trackUserChange,
+                                        std::optional<bool> derivedByAi)
     {
         auto it = std::find_if(m_requirements.begin(), m_requirements.end(), [&](Requirement const & r) {
             return r.id == id;
@@ -125,6 +126,10 @@ namespace gladius::design
         it->description = std::move(description);
         it->category = std::move(category);
         it->mandatory = mandatory;
+        if (derivedByAi.has_value())
+        {
+            it->derivedByAi = *derivedByAi;
+        }
 
         if (trackUserChange
             && (prevDesc != it->description || prevCat != it->category || prevMand != it->mandatory))

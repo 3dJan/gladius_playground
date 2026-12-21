@@ -399,8 +399,12 @@ namespace gladius::design::detail
     /// @brief Register document, transaction, checkpoint, and program snippet tools
     void registerDesignModelTools(tools::ToolRegistry & registry, DesignToolContext & ctx);
 
-    /// @brief Register skill, library, and engineering catalogue tools
+    /// @brief Register library and engineering catalogue tools
     void registerDesignLibraryTools(tools::ToolRegistry & registry, DesignToolContext & ctx);
+
+    /// @brief Register skill discovery over an immutable, capability-filtered skill list
+    void registerDesignSkillTools(tools::ToolRegistry & registry,
+                                  std::vector<agent::SkillInfo> skills);
 
     /// @brief Register todo planning and persistent knowledge tools
     void registerDesignPlanningTools(tools::ToolRegistry & registry, DesignToolContext & ctx);

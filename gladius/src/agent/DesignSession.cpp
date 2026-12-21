@@ -739,6 +739,10 @@ namespace gladius::agent
         ContextBuilder contextBuilder;
         contextBuilder.setRole(role);
         contextBuilder.setGeometryToolSurface(false);
+        if (m_ctx.skills != nullptr)
+        {
+            contextBuilder.setAvailableSkills(registry, *m_ctx.skills);
+        }
 
         Conversation localConversation;
         Conversation & conversation =
@@ -807,10 +811,6 @@ namespace gladius::agent
                   }
                   snap.designGraphSummary = m_graph.summarize();
                   snap.todoSummary = m_todos.summarize();
-                  if (m_ctx.skills)
-                  {
-                      snap.availableSkillsSummary = m_ctx.skills->summarizeForPrompt();
-                  }
                   return snap;
               },
             .traceRecorder = trace,
@@ -905,6 +905,10 @@ namespace gladius::agent
         ContextBuilder contextBuilder;
         contextBuilder.setRole(AgentRole::Concept);
         contextBuilder.setGeometryToolSurface(false);
+        if (m_ctx.skills != nullptr)
+        {
+            contextBuilder.setAvailableSkills(registry, *m_ctx.skills);
+        }
         conversation.appendUserText(prompt.str());
 
         m_ctx.subtaskReports = 0;
@@ -1248,6 +1252,10 @@ namespace gladius::agent
             ContextBuilder contextBuilder;
             contextBuilder.setRole(AgentRole::Default);
             contextBuilder.setGeometryToolSurface(true);
+            if (m_ctx.skills != nullptr)
+            {
+                contextBuilder.setAvailableSkills(registry, *m_ctx.skills);
+            }
             {
                 ContextPolicy devPolicy = contextBuilder.contextPolicy();
                 devPolicy.maxImagesInHistory = 2;
@@ -1391,10 +1399,6 @@ namespace gladius::agent
                                   << " completion tokens so far). The verdict is memoised while the "
                                      "model is unchanged, so re-checking after an edit is what costs.";
                           snap.visualReviewSummary = reviews.str();
-                      }
-                      if (m_ctx.skills)
-                      {
-                          snap.availableSkillsSummary = m_ctx.skills->summarizeForPrompt();
                       }
                       if (m_targetDocument != nullptr)
                       {
@@ -1720,6 +1724,10 @@ namespace gladius::agent
                         ContextBuilder repairBuilder;
                         repairBuilder.setRole(AgentRole::Default);
                         repairBuilder.setGeometryToolSurface(false);
+                        if (m_ctx.skills != nullptr)
+                        {
+                            repairBuilder.setAvailableSkills(fullRegistry, *m_ctx.skills);
+                        }
                         AgentEventQueue localEvents;
                         AgentEventQueue & repairEvents = m_eventQueue != nullptr
                                                            ? *m_eventQueue
