@@ -278,6 +278,7 @@ namespace gladius::ui
         // Wire up export state to dialogs and editors that need it
     #if defined(GLADIUS_ENABLE_OPENCL) || defined(GLADIUS_ENABLE_WEBGPU)
         m_meshExporterDialog.setExportState(&m_exportState);
+        m_viewportImageExportDialog.setExportState(&m_exportState);
     #endif
         m_modelEditor.setExportState(&m_exportState);
 
@@ -1708,6 +1709,13 @@ namespace gladius::ui
                     renderExportOverlay();
 
                     meshExportDialog();
+#if defined(GLADIUS_ENABLE_OPENCL) || defined(GLADIUS_ENABLE_WEBGPU)
+                    if (m_viewportImageExportDialog.isBusy())
+                    {
+                        m_mainView.startAnimationMode();
+                    }
+                    m_viewportImageExportDialog.render(m_doc, m_renderWindow, m_runtime.get());
+#endif
                     cliExportDialog();
                 }
 
@@ -2416,7 +2424,12 @@ namespace gladius::ui
         }
 
         // Disable export menu items if an asynchronous file dialog is active.
-        bool const dialogActive = m_asyncFileDialog.isActive();
+        bool dialogActive = m_asyncFileDialog.isActive();
+
+    #if defined(GLADIUS_ENABLE_OPENCL) || defined(GLADIUS_ENABLE_WEBGPU)
+        dialogActive = dialogActive || m_meshExporterDialog.isVisible() ||
+                       m_viewportImageExportDialog.isVisible();
+    #endif
 
     #if defined(GLADIUS_ENABLE_OPENCL)
         bool const openCLSelected =
@@ -2516,6 +2529,11 @@ namespace gladius::ui
                       sourceFilename.parent_path() / (stem.string() + ".model.3mf");
                 }
                 m_meshExporterDialog.show(std::move(suggestedFilename));
+            }
+            if (ImGui::MenuItem("Viewport Image..."))
+            {
+                closeMenu();
+                m_viewportImageExportDialog.show("viewport.png");
             }
             ImGui::EndDisabled();
         }

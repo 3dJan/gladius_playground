@@ -55,6 +55,17 @@ namespace gladius::ui::async_rendering
         }
     }
 
+    std::optional<compute::RenderRequest>
+    NeutralRenderScheduler::createRequest(RenderTaskRequest const & task) const
+    {
+        auto request = m_requestFactory(task);
+        if (!request.has_value() || !request->isValid())
+        {
+            return std::nullopt;
+        }
+        return request;
+    }
+
     bool NeutralRenderScheduler::submit(RenderTaskRequest const & task, compute::IComputeRenderer & renderer)
     {
         if (!isSupportedDisplayTask(task.type) || !renderer.isAvailable() ||

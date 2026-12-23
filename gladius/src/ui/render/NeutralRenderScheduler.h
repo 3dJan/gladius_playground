@@ -79,6 +79,8 @@ namespace gladius::ui::async_rendering
 
         explicit NeutralRenderScheduler(RequestFactory requestFactory);
 
+        [[nodiscard]] std::optional<compute::RenderRequest>
+        createRequest(RenderTaskRequest const & task) const;
         [[nodiscard]] bool submit(RenderTaskRequest const & task, compute::IComputeRenderer & renderer);
         [[nodiscard]] bool submit(RenderTaskRequest const & task,
                  compute::IComputeRenderer & renderer,

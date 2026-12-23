@@ -167,6 +167,10 @@ namespace gladius::ui
         /// an export is in progress to avoid GPU contention.
         void setExportState(ExportState const * exportState);
 
+        /// @brief Capture the current camera and rendering settings for an image export.
+        [[nodiscard]] std::optional<compute::RenderRequest>
+        createViewportExportRequest(std::uint32_t width, std::uint32_t height);
+
         /// @brief Snapshot of high-quality progressive render progress for status display.
         struct HqProgressiveRenderProgress
         {
