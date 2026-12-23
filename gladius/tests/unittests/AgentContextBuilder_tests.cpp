@@ -700,28 +700,46 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_NE(reviewPrompt.find("activePreviewTarget"), std::string::npos);
     }
 
-    TEST(ContextBuilder, RolePrompts_AreDistinctAndNeverOwnFinishDesign)
+    TEST(ContextBuilder, RolePrompts_AreDistinctAndNameTheirCompletionMechanism)
     {
+        using gladius::agent::AgentRole;
+        using gladius::agent::RolePrompt;
+
         // Arrange / Act
         std::vector<std::string> prompts;
-        for (auto const role : {gladius::agent::AgentRole::Requirements,
-                                gladius::agent::AgentRole::Decomposition,
-                                gladius::agent::AgentRole::Component,
-                                gladius::agent::AgentRole::Review})
+        for (auto const role : {AgentRole::Requirements,
+                                AgentRole::Decomposition,
+                                AgentRole::Component,
+                                AgentRole::Review})
         {
-            prompts.push_back(ContextBuilder::defaultSystemPrompt(gladius::agent::RolePrompt{role, false}));
+            prompts.push_back(ContextBuilder::defaultSystemPrompt(RolePrompt{role, false}));
         }
 
-        // Assert: one prompt per role, and only the orchestrator may complete the design
+        // Assert: one prompt per role, with no contradictory instruction to call the orchestrator's tool
         for (std::size_t i = 0; i < prompts.size(); ++i)
         {
-            EXPECT_NE(prompts[i].find("finish_design"), std::string::npos) << "role must be told not to finish";
-            EXPECT_NE(prompts[i].find("Never call finish_design"), std::string::npos);
+            EXPECT_EQ(prompts[i].find("Never call finish_design"), std::string::npos);
+            EXPECT_EQ(prompts[i].find("get_function_snippet"), std::string::npos);
             for (std::size_t j = i + 1; j < prompts.size(); ++j)
             {
                 EXPECT_NE(prompts[i], prompts[j]);
             }
         }
+        EXPECT_NE(ContextBuilder::roleCompletionGuidance(AgentRole::Requirements).find("report_subtask"),
+                  std::string::npos);
+        EXPECT_NE(ContextBuilder::roleCompletionGuidance(AgentRole::Decomposition).find("report_subtask"),
+                  std::string::npos);
+        EXPECT_NE(ContextBuilder::roleCompletionGuidance(AgentRole::Component).find("report_component"),
+                  std::string::npos);
+        EXPECT_NE(ContextBuilder::roleCompletionGuidance(AgentRole::Review).find("PASS"), std::string::npos);
+        EXPECT_NE(ContextBuilder::roleCompletionGuidance(AgentRole::Librarian)
+                    .find("report_library_selection"),
+                  std::string::npos);
+        EXPECT_NE(ContextBuilder::roleCompletionGuidance(AgentRole::ProductOwner)
+                    .find("report_iteration_decision"),
+                  std::string::npos);
+        EXPECT_NE(ContextBuilder::roleCompletionGuidance(AgentRole::Integrator).find("validate_program_snippet"),
+                  std::string::npos);
     }
 
     TEST(ContextBuilder, MaxContextTokens_PrunesOldestMessagesWithinBudget)
@@ -1117,16 +1135,51 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         conversation.appendUserText("Design a bracket.");
         ToolRegistry registry;
         PrivacySettings privacy;
-        DesignContextSnapshot snap;
-        snap.availableSkillsSummary = "- sdf-modeling: snippet syntax\n";
+        gladius::agent::SkillLoader skills;
+        skills.registerSkill({"test-skill", "test guidance", "details", {"get_model_summary"}});
+        auto const registerTool = [&registry](char const * const name)
+        {
+            registry.registerSyncTool(
+              {name,
+               "test tool",
+               {{"type", "object"}, {"properties", nlohmann::json::object()}},
+               gladius::tools::ToolPolicy::ReadOnly},
+              [](nlohmann::json const &)
+              { return nlohmann::json{{"success", true}}; });
+        };
+        for (auto const * const name : {"get_model_summary", "list_skills", "load_skill"})
+        {
+            registerTool(name);
+        }
+        builder.setAvailableSkills(registry, skills);
 
         // Act
-        auto const request = builder.build(conversation, registry, privacy, snap);
+        auto const request = builder.build(conversation, registry, privacy, {});
         auto const live = liveContextText(request, request.messages.size() - 1);
 
         // Assert: skills are paid once in the cached system prompt, not in every live message
-        EXPECT_NE(request.systemPrompt.find("sdf-modeling"), std::string::npos);
-        EXPECT_EQ(live.find("sdf-modeling"), std::string::npos);
+        EXPECT_NE(request.systemPrompt.find("test-skill"), std::string::npos);
+        EXPECT_EQ(live.find("test-skill"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, SystemPrompt_OmitsSkillsWhenDiscoveryIsUnavailable)
+    {
+        // Arrange
+        ContextBuilder builder;
+        Conversation conversation;
+        conversation.appendUserText("Design a bracket.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        gladius::agent::SkillLoader skills;
+        skills.registerSkill({"test-skill", "test guidance", "details", {}});
+        builder.setAvailableSkills(registry, skills);
+
+        // Act
+        auto const request = builder.build(conversation, registry, privacy, {});
+
+        // Assert
+        EXPECT_EQ(request.systemPrompt.find("test-skill"), std::string::npos);
+        EXPECT_EQ(request.systemPrompt.find("Available skills"), std::string::npos);
     }
 
     TEST(ContextBuilder, ScopedRun_IncludesNamespacePrefixInCurrentState)

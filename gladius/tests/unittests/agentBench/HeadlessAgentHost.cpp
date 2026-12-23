@@ -350,6 +350,7 @@ namespace gladius::agent::bench
         m_toolCtx->libraryIndex = &m_libraryIndex;
         m_toolCtx->supportsVision = false;
         design::registerDesignTools(m_registry, *m_toolCtx, m_toolSurface);
+        m_contextBuilder.setAvailableSkills(m_registry, m_skills);
         m_policy.setAutonomy(agent::AutonomyLevel::WorkAutonomously);
         return {true, {}};
     }
@@ -669,7 +670,6 @@ namespace gladius::agent::bench
                   }
               }
               snap.designGraphSummary = m_graph.summarize();
-              snap.availableSkillsSummary = m_skills.summarizeForPrompt();
               snap.todoSummary = m_todos.summarize();
               snap.scopeNodeId = scopeNodeId;
               if (!snap.scopeNodeId.empty())

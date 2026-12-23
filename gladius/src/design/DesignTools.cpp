@@ -26,6 +26,8 @@ namespace gladius::design
                                                               "import_library_item",
                                                               "inspect_plane_intersection",
                                                               "remove_part",
+                                                              "list_skills",
+                                                              "load_skill",
                                                               "request_visual_review",
                                                               "search_library_items",
                                                               "set_preview_target",
@@ -49,7 +51,9 @@ namespace gladius::design
                                                                     "get_program_snippet",
                                                                     "import_library_item",
                                                                     "inspect_plane_intersection",
+                                                                    "list_skills",
                                                                     "list_todos",
+                                                                    "load_skill",
                                                                     "measure_thickness",
                                                                     "remove_part",
                                                                     "request_visual_review",
@@ -144,6 +148,8 @@ namespace gladius::design
                                                             "get_node",
                                                             "get_program_snippet",
                                                             "import_library_item",
+                                                            "list_skills",
+                                                            "load_skill",
                                                             "report_library_selection",
                                                             "search_library_items"};
 
@@ -195,6 +201,8 @@ namespace gladius::design
                                                              "get_model_summary",
                                                              "get_node",
                                                              "get_program_snippet",
+                                                             "list_skills",
+                                                             "load_skill",
                                                              "set_program_snippet",
                                                              "set_program_snippets",
                                                              "validate_program_snippet"};
@@ -242,6 +250,13 @@ namespace gladius::design
         detail::registerDesignPlanningTools(registry, ctx);
         detail::registerDesignValidationTools(registry, ctx);
 
+        // A tool the host cannot serve is worse than no tool: the agent spends turns on calls
+        // that always fail. Viewport capture needs a callback attached to this context.
+        if (!ctx.captureViewport)
+        {
+            (void) registry.unregisterTool("capture_viewport");
+        }
+
         if (!allowlist.empty())
         {
             std::vector<std::string> dropped;
@@ -262,11 +277,31 @@ namespace gladius::design
             }
         }
 
-        // A tool the host cannot serve is worse than no tool: the agent spends turns on calls
-        // that always fail. Viewport capture needs a callback attached to this context.
-        if (!ctx.captureViewport)
+        auto const allowlistHasTool = [&allowlist](char const * const name)
         {
-            (void) registry.unregisterTool("capture_viewport");
+            return allowlist.empty()
+                   || std::any_of(allowlist.begin(), allowlist.end(), [name](char const * const candidate)
+                                  { return std::string{candidate} == name; });
+        };
+        bool const allowsSkillDiscovery = ctx.skills != nullptr
+                                          && allowlistHasTool("list_skills")
+                                          && allowlistHasTool("load_skill");
+        if (!allowsSkillDiscovery)
+        {
+            (void) registry.unregisterTool("list_skills");
+            (void) registry.unregisterTool("load_skill");
+            return;
         }
+
+        // Filter against the final role surface before registering discovery. Adding discovery
+        // tools cannot change skill availability because none of the skills require them.
+        auto availableSkills = ctx.skills->availableSkills(registry);
+        if (availableSkills.empty())
+        {
+            (void) registry.unregisterTool("list_skills");
+            (void) registry.unregisterTool("load_skill");
+            return;
+        }
+        detail::registerDesignSkillTools(registry, std::move(availableSkills));
     }
 } // namespace gladius::design

@@ -392,8 +392,8 @@ namespace gladius::agent
                       + " used). You are in autonomous mode and have been granted a brief final "
                         "grace budget. Do NOT start new explorations or large refactors. "
                         "Immediately finalize your current work, run validation if needed, and "
-                        "call the completion tool (finish_design, report_component, or "
-                        "report_subtask).";
+                        "call the completion mechanism for this role: "
+                        + ContextBuilder::roleCompletionGuidance(m_contextBuilder.role());
                     m_result.error.clear();
                     co_return false;
                 }
@@ -888,8 +888,8 @@ namespace gladius::agent
                 co_await waitForRetry(m_limits.retry.delay, m_cancellation);
                 m_conversation.appendUserText(
                   "Your last reply was empty and contained no tool call. Continue now: issue the "
-                  "next tool calls as a single tool_use response, or call finish_design once the "
-                  "design is validated.");
+                  "next tool calls as a single tool_use response. When the current role is complete, "
+                  + ContextBuilder::roleCompletionGuidance(m_contextBuilder.role()));
                 co_return TurnOutcome::Retry;
             }
             m_result.error = isTruncatedStopReason(response.stopReason)
@@ -921,8 +921,9 @@ namespace gladius::agent
                            {{"turnIndex", m_result.modelTurns}, {"nudge", m_autonomousNudges}});
                 m_conversation.appendUserText(
                   std::string("The user is away in autonomous mode. Do not wait for user input or "
-                              "ask permission. Decide autonomously, execute the next tools, and "
-                              "call finish_design when validated.")
+                              "ask permission. Decide autonomously, execute the next tools, and use "
+                              "the completion mechanism for this role: ")
+                  + ContextBuilder::roleCompletionGuidance(m_contextBuilder.role())
                   + (cutOff ? std::string(TRUNCATION_GUIDANCE) : std::string()));
                 co_return TurnOutcome::Retry;
             }

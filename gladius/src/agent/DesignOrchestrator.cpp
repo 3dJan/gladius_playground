@@ -238,7 +238,7 @@ namespace gladius::agent
                 break;
             }
         }
-        m_graph.updateRequirement(requirementId, newDescription, std::move(category), mandatory, true);
+        m_graph.updateRequirement(requirementId, newDescription, std::move(category), mandatory, true, true);
 
         // Unfreeze every node that directly addresses this requirement, plus its dependents.
         std::set<std::string> affected;
@@ -762,6 +762,7 @@ namespace gladius::agent
                                      { return policy.evaluateTool(def, args); });
         ContextBuilder contextBuilder;
         contextBuilder.setRole(AgentRole::ProductOwner);
+        contextBuilder.setAvailableSkills(registry, skills);
         // With conversationReuse the owner's history spans iterations, so unbounded renders would
         // replay on every later turn. Four is one full review's worth of views, so pruning never
         // cuts into the evidence of the iteration being decided; older iterations go first.

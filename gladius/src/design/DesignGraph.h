@@ -68,10 +68,14 @@ namespace gladius::design
                                std::string description,
                                std::string category,
                                bool mandatory,
-                               bool trackUserChange = true);
+                               bool trackUserChange = true,
+                               /// @brief True for agent/orchestrator edits; false for direct user edits;
+                               ///        omitted preserves the existing provenance
+                               std::optional<bool> derivedByAi = std::nullopt);
 
         bool removeRequirement(std::string const & id, bool trackUserChange = true);
 
+        /// @brief Records a UI addition notification without changing requirement provenance
         void recordUserAddedRequirement(std::string const & id);
 
         /// @brief Re-open a design that already reached DesignPhase::Complete so a follow-up user

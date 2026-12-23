@@ -327,6 +327,7 @@ namespace gladius::ui
         m_toolCtx->onDesignStateChanged = [this]() { publishUiSnapshot(); };
         m_toolCtx->libraryIndex = &m_libraryIndex;
         design::registerDesignTools(m_registry, *m_toolCtx);
+        m_contextBuilder.setAvailableSkills(m_registry, m_skills);
     }
 
     AgentPanels::~AgentPanels()

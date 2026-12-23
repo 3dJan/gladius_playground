@@ -446,7 +446,6 @@ namespace gladius::ui
             snap.manufacturingConstraints +=
               "\nAdjust via set_manufacturing_rules (per graph) or the Manufacturing Rules panel.\n";
         }
-        snap.availableSkillsSummary = m_skills.summarizeForPrompt();
         snap.todoSummary = m_todos.summarize();
         snap.designPlanSummary = m_graph.plan().summarizeCard();
         publishUiSnapshot();

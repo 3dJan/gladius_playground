@@ -56,7 +56,7 @@ namespace gladius::design
             if (edit.kind == RequirementEdit::Kind::Add)
             {
                 view.push_back(
-                  Requirement{edit.id, edit.description, edit.category, edit.mandatory});
+                  Requirement{edit.id, edit.description, edit.category, edit.mandatory, false});
                 continue;
             }
             auto const it = std::find_if(view.begin(), view.end(), [&](Requirement const & r) {
@@ -74,6 +74,7 @@ namespace gladius::design
             it->description = edit.description;
             it->category = edit.category;
             it->mandatory = edit.mandatory;
+            it->derivedByAi = false;
         }
         return view;
     }
@@ -100,7 +101,7 @@ namespace gladius::design
             {
                 case RequirementEdit::Kind::Add: {
                     std::string const realId = graph.addRequirement(
-                      edit.description, edit.category, edit.mandatory);
+                      edit.description, edit.category, edit.mandatory, false);
                     graph.recordUserAddedRequirement(realId);
                     provisionalToReal[edit.id] = realId;
                     break;
@@ -110,7 +111,8 @@ namespace gladius::design
                                             edit.description,
                                             edit.category,
                                             edit.mandatory,
-                                            true);
+                                            true,
+                                            false);
                     break;
                 case RequirementEdit::Kind::Remove:
                     graph.removeRequirement(edit.id, true);
