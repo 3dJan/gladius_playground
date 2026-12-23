@@ -65,6 +65,7 @@ enum RenderingFlags
     RF_SHOW_FIELD = (1u << 2),
     RF_SHOW_STACK = (1u << 3),
     RF_SHOW_COORDINATE_SYSTEM = (1u << 4),
+    RF_SHOW_FINE_GRID = (1u << 11), // Overlay the fine grid on rendered surfaces
     RF_SKIP_BACKGROUND_RAYS = (1u << 5),  // Skip marching for rays provably missing scene bounds
     RF_FAST_SHADOW = (1u << 6),  // Coarse soft-shadow march (fewer taps) for low-quality paths
     RF_FAST_AO = (1u << 7),  // 4-tap ambient occlusion instead of 8-tap for low-quality paths

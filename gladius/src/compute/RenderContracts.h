@@ -20,6 +20,7 @@ namespace gladius::compute
     inline constexpr std::uint32_t RENDER_FLAG_SHOW_FIELD = 1u << 2u;
     inline constexpr std::uint32_t RENDER_FLAG_SHOW_STACK = 1u << 3u;
     inline constexpr std::uint32_t RENDER_FLAG_SHOW_COORDINATE_SYSTEM = 1u << 4u;
+    inline constexpr std::uint32_t RENDER_FLAG_SHOW_FINE_GRID = 1u << 11u;
     /// Coarse soft-shadow march (10 taps instead of 32); mirrors RF_FAST_SHADOW.
     inline constexpr std::uint32_t RENDER_FLAG_FAST_SHADOW = 1u << 6u;
     /// 4-tap ambient occlusion instead of 8-tap; mirrors RF_FAST_AO.
@@ -282,7 +283,7 @@ namespace gladius::compute
     {
         float timeSeconds{};
         float sliceHeight{};
-        std::uint32_t flags{RENDER_FLAG_ENABLE_TRANSLUCENCY};
+        std::uint32_t flags{RENDER_FLAG_ENABLE_TRANSLUCENCY | RENDER_FLAG_SHOW_FINE_GRID};
         RenderMode mode{RenderMode::FullModel};
         /// Compute workgroup tile shape for frame dispatch; 16x16 keeps the shipped behavior.
         WorkgroupShape workgroupShape{};

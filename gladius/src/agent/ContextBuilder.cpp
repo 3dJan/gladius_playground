@@ -672,7 +672,30 @@ namespace gladius::agent
             // The summary replaces the pruned prefix in place: opening request first, then the
             // folded memory, then the kept tail. Its bytes only change when a new prune chunk is
             // compacted, so the cached prefix survives between compaction events.
-            req.messages.insert(req.messages.begin() + 1,
+            //
+            // When pruning leaves a tool exchange at the front, inserting after the first message
+            // would put a user message between the assistant's tool calls and their results. Many
+            // providers reject that (or lose the tool_call_id match), so the summary goes in front
+            // of the exchange instead. It must also never land between results of one call group.
+            auto const hasToolCall = [](Message const & msg)
+            {
+                return std::any_of(
+                  msg.parts.begin(),
+                  msg.parts.end(),
+                  [](Content const & part) { return std::holds_alternative<ToolCall>(part); });
+            };
+            auto const hasToolResult = [](Message const & msg)
+            {
+                return std::any_of(
+                  msg.parts.begin(),
+                  msg.parts.end(),
+                  [](Content const & part) { return std::holds_alternative<ToolResult>(part); });
+            };
+            bool const canInsertAfterFirst = !hasToolCall(req.messages.front())
+                                             && (req.messages.size() < 2
+                                                 || !hasToolResult(req.messages[1]));
+            std::size_t const insertIndex = canInsertAfterFirst ? 1u : 0u;
+            req.messages.insert(req.messages.begin() + static_cast<std::ptrdiff_t>(insertIndex),
                                 Message{MessageRole::User,
                                         {TextContent{std::string{"## Summary of earlier conversation\n"}
                                                       + m_summary}}});

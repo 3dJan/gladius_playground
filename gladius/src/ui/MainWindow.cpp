@@ -278,6 +278,7 @@ namespace gladius::ui
         // Wire up export state to dialogs and editors that need it
     #if defined(GLADIUS_ENABLE_OPENCL) || defined(GLADIUS_ENABLE_WEBGPU)
         m_meshExporterDialog.setExportState(&m_exportState);
+        m_viewportImageExportDialog.setExportState(&m_exportState);
     #endif
         m_modelEditor.setExportState(&m_exportState);
 
@@ -1708,6 +1709,13 @@ namespace gladius::ui
                     renderExportOverlay();
 
                     meshExportDialog();
+#if defined(GLADIUS_ENABLE_OPENCL) || defined(GLADIUS_ENABLE_WEBGPU)
+                    if (m_viewportImageExportDialog.isBusy())
+                    {
+                        m_mainView.startAnimationMode();
+                    }
+                    m_viewportImageExportDialog.render(m_doc, m_renderWindow, m_runtime.get());
+#endif
                     cliExportDialog();
                 }
 
@@ -2416,7 +2424,12 @@ namespace gladius::ui
         }
 
         // Disable export menu items if an asynchronous file dialog is active.
-        bool const dialogActive = m_asyncFileDialog.isActive();
+        bool dialogActive = m_asyncFileDialog.isActive();
+
+    #if defined(GLADIUS_ENABLE_OPENCL) || defined(GLADIUS_ENABLE_WEBGPU)
+        dialogActive = dialogActive || m_meshExporterDialog.isVisible() ||
+                       m_viewportImageExportDialog.isVisible();
+    #endif
 
     #if defined(GLADIUS_ENABLE_OPENCL)
         bool const openCLSelected =
@@ -2516,6 +2529,11 @@ namespace gladius::ui
                       sourceFilename.parent_path() / (stem.string() + ".model.3mf");
                 }
                 m_meshExporterDialog.show(std::move(suggestedFilename));
+            }
+            if (ImGui::MenuItem("Viewport Image..."))
+            {
+                closeMenu();
+                m_viewportImageExportDialog.show("viewport.png");
             }
             ImGui::EndDisabled();
         }
@@ -5365,6 +5383,7 @@ namespace gladius::ui
                 renderJson["sdfVisEnabled"] = hasFlag(RF_SHOW_FIELD);
                 renderJson["showStack"] = hasFlag(RF_SHOW_STACK);
                 renderJson["showCoordinateSystem"] = hasFlag(RF_SHOW_COORDINATE_SYSTEM);
+                renderJson["fineGridEnabled"] = hasFlag(RF_SHOW_FINE_GRID);
                 renderJson["translucencyEnabled"] = hasFlag(RF_ENABLE_TRANSLUCENCY);
                 renderJson["ambientOcclusionEnabled"] = !hasFlag(RF_DISABLE_AO);
                 renderJson["shadowsEnabled"] = !hasFlag(RF_DISABLE_SHADOWS);
@@ -5624,6 +5643,8 @@ namespace gladius::ui
         applyFlag(RF_SHOW_COORDINATE_SYSTEM,
                   readBool("showCoordinateSystem",
                            (currentFlags & RF_SHOW_COORDINATE_SYSTEM) != 0u));
+        applyFlag(RF_SHOW_FINE_GRID,
+                  readBool("fineGridEnabled", (currentFlags & RF_SHOW_FINE_GRID) != 0u));
         applyFlag(RF_ENABLE_TRANSLUCENCY,
                   readBool("translucencyEnabled", (currentFlags & RF_ENABLE_TRANSLUCENCY) != 0u));
         auto const ambientOcclusionValue = renderJson.find("ambientOcclusionEnabled");

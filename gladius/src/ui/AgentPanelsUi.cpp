@@ -143,11 +143,14 @@ namespace gladius::ui
 
     void AgentPanels::render()
     {
+        // Event handling and the autonomous retry pump must run even while the panel is hidden
+        // or collapsed: an overnight run must not depend on the window being drawn to recover.
+        drainEvents();
+        maybeAutoRetryFailedRun();
         if (!m_visible)
         {
             return;
         }
-        drainEvents();
         renderWorkflowPanel();
         if (m_showSettings)
         {

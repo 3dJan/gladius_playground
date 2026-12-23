@@ -560,6 +560,7 @@ const RF_CUT_OFF_OBJECT: u32 = 2u;
 const RF_SHOW_FIELD: u32 = 4u;
 const RF_SHOW_STACK: u32 = 8u;
 const RF_SHOW_COORDINATE_SYSTEM: u32 = 16u;
+const RF_SHOW_FINE_GRID: u32 = 2048u;
 const RF_SKIP_BACKGROUND_RAYS: u32 = 32u;
 const RF_FAST_SHADOW: u32 = 64u;
 const RF_FAST_AO: u32 = 128u;
@@ -1114,12 +1115,15 @@ fn reflect_vector(in_vector: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
 fn shade_surface(position: vec3<f32>, ray_direction: vec3<f32>, base_color: vec3<f32>) -> vec3<f32> {
     let flags = frame.flags_mode_reserved.x;
     let normal = estimate_normal(position);
-    let grid_distance = 5.0f;
-    let grid_line_width = vec2<f32>(0.2f);
-    let grid_remainder = position.xy - grid_distance * trunc(position.xy / grid_distance);
-    let grid = grid_line_width - clamp(grid_remainder - grid_line_width, vec2<f32>(0.0), vec2<f32>(1.0));
-    let grid_highlight = smoothstep(0.1f, 1.0f, max(grid.x, grid.y));
-    var color = base_color + vec3<f32>(grid_highlight);
+    var color = base_color;
+    if ((flags & RF_SHOW_FINE_GRID) != 0u) {
+        let grid_distance = 5.0f;
+        let grid_line_width = vec2<f32>(0.2f);
+        let grid_remainder = position.xy - grid_distance * trunc(position.xy / grid_distance);
+        let grid = grid_line_width - clamp(grid_remainder - grid_line_width, vec2<f32>(0.0), vec2<f32>(1.0));
+        let grid_highlight = smoothstep(0.1f, 1.0f, max(grid.x, grid.y));
+        color += vec3<f32>(grid_highlight);
+    }
 
     let reflected = reflect_vector(ray_direction, normal);
     let occlusion = select(0.5f + 0.5f * normal.y,

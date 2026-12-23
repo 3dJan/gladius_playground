@@ -160,8 +160,6 @@ namespace gladius::ui
                         text +=
                           "\nMax output: " + std::to_string(meta.maxOutputTokens / 1000) + "k";
                     }
-                    text += "\nVision: ";
-                    text += meta.supportsVision ? "Yes" : "No";
                 }
                 else if (agent::isLocalEndpoint(prof.endpoint))
                 {
@@ -171,6 +169,8 @@ namespace gladius::ui
                 {
                     text += "\nPrice info not queried";
                 }
+                text += "\nVision: ";
+                text += agent::modelSupportsVision(prof, sel.model) ? "Yes" : "No";
                 if (!m_orchestratorSelection.model.empty() && sel == m_primarySelection)
                 {
                     text += "\nOrchestrator/Solver: " + m_orchestratorSelection.model;

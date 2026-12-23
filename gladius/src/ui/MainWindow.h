@@ -25,6 +25,7 @@
 #include "LogView.h"
 #if defined(GLADIUS_ENABLE_OPENCL) || defined(GLADIUS_ENABLE_WEBGPU)
 #include "MeshExportDialog.h"
+#include "ViewportImageExportDialog.h"
 #endif
 #include "ModelEditor.h"
 #include "Outline.h"
@@ -402,6 +403,7 @@ namespace gladius::ui
         ExportState m_exportState;
     #if defined(GLADIUS_ENABLE_OPENCL) || defined(GLADIUS_ENABLE_WEBGPU)
         MeshExportDialog m_meshExporterDialog;
+        ViewportImageExportDialog m_viewportImageExportDialog;
 #endif
     #if defined(GLADIUS_ENABLE_OPENCL)
         CliExportDialog m_cliExportDialog;

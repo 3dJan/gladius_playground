@@ -167,6 +167,10 @@ namespace gladius::ui
         /// an export is in progress to avoid GPU contention.
         void setExportState(ExportState const * exportState);
 
+        /// @brief Capture the current camera and rendering settings for an image export.
+        [[nodiscard]] std::optional<compute::RenderRequest>
+        createViewportExportRequest(std::uint32_t width, std::uint32_t height);
+
         /// @brief Snapshot of high-quality progressive render progress for status display.
         struct HqProgressiveRenderProgress
         {
@@ -724,7 +728,8 @@ namespace gladius::ui
         /// (specs/031-webgpu-raymarch-performance) show wider shapes are a net slowdown
         /// on the low-quality path and within the noise band on the high-quality path.
         compute::RenderSettingsSnapshot m_neutralRenderSettings{
-          .flags = RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM | RF_ENABLE_TRANSLUCENCY,
+          .flags = RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM | RF_SHOW_FINE_GRID |
+                   RF_ENABLE_TRANSLUCENCY,
           .normalOffset = 0.0001f,
           .maxRaySteps = compute::DEFAULT_RAY_STEPS,
           .previewMaxRaySteps = compute::DEFAULT_PREVIEW_RAY_STEPS,

@@ -18,6 +18,8 @@ namespace gladius::agent
         std::vector<ModelMetadata> metadata;
         /// @brief Raw provider text, kept for diagnostics
         std::string error;
+        /// @brief Non-fatal warning when model-list protocols could not determine vision capability
+        std::string visionCapabilityWarning;
         /// @brief The same failure in terms the user can act on
         ProviderError errorInfo;
     };

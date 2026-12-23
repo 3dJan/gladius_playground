@@ -283,8 +283,10 @@ namespace gladius::ui
                 m_streamingBuffer.clear();
                 m_retryNotice.clear();
                 // Autonomous mode retries a failed run on its own, bounded by the retry budget.
+                // A run the user stopped is not a failure to recover from.
                 m_autoRetryPending =
-                  m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously;
+                  m_policy.autonomy() == agent::AutonomyLevel::WorkAutonomously
+                  && af->errorInfo.kind != agent::ProviderErrorKind::Cancelled;
                 saveSessionState();
             }
         }
