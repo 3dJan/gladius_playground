@@ -213,6 +213,24 @@ namespace gladius::io::tests
         }
     }
 
+    TEST(PreparedDiscreteColorExport, Extract_ErrorBoundedFastQem_DisablesProjectToSurface)
+    {
+        ManifoldDualContouringOptions requested;
+        requested.simplificationMethod = SimplificationMethod::QemFast;
+        requested.enableSimplification = true;
+        requested.simplificationTerminationMode = SimplificationTerminationMode::ErrorBounded;
+        requested.simplificationMaxError = 0.05F * 0.05F;
+        requested.projectToSurface = true;
+
+        auto const extraction = makeUnsimplifiedColorExtractionOptions(requested);
+
+        EXPECT_EQ(extraction.simplificationMethod, SimplificationMethod::None);
+        EXPECT_FALSE(extraction.enableSimplification);
+        EXPECT_FALSE(extraction.projectToSurface);
+        EXPECT_TRUE(requested.projectToSurface);
+        EXPECT_EQ(requested.simplificationMethod, SimplificationMethod::QemFast);
+    }
+
     TEST(PreparedDiscreteColorExport, Simplify_SdfAwareAndLegacy_WarnsWithoutChangingColorsOrGeometry)
     {
         for (auto const method : {SimplificationMethod::None, SimplificationMethod::QemSdfAware})

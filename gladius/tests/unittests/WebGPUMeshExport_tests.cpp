@@ -590,6 +590,144 @@ namespace gladius::tests
         SCOPED_TRACE("fixture=" + fixture.string());
         exportAndCheckTopology(document, request, output.path(), true);
     }
+
+    TEST(WebGPUMeshExport, SnowlightWoodlandCottage_DraftOrca_PreservesMeshTopology)
+    {
+        if (std::getenv("GLADIUS_RUN_WEBGPU_TESTS") == nullptr)
+        {
+            GTEST_SKIP() << "WebGPU tests disabled; set GLADIUS_RUN_WEBGPU_TESTS=1 to enable";
+        }
+
+        auto runtime = compute::ApplicationComputeRuntime::createWebGPU();
+        ASSERT_TRUE(runtime->isAvailable()) << runtime->getErrorMessage();
+
+        auto const logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document document{logger};
+        document.setBackendRuntime(runtime.get());
+        auto const fixture = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+                             "examples" / "implicit" / "snowlight_woodland_cottage.3mf";
+        ASSERT_TRUE(std::filesystem::exists(fixture)) << fixture;
+        ASSERT_NO_THROW(document.load(fixture));
+        ASSERT_TRUE(hasVolumetricColor(document));
+
+        auto makeDraftRequest = [](bool const exportWithColors, bool const simplify)
+        {
+            auto request = makeUiEquivalentRequest(exportWithColors);
+            auto & options = request.extraction.manifoldDualContouring;
+            options.qualityPreset = io::ManifoldDualContouringQuality::Draft;
+            options.applyPreset();
+            if (!simplify)
+            {
+                options.simplificationMethod = io::SimplificationMethod::None;
+                options.enableSimplification = false;
+            }
+            return request;
+        };
+
+        Temporary3mf uncolored;
+        Temporary3mf uncoloredSimplified;
+        Temporary3mf orca;
+        Temporary3mf orcaSimplified;
+
+        {
+            SCOPED_TRACE("uncolored");
+            exportAndCheckTopology(document, makeDraftRequest(false, false), uncolored.path(), false);
+        }
+        {
+            SCOPED_TRACE("uncolored_simplified");
+            exportAndCheckTopology(document, makeDraftRequest(false, true), uncoloredSimplified.path(), false);
+        }
+        {
+            SCOPED_TRACE("orca");
+            exportAndCheckTopology(document, makeDraftRequest(true, false), orca.path(), true);
+        }
+        {
+            SCOPED_TRACE("orca_simplified");
+            exportAndCheckTopology(document, makeDraftRequest(true, true), orcaSimplified.path(), true);
+        }
+
+        auto const uncoloredMesh = readIndexedMesh(uncolored.path());
+        auto const orcaMesh = readIndexedMesh(orca.path());
+        EXPECT_EQ(orcaMesh.positions.size(), uncoloredMesh.positions.size());
+        EXPECT_EQ(orcaMesh.indices.size(), uncoloredMesh.indices.size());
+        EXPECT_EQ(orcaMesh.indices, uncoloredMesh.indices);
+    }
+
+    TEST(WebGPUMeshExport, SnowlightWoodlandCottage_UltraFineOrcaSimplified_PreservesMeshTopology)
+    {
+        if (std::getenv("GLADIUS_RUN_WEBGPU_TESTS") == nullptr)
+        {
+            GTEST_SKIP() << "WebGPU tests disabled; set GLADIUS_RUN_WEBGPU_TESTS=1 to enable";
+        }
+
+        auto runtime = compute::ApplicationComputeRuntime::createWebGPU();
+        ASSERT_TRUE(runtime->isAvailable()) << runtime->getErrorMessage();
+
+        auto const logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document document{logger};
+        document.setBackendRuntime(runtime.get());
+        auto const fixture = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() /
+                             "examples" / "implicit" / "snowlight_woodland_cottage.3mf";
+        ASSERT_TRUE(std::filesystem::exists(fixture)) << fixture;
+        ASSERT_NO_THROW(document.load(fixture));
+        ASSERT_TRUE(hasVolumetricColor(document));
+
+        Temporary3mf uncolored;
+        Temporary3mf uncoloredSimplified;
+        Temporary3mf orca;
+        Temporary3mf orcaSimplified;
+        {
+            auto req = makeUiEquivalentRequest(false);
+            req.extraction.manifoldDualContouring.simplificationMethod = io::SimplificationMethod::None;
+            req.extraction.manifoldDualContouring.enableSimplification = false;
+            SCOPED_TRACE("uncolored_ultrafine");
+            exportAndCheckTopology(document, req, uncolored.path(), false);
+        }
+        {
+            SCOPED_TRACE("uncolored_ultrafine_simplified");
+            exportAndCheckTopology(document, makeUiEquivalentRequest(false), uncoloredSimplified.path(), false);
+        }
+        {
+            auto req = makeUiEquivalentRequest(true);
+            req.extraction.manifoldDualContouring.simplificationMethod = io::SimplificationMethod::None;
+            req.extraction.manifoldDualContouring.enableSimplification = false;
+            SCOPED_TRACE("orca_ultrafine");
+            exportAndCheckTopology(document, req, orca.path(), true);
+        }
+        {
+            SCOPED_TRACE("orca_ultrafine_simplified");
+            exportAndCheckTopology(document, makeUiEquivalentRequest(true), orcaSimplified.path(), true);
+        }
+
+        auto measureMesh = [](std::filesystem::path const & p) -> std::pair<double, float>
+        {
+            auto const m = readIndexedMesh(p);
+            double vol = 0.0;
+            float maxEdge = 0.0F;
+            for (std::size_t i = 0U; i + 2U < m.indices.size(); i += 3U)
+            {
+                auto const & a = m.positions[m.indices[i]];
+                auto const & b = m.positions[m.indices[i + 1U]];
+                auto const & c = m.positions[m.indices[i + 2U]];
+                vol += static_cast<double>(a.dot(b.cross(c))) / 6.0;
+                maxEdge = std::max({maxEdge, (b - a).norm(), (c - b).norm(), (a - c).norm()});
+            }
+            return {vol, maxEdge};
+        };
+
+        auto const [uncoloredVol, uncoloredMaxEdge] = measureMesh(uncolored.path());
+        auto const [uncoloredSimpVol, uncoloredSimpMaxEdge] = measureMesh(uncoloredSimplified.path());
+        auto const [orcaVol, orcaMaxEdge] = measureMesh(orca.path());
+        auto const [orcaSimpVol, orcaSimpMaxEdge] = measureMesh(orcaSimplified.path());
+
+        EXPECT_NEAR(uncoloredVol, uncoloredSimpVol, uncoloredSimpVol * 0.02);
+        EXPECT_NEAR(orcaVol, uncoloredVol, 1.0);
+        EXPECT_NEAR(orcaSimpVol, uncoloredSimpVol, uncoloredSimpVol * 0.02);
+        EXPECT_LT(uncoloredMaxEdge, 10.0F);
+        EXPECT_LT(orcaMaxEdge, 10.0F);
+        EXPECT_LT(uncoloredSimpMaxEdge, 130.0F);
+        EXPECT_LT(orcaSimpMaxEdge, 130.0F);
+    }
 } // namespace gladius::tests
 
 #endif

@@ -480,4 +480,43 @@ namespace gladius::io::tests
         EXPECT_EQ(result.remainingDegenerateTriangleCount, 1U);
         EXPECT_EQ(mesh.validationError().value_or(""), "Mesh contains a degenerate triangle");
     }
+
+    TEST(IndexedTriangleMeshRepair, Collapse_NonSequentialVertexOrder_PreservesPositionsAndNormals)
+    {
+        IndexedTriangleMesh mesh;
+        // Original vertex order differs from first-seen triangle index order (3, 1, 2, 0).
+        mesh.positions = {
+            {10.0F, 0.0F, 0.0F},
+            {0.0F, 10.0F, 0.0F},
+            {0.0F, 0.0F, 10.0F},
+            {1.0F, 2.0F, 3.0F}};
+        mesh.normals = {
+            {1.0F, 0.0F, 0.0F},
+            {0.0F, 1.0F, 0.0F},
+            {0.0F, 0.0F, 1.0F},
+            {0.0F, 0.0F, -1.0F}};
+        mesh.indices = {
+            3U, 1U, 2U,
+            0U, 0U, 1U}; // repeated index triggers compactMesh
+
+        auto const expectedA = mesh.positions[3U];
+        auto const expectedB = mesh.positions[1U];
+        auto const expectedC = mesh.positions[2U];
+        auto const expectedNA = mesh.normals[3U];
+        auto const expectedNB = mesh.normals[1U];
+        auto const expectedNC = mesh.normals[2U];
+
+        auto const result = collapseGeometricallyDegenerateTriangles(mesh);
+
+        EXPECT_EQ(result.removedTriangleCount, 1U);
+        ASSERT_EQ(mesh.indices.size(), 3U);
+        ASSERT_EQ(mesh.positions.size(), 3U);
+        ASSERT_EQ(mesh.normals.size(), 3U);
+        EXPECT_EQ(mesh.positions[mesh.indices[0U]], expectedA);
+        EXPECT_EQ(mesh.positions[mesh.indices[1U]], expectedB);
+        EXPECT_EQ(mesh.positions[mesh.indices[2U]], expectedC);
+        EXPECT_EQ(mesh.normals[mesh.indices[0U]], expectedNA);
+        EXPECT_EQ(mesh.normals[mesh.indices[1U]], expectedNB);
+        EXPECT_EQ(mesh.normals[mesh.indices[2U]], expectedNC);
+    }
 } // namespace gladius::io::tests

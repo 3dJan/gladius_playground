@@ -6,6 +6,8 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace gladius::io
@@ -30,6 +32,16 @@ namespace gladius::io
         ManifoldDualContouringOptions const & requested)
     {
         auto options = requested;
+        bool const hasBoundedFastQem =
+            requested.simplificationMethod == SimplificationMethod::QemFast &&
+            requested.simplificationTerminationMode == SimplificationTerminationMode::ErrorBounded &&
+            std::isfinite(requested.simplificationMaxError) &&
+            requested.simplificationMaxError > 0.0F &&
+            requested.simplificationMaxError < std::numeric_limits<float>::max();
+        if (hasBoundedFastQem)
+        {
+            options.projectToSurface = false;
+        }
         options.simplificationMethod = SimplificationMethod::None;
         options.enableSimplification = false;
         return options;

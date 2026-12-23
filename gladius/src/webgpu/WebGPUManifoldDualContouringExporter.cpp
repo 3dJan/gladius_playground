@@ -104,6 +104,7 @@ namespace gladius::webgpu
             WebGPUManifoldSdfSampler const& sampler,
             std::vector<Eigen::Vector3f>& positions,
             float const isoValue,
+            float const maxDisplacement,
             WebGPUSdfEvaluator::CancellationPredicate const& shouldCancel)
         {
             if (positions.empty())
@@ -117,15 +118,21 @@ namespace gladius::webgpu
 
             // Match SlicerProgram::adoptVertexOfMeshToSurface: normalized tetrahedral normals,
             // a half-distance step clamped to one unit, and the best iterate retained per vertex.
+            // Bound total displacement to avoid flinging vertices onto unrelated iso-surface branches.
             std::array<Eigen::Vector3f, 4> const normalOffsets = {
                 Eigen::Vector3f(1.0F, -1.0F, -1.0F) * 0.5773F,
                 Eigen::Vector3f(-1.0F, -1.0F, 1.0F) * 0.5773F,
                 Eigen::Vector3f(-1.0F, 1.0F, -1.0F) * 0.5773F,
                 Eigen::Vector3f(1.0F, 1.0F, 1.0F) * 0.5773F};
 
+            std::vector<Eigen::Vector3f> const initialPositions = positions;
             std::vector<Eigen::Vector3f> bestPositions = positions;
             std::vector<float> minDistances(positions.size(), std::numeric_limits<float>::max());
             std::vector<std::uint8_t> converged(positions.size(), 0U);
+            float const maxDisplacementSq =
+                (std::isfinite(maxDisplacement) && maxDisplacement > 0.0F)
+                    ? maxDisplacement * maxDisplacement
+                    : std::numeric_limits<float>::infinity();
             std::vector<Eigen::Vector3f> queryPositions(positions.size() * 5U);
             std::vector<float> values;
             compute::ManifoldSdfSamplingCallbacks callbacks;
@@ -161,6 +168,11 @@ namespace gladius::webgpu
                     }
                     std::size_t const base = index * 5U;
                     float const sdf = values[base];
+                    if (!std::isfinite(sdf))
+                    {
+                        converged[index] = 1U;
+                        continue;
+                    }
                     float const absSdf = std::abs(sdf);
                     if (absSdf < minDistances[index])
                     {
@@ -181,13 +193,22 @@ namespace gladius::webgpu
                         normal += normalOffsets[offsetIndex] * values[base + offsetIndex + 1U];
                     }
                     float const normalLength = normal.norm();
-                    if (normalLength > 0.0F)
+                    if (!std::isfinite(normalLength) || normalLength <= 0.0F)
                     {
-                        normal /= normalLength;
+                        converged[index] = 1U;
+                        continue;
                     }
+                    normal /= normalLength;
 
                     float const step = std::clamp(sdf, -1.0F, 1.0F) * kSurfaceAdoptionStepScale;
-                    positions[index] -= normal * step;
+                    Eigen::Vector3f const candidate = positions[index] - normal * step;
+                    if (!candidate.allFinite() ||
+                        (candidate - initialPositions[index]).squaredNorm() > maxDisplacementSq)
+                    {
+                        converged[index] = 1U;
+                        continue;
+                    }
+                    positions[index] = candidate;
                 }
             }
 
@@ -359,6 +380,14 @@ namespace gladius::webgpu
             mesh.normals.clear();
         }
 
+        float const maxExtent =
+            (Eigen::Vector3f(bounds.modelBounds->max[0], bounds.modelBounds->max[1],
+                             bounds.modelBounds->max[2]) -
+             Eigen::Vector3f(bounds.modelBounds->min[0], bounds.modelBounds->min[1],
+                             bounds.modelBounds->min[2]))
+                .maxCoeff();
+        float const cellWidth = maxExtent / std::exp2(static_cast<float>(effectiveMaxDepth));
+
         bool const hasBoundedFastQem =
             useFastQem &&
             options.simplificationTerminationMode == io::SimplificationTerminationMode::ErrorBounded &&
@@ -368,7 +397,7 @@ namespace gladius::webgpu
         // neighboring iso-surface branch, and the QEM threshold is not a strict distance bound.
         if (options.projectToSurface && !hasBoundedFastQem)
         {
-            adoptVerticesToSurface(sampler, mesh.positions, options.isoValue, shouldCancel);
+            adoptVerticesToSurface(sampler, mesh.positions, options.isoValue, cellWidth, shouldCancel);
         }
 
         std::vector<std::uint32_t> triangleComponents;
@@ -388,13 +417,6 @@ namespace gladius::webgpu
             std::vector<Eigen::Vector3f> gradients;
             compute::ManifoldSdfSamplingCallbacks callbacks;
             callbacks.shouldCancel = shouldCancel;
-            float const maxExtent =
-                (Eigen::Vector3f(bounds.modelBounds->max[0], bounds.modelBounds->max[1],
-                                 bounds.modelBounds->max[2]) -
-                 Eigen::Vector3f(bounds.modelBounds->min[0], bounds.modelBounds->min[1],
-                                 bounds.modelBounds->min[2]))
-                    .maxCoeff();
-            float const cellWidth = maxExtent / std::exp2(static_cast<float>(effectiveMaxDepth));
             float const sdfDistanceTolerance = std::max(1.0e-4F, cellWidth * 0.5F);
             float const gradientEpsilon = std::max(1.0e-5F, cellWidth * 0.01F);
             auto const status = sampler.evaluateSdfGradientBatch(

@@ -2035,14 +2035,41 @@ namespace gladius::compute
             // Read back projected positions
             vertexBuffer.read();
 
-            // Convert back to Eigen::Vector3f
+            // Convert back to Eigen::Vector3f, rejecting non-finite or excessive displacements
+            // that would fling thin-sheet vertices onto unrelated iso-surface branches.
+            Eigen::Vector3f minPos = m_mesh.positions.front();
+            Eigen::Vector3f maxPos = m_mesh.positions.front();
+            for (auto const & pos : m_mesh.positions)
+            {
+                minPos = minPos.cwiseMin(pos);
+                maxPos = maxPos.cwiseMax(pos);
+            }
+            float const maxExtent = (maxPos - minPos).maxCoeff();
+            float const maxDisplacement =
+                maxExtent / std::exp2(static_cast<float>(std::max<std::size_t>(1U, m_config.maxDepth)));
+            float const maxDisplacementSq = maxDisplacement * maxDisplacement;
+
+            std::size_t rejectedProjections = 0U;
             for (std::size_t i = 0U; i < numVertices; ++i)
             {
                 auto const & pos = bufferData[i];
-                m_mesh.positions[i] = Eigen::Vector3f{pos.s[0], pos.s[1], pos.s[2]};
+                Eigen::Vector3f const candidate{pos.s[0], pos.s[1], pos.s[2]};
+                if (!candidate.allFinite() ||
+                    (maxDisplacement > 0.0F &&
+                     (candidate - m_mesh.positions[i]).squaredNorm() > maxDisplacementSq))
+                {
+                    ++rejectedProjections;
+                    continue;
+                }
+                m_mesh.positions[i] = candidate;
             }
 
-            std::cout << "Projected " << numVertices << " vertices to SDF surface" << std::endl;
+            std::cout << "Projected " << numVertices << " vertices to SDF surface"
+                      << (rejectedProjections > 0U
+                              ? " (reverted " + std::to_string(rejectedProjections) +
+                                    " out-of-cell projections)"
+                              : "")
+                      << std::endl;
         }
         catch (std::exception const & e)
         {

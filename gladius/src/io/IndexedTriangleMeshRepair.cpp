@@ -128,6 +128,47 @@ namespace gladius::io
             return sharedNeighbours.size() == 2U;
         }
 
+        /// @brief Returns true if moving @p drop to @p keep would invert any surviving non-degenerate
+        ///        triangle incident to @p drop.
+        [[nodiscard]] bool wouldFlipAdjacentTriangle(
+            std::uint32_t keep,
+            std::uint32_t drop,
+            std::vector<std::uint32_t> const& dropTriangles,
+            std::vector<Eigen::Vector3f> const& positions,
+            std::vector<std::uint32_t> const& indices)
+        {
+            Eigen::Vector3d const keepPos = positions[keep].cast<double>();
+            for (auto const tri : dropTriangles)
+            {
+                auto const off = static_cast<std::size_t>(tri) * 3U;
+                auto const a = indices[off];
+                auto const b = indices[off + 1U];
+                auto const c = indices[off + 2U];
+                // Skip triangles shared by both endpoints — they fold away and are removed.
+                if (a == keep || b == keep || c == keep)
+                {
+                    continue;
+                }
+                Eigen::Vector3d const pa = positions[a].cast<double>();
+                Eigen::Vector3d const pb = positions[b].cast<double>();
+                Eigen::Vector3d const pc = positions[c].cast<double>();
+                if (isGeometricallyDegenerateTriangle(positions[a], positions[b], positions[c]))
+                {
+                    continue;
+                }
+                Eigen::Vector3d const oldNormal = (pb - pa).cross(pc - pa);
+                Eigen::Vector3d const na = (a == drop) ? keepPos : pa;
+                Eigen::Vector3d const nb = (b == drop) ? keepPos : pb;
+                Eigen::Vector3d const nc = (c == drop) ? keepPos : pc;
+                Eigen::Vector3d const newNormal = (nb - na).cross(nc - na);
+                if (newNormal.squaredNorm() > 0.0 && oldNormal.dot(newNormal) <= 0.0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /// @brief Counts triangles that repeat a vertex index.
         [[nodiscard]] std::size_t countTrianglesWithRepeatedIndices(IndexedTriangleMesh const& mesh)
         {
@@ -186,25 +227,24 @@ namespace gladius::io
                 }
             }
 
-            std::vector<Eigen::Vector3f> positions;
-            positions.reserve(nextVertex);
+            std::vector<Eigen::Vector3f> positions(nextVertex);
             for (std::size_t vertex = 0U; vertex < mesh.positions.size(); ++vertex)
             {
                 if (remap[vertex] != std::numeric_limits<std::uint32_t>::max())
                 {
-                    positions.push_back(mesh.positions[vertex]);
+                    positions[remap[vertex]] = mesh.positions[vertex];
                 }
             }
 
             std::vector<Eigen::Vector3f> normals;
             if (mesh.normals.size() == mesh.positions.size())
             {
-                normals.reserve(nextVertex);
+                normals.resize(nextVertex);
                 for (std::size_t vertex = 0U; vertex < mesh.normals.size(); ++vertex)
                 {
                     if (remap[vertex] != std::numeric_limits<std::uint32_t>::max())
                     {
-                        normals.push_back(mesh.normals[vertex]);
+                        normals[remap[vertex]] = mesh.normals[vertex];
                     }
                 }
             }
@@ -294,6 +334,7 @@ namespace gladius::io
             }
 
             CollapseMap collapseMap{mesh.positions.size()};
+            std::vector<std::uint8_t> touched(mesh.positions.size(), 0U);
             std::size_t collapsedInPass = 0U;
             for (auto const triangle : degenerateTriangles)
             {
@@ -320,29 +361,45 @@ namespace gladius::io
                 {
                     auto const first = collapseMap.findRoot(corners[edge]);
                     auto const second = collapseMap.findRoot(corners[(edge + 1U) % 3U]);
-                    if (first == second ||
+                    if (first == second || touched[first] != 0U || touched[second] != 0U ||
                         !isLinkSafeCollapse(first, second, vertexTriangles, mesh.indices, collapseMap))
                     {
                         continue;
                     }
 
                     // Keep the vertex with the larger valence so the merged ring stays as regular as possible.
-                    auto const keep =
+                    auto keep =
                         vertexTriangles[first].size() >= vertexTriangles[second].size() ? first : second;
-                    auto const drop = keep == first ? second : first;
+                    auto drop = keep == first ? second : first;
+                    if (wouldFlipAdjacentTriangle(keep, drop, vertexTriangles[drop], mesh.positions, mesh.indices))
+                    {
+                        std::swap(keep, drop);
+                        if (wouldFlipAdjacentTriangle(keep, drop, vertexTriangles[drop], mesh.positions, mesh.indices))
+                        {
+                            continue;
+                        }
+                    }
                     collapseMap.mergeInto(keep, drop);
 
-                    // Fold the dropped vertex's incidence into the kept one so later collapses in this
-                    // pass see the merged ring instead of a stale one.
-                    auto& keptTriangles = vertexTriangles[keep];
-                    auto& droppedTriangles = vertexTriangles[drop];
-                    keptTriangles.insert(keptTriangles.end(),
-                                         std::make_move_iterator(droppedTriangles.begin()),
-                                         std::make_move_iterator(droppedTriangles.end()));
-                    droppedTriangles.clear();
-                    std::ranges::sort(keptTriangles);
-                    keptTriangles.erase(std::unique(keptTriangles.begin(), keptTriangles.end()),
-                                        keptTriangles.end());
+                    // Prevent transitive chaining (A -> B -> C -> ...) across a seam within one pass.
+                    // Adjacent degenerate triangles are handled cleanly in subsequent passes with
+                    // rebuilt incidence lists and link checks.
+                    touched[first] = 1U;
+                    touched[second] = 1U;
+                    for (auto const adjTri : vertexTriangles[first])
+                    {
+                        auto const adjOff = static_cast<std::size_t>(adjTri) * 3U;
+                        touched[mesh.indices[adjOff]] = 1U;
+                        touched[mesh.indices[adjOff + 1U]] = 1U;
+                        touched[mesh.indices[adjOff + 2U]] = 1U;
+                    }
+                    for (auto const adjTri : vertexTriangles[second])
+                    {
+                        auto const adjOff = static_cast<std::size_t>(adjTri) * 3U;
+                        touched[mesh.indices[adjOff]] = 1U;
+                        touched[mesh.indices[adjOff + 1U]] = 1U;
+                        touched[mesh.indices[adjOff + 2U]] = 1U;
+                    }
 
                     collapsed = true;
                     ++collapsedInPass;
