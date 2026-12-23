@@ -75,6 +75,144 @@ namespace gladius::io::tests
                   0u);
     }
 
+    TEST(ViewportImageExport, TileLayout_CoversMaximumSupersampledFrameWithSafeChunks)
+    {
+        constexpr ViewportImageDimensions renderDimensions{10752u, 6048u};
+        auto const tiles = makeViewportImageTileLayout(renderDimensions);
+        auto request = makeRenderRequest();
+        request.viewport = {.width = renderDimensions.width,
+                            .height = renderDimensions.height,
+                            .firstRow = 0u,
+                            .endRow = renderDimensions.height};
+        auto const maxTilePixels =
+          static_cast<std::uint64_t>(MAX_VIEWPORT_IMAGE_TILE_DIMENSION) *
+          MAX_VIEWPORT_IMAGE_TILE_DIMENSION;
+        std::uint64_t totalPixels = 0u;
+        std::uint32_t currentTop = 0u;
+        std::uint32_t nextLeft = 0u;
+        std::uint32_t currentRowHeight = 0u;
+        bool firstTile = true;
+
+        ASSERT_EQ(tiles.size(), 18u);
+        for (auto const & tile : tiles)
+        {
+            EXPECT_LE(tile.dimensions.width, MAX_VIEWPORT_IMAGE_TILE_DIMENSION);
+            EXPECT_LE(tile.dimensions.height, MAX_VIEWPORT_IMAGE_TILE_DIMENSION);
+            EXPECT_LE(static_cast<std::uint64_t>(tile.dimensions.width) * tile.dimensions.height,
+                      maxTilePixels);
+            EXPECT_LE(tile.left + tile.dimensions.width, renderDimensions.width);
+            EXPECT_LE(tile.top + tile.dimensions.height, renderDimensions.height);
+
+            if (firstTile || tile.top != currentTop)
+            {
+                if (!firstTile)
+                {
+                    EXPECT_EQ(nextLeft, renderDimensions.width);
+                    EXPECT_EQ(tile.top, currentTop + currentRowHeight);
+                }
+                currentTop = tile.top;
+                currentRowHeight = tile.dimensions.height;
+                nextLeft = 0u;
+            }
+
+            EXPECT_EQ(tile.left, nextLeft);
+            EXPECT_EQ(tile.dimensions.height, currentRowHeight);
+            auto const tileRequest = makeViewportImageTileRenderRequest(
+              request, tile.left, tile.top, tile.dimensions);
+            EXPECT_TRUE(tileRequest.isValid());
+            nextLeft += tile.dimensions.width;
+            totalPixels +=
+              static_cast<std::uint64_t>(tile.dimensions.width) * tile.dimensions.height;
+            firstTile = false;
+        }
+
+        EXPECT_EQ(nextLeft, renderDimensions.width);
+        EXPECT_EQ(currentTop + currentRowHeight, renderDimensions.height);
+        EXPECT_EQ(totalPixels,
+                  static_cast<std::uint64_t>(renderDimensions.width) * renderDimensions.height);
+    }
+
+    TEST(ViewportImageExport, TileRequest_PreservesPerspectivePixelRays)
+    {
+        auto request = makeRenderRequest();
+        request.viewport = {.width = 5u, .height = 3u, .firstRow = 0u, .endRow = 3u};
+        request.frustum = {.horizontalScale = 0.8f, .verticalScale = 0.6f};
+        auto const tile =
+          makeViewportImageTileRenderRequest(request, 1u, 1u, {3u, 2u});
+
+        ASSERT_TRUE(tile.isValid());
+        EXPECT_EQ(tile.viewport.width, 3u);
+        EXPECT_EQ(tile.viewport.height, 2u);
+        for (std::uint32_t y = 0u; y < tile.viewport.height; ++y)
+        {
+            auto const fullScreenY = 0.5f - static_cast<float>(y + 1u) / 2.0f;
+            auto const tileScreenY = 0.5f - static_cast<float>(y) /
+                                                    static_cast<float>(tile.viewport.height - 1u);
+            for (std::uint32_t x = 0u; x < tile.viewport.width; ++x)
+            {
+                auto const fullScreenX = static_cast<float>(x + 1u) / 4.0f - 0.5f;
+                auto const tileScreenX =
+                  static_cast<float>(x) / static_cast<float>(tile.viewport.width - 1u) - 0.5f;
+                for (std::size_t axis = 0u; axis < 3u; ++axis)
+                {
+                    auto const expected =
+                      request.camera.forwardDirection[axis] +
+                      request.camera.rightDirection[axis] *
+                        (fullScreenX * request.frustum.horizontalScale) +
+                      request.camera.upDirection[axis] *
+                        (fullScreenY * request.frustum.verticalScale);
+                    auto const actual =
+                      tile.camera.forwardDirection[axis] +
+                      tile.camera.rightDirection[axis] *
+                        (tileScreenX * tile.frustum.horizontalScale) +
+                      tile.camera.upDirection[axis] *
+                        (tileScreenY * tile.frustum.verticalScale);
+                    EXPECT_NEAR(actual, expected, 1.0e-6f);
+                }
+            }
+        }
+    }
+
+    TEST(ViewportImageExport, TileRequest_PreservesOrthographicPixelOrigins)
+    {
+        auto request = makeRenderRequest();
+        request.camera.projection = compute::ProjectionMode::Orthographic;
+        request.viewport = {.width = 5u, .height = 3u, .firstRow = 0u, .endRow = 3u};
+        request.frustum = {.horizontalScale = 0.8f, .verticalScale = 0.6f};
+        auto const tile =
+          makeViewportImageTileRenderRequest(request, 1u, 1u, {3u, 2u});
+
+        ASSERT_TRUE(tile.isValid());
+        for (std::uint32_t y = 0u; y < tile.viewport.height; ++y)
+        {
+            auto const fullScreenY = 0.5f - static_cast<float>(y + 1u) / 2.0f;
+            auto const tileScreenY = 0.5f - static_cast<float>(y) /
+                                                    static_cast<float>(tile.viewport.height - 1u);
+            for (std::uint32_t x = 0u; x < tile.viewport.width; ++x)
+            {
+                auto const fullScreenX = static_cast<float>(x + 1u) / 4.0f - 0.5f;
+                auto const tileScreenX =
+                  static_cast<float>(x) / static_cast<float>(tile.viewport.width - 1u) - 0.5f;
+                for (std::size_t axis = 0u; axis < 3u; ++axis)
+                {
+                    auto const expected =
+                      request.camera.eyePosition[axis] +
+                      request.camera.rightDirection[axis] *
+                        (fullScreenX * request.frustum.horizontalScale) +
+                      request.camera.upDirection[axis] *
+                        (fullScreenY * request.frustum.verticalScale);
+                    auto const actual =
+                      tile.camera.eyePosition[axis] +
+                      tile.camera.rightDirection[axis] *
+                        (tileScreenX * tile.frustum.horizontalScale) +
+                      tile.camera.upDirection[axis] *
+                        (tileScreenY * tile.frustum.verticalScale);
+                    EXPECT_NEAR(actual, expected, 1.0e-6f);
+                }
+            }
+        }
+    }
+
     TEST(ViewportImageExport, WritePng_DownsamplesAndProducesDecodableImage)
     {
         compute::RenderFrame const frame{.width = 2u,

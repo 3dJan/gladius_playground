@@ -421,6 +421,48 @@ namespace gladius::io
                  static_cast<std::uint64_t>(MAX_VIEWPORT_IMAGE_WIDTH) * MAX_VIEWPORT_IMAGE_HEIGHT;
     }
 
+    std::vector<ViewportImageTile>
+    makeViewportImageTileLayout(ViewportImageDimensions const renderDimensions)
+    {
+        constexpr auto maxRenderWidth =
+          (MAX_VIEWPORT_IMAGE_WIDTH * VIEWPORT_IMAGE_SUPERSAMPLE_NUMERATOR +
+           VIEWPORT_IMAGE_SUPERSAMPLE_DENOMINATOR - 1u) /
+          VIEWPORT_IMAGE_SUPERSAMPLE_DENOMINATOR;
+        constexpr auto maxRenderHeight =
+          (MAX_VIEWPORT_IMAGE_HEIGHT * VIEWPORT_IMAGE_SUPERSAMPLE_NUMERATOR +
+           VIEWPORT_IMAGE_SUPERSAMPLE_DENOMINATOR - 1u) /
+          VIEWPORT_IMAGE_SUPERSAMPLE_DENOMINATOR;
+        if (renderDimensions.width == 0u || renderDimensions.height == 0u ||
+            renderDimensions.width > maxRenderWidth || renderDimensions.height > maxRenderHeight ||
+            static_cast<std::uint64_t>(renderDimensions.width) * renderDimensions.height >
+              static_cast<std::uint64_t>(maxRenderWidth) * maxRenderHeight)
+        {
+            throw std::invalid_argument("Viewport image render dimensions are invalid");
+        }
+
+        auto const tileColumns =
+          (renderDimensions.width + MAX_VIEWPORT_IMAGE_TILE_DIMENSION - 1u) /
+          MAX_VIEWPORT_IMAGE_TILE_DIMENSION;
+        auto const tileRows =
+          (renderDimensions.height + MAX_VIEWPORT_IMAGE_TILE_DIMENSION - 1u) /
+          MAX_VIEWPORT_IMAGE_TILE_DIMENSION;
+        auto const tileWidth = (renderDimensions.width + tileColumns - 1u) / tileColumns;
+        auto const tileHeight = (renderDimensions.height + tileRows - 1u) / tileRows;
+
+        std::vector<ViewportImageTile> tiles;
+        tiles.reserve(static_cast<std::size_t>(tileColumns) * tileRows);
+        for (std::uint32_t top = 0u; top < renderDimensions.height; top += tileHeight)
+        {
+            auto const height = std::min(tileHeight, renderDimensions.height - top);
+            for (std::uint32_t left = 0u; left < renderDimensions.width; left += tileWidth)
+            {
+                auto const width = std::min(tileWidth, renderDimensions.width - left);
+                tiles.push_back({.left = left, .top = top, .dimensions = {width, height}});
+            }
+        }
+        return tiles;
+    }
+
     compute::RenderRequest makeViewportImageRenderRequest(
       compute::RenderRequest request,
       ViewportImageDimensions const outputDimensions)
@@ -488,6 +530,80 @@ namespace gladius::io
         return request;
     }
 
+    compute::RenderRequest makeViewportImageTileRenderRequest(
+      compute::RenderRequest request,
+      std::uint32_t const tileLeft,
+      std::uint32_t const tileTop,
+      ViewportImageDimensions const tileDimensions)
+    {
+        if (!request.isValid() || request.viewport.firstRow != 0u ||
+            request.viewport.endRow != request.viewport.height ||
+            tileDimensions.width == 0u || tileDimensions.height == 0u ||
+            tileLeft > request.viewport.width ||
+            tileDimensions.width > request.viewport.width - tileLeft ||
+            tileTop > request.viewport.height ||
+            tileDimensions.height > request.viewport.height - tileTop)
+        {
+            throw std::invalid_argument("Viewport image tile is outside the full render dimensions");
+        }
+
+        auto const fullWidth = request.viewport.width;
+        auto const fullHeight = request.viewport.height;
+        auto const horizontalDenominator = std::max(fullWidth - 1u, 1u);
+        auto const verticalDenominator = std::max(fullHeight - 1u, 1u);
+        auto const horizontalRatio =
+          static_cast<float>(tileDimensions.width > 1u ? tileDimensions.width - 1u : 1u) /
+          static_cast<float>(horizontalDenominator);
+        auto const verticalRatio =
+          static_cast<float>(tileDimensions.height > 1u ? tileDimensions.height - 1u : 1u) /
+          static_cast<float>(verticalDenominator);
+        auto const horizontalCenter =
+          tileDimensions.width > 1u
+            ? (static_cast<float>(tileLeft) +
+               0.5f * static_cast<float>(tileDimensions.width - 1u)) /
+                static_cast<float>(horizontalDenominator) -
+                0.5f
+            : static_cast<float>(tileLeft) / static_cast<float>(horizontalDenominator) - 0.5f +
+                0.5f * horizontalRatio;
+        auto const verticalCenter =
+          tileDimensions.height > 1u
+            ? 0.5f -
+                (static_cast<float>(tileTop) +
+                 0.5f * static_cast<float>(tileDimensions.height - 1u)) /
+                  static_cast<float>(verticalDenominator)
+            : 0.5f - static_cast<float>(tileTop) / static_cast<float>(verticalDenominator) -
+                0.5f * verticalRatio;
+
+        auto const horizontalOffset = request.frustum.horizontalScale * horizontalCenter;
+        auto const verticalOffset = request.frustum.verticalScale * verticalCenter;
+        for (std::size_t axis = 0u; axis < 3u; ++axis)
+        {
+            auto const offset =
+              request.camera.rightDirection[axis] * horizontalOffset +
+              request.camera.upDirection[axis] * verticalOffset;
+            if (request.camera.projection == compute::ProjectionMode::Orthographic)
+            {
+                request.camera.eyePosition[axis] += offset;
+            }
+            else
+            {
+                request.camera.forwardDirection[axis] += offset;
+            }
+        }
+
+        request.frustum.horizontalScale *= horizontalRatio;
+        request.frustum.verticalScale *= verticalRatio;
+        request.viewport = {.width = tileDimensions.width,
+                            .height = tileDimensions.height,
+                            .firstRow = 0u,
+                            .endRow = tileDimensions.height};
+        if (!request.isValid())
+        {
+            throw std::invalid_argument("Viewport image tile render request is invalid");
+        }
+        return request;
+    }
+
     void writeViewportImagePng(compute::RenderFrame const & frame,
                                ViewportImageDimensions const outputDimensions,
                                std::filesystem::path const & outputPath,
@@ -499,7 +615,7 @@ namespace gladius::io
     }
 
 #if defined(GLADIUS_ENABLE_OPENCL)
-    void exportViewportImageOpenCL(compute::SharedRenderSession session,
+    void exportViewportImageOpenCL(gladius::SharedRenderSession session,
                                    compute::RenderRequest request,
                                    ViewportImageDimensions const outputDimensions,
                                    std::filesystem::path outputPath,
@@ -586,68 +702,91 @@ namespace gladius::io
         }
 
         report(reportProgress, 0.01, "Preparing WebGPU render");
-        std::vector<std::uint32_t> pixels;
-        pixels.reserve(request.viewport.pixelCount());
+        std::vector<std::uint32_t> pixels(request.viewport.pixelCount());
         auto const width = request.viewport.width;
         auto const height = request.viewport.height;
-        auto const rowsPerBand =
-          std::max(1u, VIEWPORT_IMAGE_DISPATCH_PIXEL_BUDGET / std::max(width, 1u));
+        auto const tiles = makeViewportImageTileLayout({width, height});
+        auto const totalPixels = static_cast<std::size_t>(width) * height;
+        std::size_t completedPixels = 0u;
 
-        for (std::uint32_t firstRow = 0u; firstRow < height;)
+        for (auto const & tile : tiles)
         {
-            if (isCancelled(shouldCancel))
-            {
-                throw MeshExportCancelled{};
-            }
+            auto const currentTileWidth = tile.dimensions.width;
+            auto const currentTileHeight = tile.dimensions.height;
+            auto tileRequest = makeViewportImageTileRenderRequest(
+              request, tile.left, tile.top, tile.dimensions);
+            auto const rowsPerBand =
+              std::max(1u, VIEWPORT_IMAGE_DISPATCH_PIXEL_BUDGET / currentTileWidth);
 
-            auto bandRequest = request;
-            auto const endRow = std::min(height, firstRow + rowsPerBand);
-            bandRequest.viewport.firstRow = firstRow;
-            bandRequest.viewport.endRow = endRow;
-
-            auto submission = session->submitFrame(std::move(bandRequest));
-            bool cancellationRequested = false;
-            auto status = submission->getStatus();
-            while (status == compute::RenderSubmissionStatus::Pending)
+            for (std::uint32_t firstRow = 0u; firstRow < currentTileHeight;)
             {
-                if (isCancelled(shouldCancel) && !cancellationRequested)
+                if (isCancelled(shouldCancel))
                 {
-                    cancellationRequested = true;
-                    submission->requestCancellation();
+                    throw MeshExportCancelled{};
                 }
-                submission->progress();
-                status = submission->getStatus();
-                if (status == compute::RenderSubmissionStatus::Pending)
+
+                auto bandRequest = tileRequest;
+                auto const endRow = std::min(currentTileHeight, firstRow + rowsPerBand);
+                bandRequest.viewport.firstRow = firstRow;
+                bandRequest.viewport.endRow = endRow;
+
+                auto submission = session->submitFrame(std::move(bandRequest));
+                bool cancellationRequested = false;
+                auto status = submission->getStatus();
+                while (status == compute::RenderSubmissionStatus::Pending)
                 {
-                    co_await compute::AsyncYield{};
+                    if (isCancelled(shouldCancel) && !cancellationRequested)
+                    {
+                        cancellationRequested = true;
+                        submission->requestCancellation();
+                    }
+                    submission->progress();
+                    status = submission->getStatus();
+                    if (status == compute::RenderSubmissionStatus::Pending)
+                    {
+                        co_await compute::AsyncYield{};
+                    }
                 }
-            }
 
-            if (cancellationRequested || status == compute::RenderSubmissionStatus::Cancelled ||
-                isCancelled(shouldCancel))
-            {
-                throw MeshExportCancelled{};
-            }
-            if (status != compute::RenderSubmissionStatus::Succeeded)
-            {
-                auto const error = submission->getErrorMessage();
-                throw std::runtime_error(error.empty() ? "WebGPU viewport render failed"
-                                                       : "WebGPU viewport render failed: " + error);
-            }
+                if (cancellationRequested || status == compute::RenderSubmissionStatus::Cancelled ||
+                    isCancelled(shouldCancel))
+                {
+                    throw MeshExportCancelled{};
+                }
+                if (status != compute::RenderSubmissionStatus::Succeeded)
+                {
+                    auto const error = submission->getErrorMessage();
+                    throw std::runtime_error(error.empty() ? "WebGPU viewport render failed"
+                                                           : "WebGPU viewport render failed: " + error);
+                }
 
-            auto frame = submission->takeFrame();
-            if (!frame.has_value() || !frame->isValid() || frame->width != width ||
-                frame->height != height || frame->firstRow != firstRow || frame->endRow != endRow ||
-                frame->gpuOutputHandle != nullptr)
-            {
-                throw std::runtime_error("WebGPU viewport render returned an invalid row band");
-            }
-            pixels.insert(pixels.end(), frame->pixels.begin(), frame->pixels.end());
-            firstRow = endRow;
+                auto frame = submission->takeFrame();
+                if (!frame.has_value() || !frame->isValid() ||
+                    frame->width != currentTileWidth || frame->height != currentTileHeight ||
+                    frame->firstRow != firstRow || frame->endRow != endRow ||
+                    frame->gpuOutputHandle != nullptr)
+                {
+                    throw std::runtime_error("WebGPU viewport render returned an invalid row band");
+                }
+                for (std::uint32_t row = firstRow; row < endRow; ++row)
+                {
+                    auto const sourceOffset =
+                      static_cast<std::size_t>(row - firstRow) * currentTileWidth;
+                    auto const destinationOffset =
+                      static_cast<std::size_t>(tile.top + row) * width + tile.left;
+                    std::copy_n(frame->pixels.data() + sourceOffset,
+                                currentTileWidth,
+                                pixels.data() + destinationOffset);
+                }
 
-            auto const fraction = static_cast<double>(firstRow) / height;
-            report(reportProgress, 0.02 + 0.62 * fraction, "Rendering supersampled viewport");
-            co_await compute::AsyncYield{};
+                completedPixels +=
+                  static_cast<std::size_t>(currentTileWidth) * (endRow - firstRow);
+                auto const fraction =
+                  static_cast<double>(completedPixels) / static_cast<double>(totalPixels);
+                report(reportProgress, 0.02 + 0.62 * fraction, "Rendering supersampled viewport");
+                firstRow = endRow;
+                co_await compute::AsyncYield{};
+            }
         }
 
         compute::RenderFrame frame{.width = width,

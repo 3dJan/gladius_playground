@@ -117,6 +117,7 @@ namespace gladius::ui
         else if (result.has_value() && !result->has_value())
         {
             m_statusMessage = "Save dialog cancelled.";
+            m_errorMessage.clear();
         }
 
         if (!m_visible)
@@ -227,6 +228,8 @@ namespace gladius::ui
                 auto suggestedFilename = withPngExtension(
                   m_suggestedFilename.empty() ? std::filesystem::path{"viewport.png"}
                                               : m_suggestedFilename);
+                m_statusMessage.clear();
+                m_errorMessage.clear();
                 m_fileDialog.saveFile({"*.png"}, std::move(suggestedFilename));
             }
             ImGui::EndDisabled();

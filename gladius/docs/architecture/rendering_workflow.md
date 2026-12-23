@@ -328,11 +328,11 @@ aspect ratio. It offers Full HD, QHD, and 4K UHD presets, plus custom dimensions
 Rendering uses 1.4x supersampling, the analytic model path rather than a precomputed SDF, up to 8192
 ray-march steps, 32 shadow taps, and 8 ambient-occlusion taps.
 
-OpenCL renders on a worker thread. WebGPU renders bounded row bands through a stepped async task, yielding
-between submissions and during PNG encoding so the UI remains responsive. Both paths report render and
-encoding progress, support cancellation, downsample into the requested PNG dimensions, and remove
-partial output on failure or cancellation. Desktop builds use the native save dialog; browser builds
-download the completed PNG.
+OpenCL renders on a worker thread. WebGPU divides the supersampled frame into safe-sized tiles and
+bounded row bands through a stepped async task, yielding between submissions and during PNG encoding
+so the UI remains responsive. Both paths report render and encoding progress, support cancellation,
+downsample into the requested PNG dimensions, and remove partial output on failure or cancellation.
+Desktop builds use the native save dialog; browser builds download the completed PNG.
 
 ---
 
