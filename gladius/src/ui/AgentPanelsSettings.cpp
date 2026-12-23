@@ -606,7 +606,16 @@ namespace gladius::ui
             {
                 for (auto const & meta : res.metadata)
                 {
-                    pit->modelMetadata[meta.id] = meta;
+                    auto const existing = pit->modelMetadata.find(meta.id);
+                    if (existing == pit->modelMetadata.end())
+                    {
+                        pit->modelMetadata.emplace(meta.id, meta);
+                    }
+                    else
+                    {
+                        existing->second =
+                          agent::mergeDiscoveredModelMetadata(existing->second, meta);
+                    }
                 }
                 m_queriedModelsProfileId = targetId;
                 m_queriedModels = res.metadata;
@@ -637,6 +646,10 @@ namespace gladius::ui
                 m_modelFetchStatus = "Queried " + std::to_string(res.metadata.size())
                                      + " models for " + pit->name
                                      + (autoAdd ? " (added)" : " (select below to add)");
+                if (!res.visionCapabilityWarning.empty())
+                {
+                    m_modelFetchStatus += "; " + res.visionCapabilityWarning;
+                }
             }
         }
         else

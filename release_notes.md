@@ -4,6 +4,10 @@
 
 ### Features
 
+- **Design Agent vision capability discovery**: when a provider's model-list protocol omits vision
+  modalities, Gladius tries the alternate supported listing protocol and matches the result back to
+  the configured model ID. Manual vision overrides survive model refreshes; if neither protocol
+  reports capability, image inputs stay disabled until vision is explicitly enabled.
 - **Design Agent workflow panel**: the Design Agent now lives in one dockable side panel instead of
   three separate windows. A vertical workflow tree shows the five design phases (Understand,
   Decompose, Explore, Develop, Validate) as circles on one continuous line, and each phase expands

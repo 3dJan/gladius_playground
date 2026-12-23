@@ -280,7 +280,8 @@ namespace gladius::ui
 
                 if (!prof.models.empty())
                 {
-                    ImGui::TextDisabled("Vision capability (Auto trusts the endpoint metadata)");
+                    ImGui::TextDisabled(
+                      "Vision capability (Auto uses metadata; unknown disables image inputs)");
                     for (auto const & modelId : prof.models)
                     {
                         auto & meta = prof.modelMetadata[modelId];
@@ -288,15 +289,40 @@ namespace gladius::ui
                         {
                             meta.id = modelId;
                         }
-                        int visionMode = !meta.visionKnown ? 0 : (meta.supportsVision ? 1 : 2);
+                        int visionMode = !meta.visionOverride.has_value()
+                                           ? 0
+                                           : (*meta.visionOverride ? 1 : 2);
                         char const * visionLabels[] = {"Auto", "Yes", "No"};
                         ImGui::PushID(modelId.c_str());
                         ImGui::SetNextItemWidth(120.f);
                         if (ImGui::Combo("##Vision", &visionMode, visionLabels, 3))
                         {
-                            meta.visionKnown = visionMode != 0;
-                            meta.supportsVision = visionMode == 1;
+                            if (visionMode == 0)
+                            {
+                                meta.visionOverride.reset();
+                            }
+                            else
+                            {
+                                meta.visionOverride = visionMode == 1;
+                            }
                             saveSettings();
+                        }
+                        if (ImGui::IsItemHovered())
+                        {
+                            if (meta.visionOverride.has_value())
+                            {
+                                ImGui::SetTooltip("Vision capability is set by a manual override.");
+                            }
+                            else if (meta.visionKnown)
+                            {
+                                ImGui::SetTooltip("Vision capability was detected from model metadata.");
+                            }
+                            else
+                            {
+                                ImGui::SetTooltip(
+                                  "Vision capability is unknown; image inputs are disabled until "
+                                  "you select Yes.");
+                            }
                         }
                         ImGui::SameLine();
                         ImGui::TextUnformatted(modelId.c_str());

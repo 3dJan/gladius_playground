@@ -992,8 +992,6 @@ namespace gladius::ui
 
     void AgentPanels::renderFooter()
     {
-        // Autonomous mode does not wait for a human to press Retry on a failed run.
-        maybeAutoRetryFailedRun();
         m_prompt.setLeadingToolbarWidth(leadingControlsWidth());
         FooterMetrics const metrics = measureFooter();
         renderStatusLine();

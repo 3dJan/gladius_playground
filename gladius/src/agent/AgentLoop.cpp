@@ -843,14 +843,16 @@ namespace gladius::agent
             }
             m_result.error =
               response.error.empty() ? "Provider completion failed" : response.error;
-            if (fixedPartOverflows)
+            if (fixedPartOverflows && errInfo.kind == ProviderErrorKind::ContextLengthExceeded)
             {
                 // Retrying cannot help, so say what actually does not fit instead of leaving the
-                // provider's generic overflow text as the only clue.
+                // provider's generic overflow text as the only clue. Unrelated request errors
+                // (for example a protocol error in the history) must keep their own message
+                // instead of being blamed on the context budget.
                 m_result.error += " The request overhead alone (system prompt, tool schemas and "
                                   "live context, about "
                                + std::to_string(stats.fixedTokens)
-                               + " tokens) fills the model's context window of "
+                               + " tokens) fills the configured context budget of "
                                + std::to_string(contextBudget)
                                + " tokens, so history compaction cannot help. Pick a model with "
                                  "a larger context window, or reduce the registered tools.";

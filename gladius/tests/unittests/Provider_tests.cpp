@@ -20,14 +20,23 @@ namespace gladius::agent::tests
         {
           public:
             std::vector<std::pair<std::string, std::string>> sseEvents;
+            std::queue<HttpResponse> getResponses;
             HttpResponse nextResponse{200, "{}", "", false};
             HttpRequest lastRequest;
+            std::vector<HttpRequest> getRequests;
             bool asyncGetCalled = false;
 
             HttpResponse getJson(HttpRequest const & request,
                                  io::CancellationToken const & /*cancellation*/) override
             {
                 lastRequest = request;
+                getRequests.push_back(request);
+                if (!getResponses.empty())
+                {
+                    HttpResponse response = std::move(getResponses.front());
+                    getResponses.pop();
+                    return response;
+                }
                 return nextResponse;
             }
 
@@ -36,7 +45,14 @@ namespace gladius::agent::tests
               io::CancellationToken const & /*cancellation*/) override
             {
                 lastRequest = request;
+                getRequests.push_back(request);
                 asyncGetCalled = true;
+                if (!getResponses.empty())
+                {
+                    HttpResponse response = std::move(getResponses.front());
+                    getResponses.pop();
+                    co_return response;
+                }
                 co_return nextResponse;
             }
 
@@ -427,7 +443,7 @@ namespace gladius::agent::tests
         EXPECT_TRUE(unknown.supportsReasoningEffort(ReasoningEffort::Max));
     }
 
-    TEST(ModelMetadata, ModelSupportsVision_UnknownMetadataAssumesYesAndKnownNoDisablesIt)
+    TEST(ModelMetadata, ModelSupportsVision_UnknownCapabilityFailsClosedAndOverrideTakesPrecedence)
     {
         // Arrange
         ProviderProfile profile{
@@ -436,25 +452,45 @@ namespace gladius::agent::tests
         unknown.id = "text-model";
         profile.modelMetadata["text-model"] = unknown;
 
-        // Assert: silence is not evidence of missing vision
-        EXPECT_TRUE(modelSupportsVision(profile, "unlisted-model"));
-        EXPECT_TRUE(modelSupportsVision(profile, "text-model"));
+        // Unknown and absent metadata both disable image inputs by default.
+        EXPECT_FALSE(modelSupportsVision(profile, "unlisted-model"));
+        EXPECT_FALSE(modelSupportsVision(profile, "text-model"));
 
-        // A known negative disables images
+        // A known negative disables images; a positive legacy value stays compatible.
         profile.modelMetadata["text-model"].visionKnown = true;
         profile.modelMetadata["text-model"].supportsVision = false;
         EXPECT_FALSE(modelSupportsVision(profile, "text-model"));
+        profile.modelMetadata["text-model"].supportsVision = true;
+        EXPECT_TRUE(modelSupportsVision(profile, "text-model"));
 
-        // OpenRouter metadata stays authoritative even when persisted before visionKnown existed
-        ProviderProfile openRouter{"or",
-                                   "OpenRouter",
-                                   ApiType::OpenAiCompatible,
-                                   "https://openrouter.ai/api/v1",
-                                   {"text-model"}};
-        ModelMetadata legacy;
-        legacy.id = "text-model";
-        openRouter.modelMetadata["text-model"] = legacy;
-        EXPECT_FALSE(modelSupportsVision(openRouter, "text-model"));
+        // A manual choice takes precedence over endpoint metadata.
+        profile.modelMetadata["text-model"].visionKnown = true;
+        profile.modelMetadata["text-model"].supportsVision = false;
+        profile.modelMetadata["text-model"].visionOverride = true;
+        EXPECT_TRUE(modelSupportsVision(profile, "text-model"));
+        profile.modelMetadata["text-model"].visionOverride = false;
+        EXPECT_FALSE(modelSupportsVision(profile, "text-model"));
+    }
+
+    TEST(ModelMetadata, VisionOverride_JsonRoundTripAndDiscoveryMergePreserveUserChoice)
+    {
+        ModelMetadata current;
+        current.id = "model";
+        current.visionOverride = true;
+        auto const roundTripped = ModelMetadata::fromJson(current.toJson());
+
+        ModelMetadata discovered;
+        discovered.id = "model";
+        discovered.visionKnown = true;
+        discovered.supportsVision = false;
+        auto const merged = mergeDiscoveredModelMetadata(roundTripped, discovered);
+
+        EXPECT_TRUE(roundTripped.visionOverride.has_value());
+        EXPECT_TRUE(*roundTripped.visionOverride);
+        EXPECT_TRUE(merged.visionOverride.has_value());
+        EXPECT_TRUE(*merged.visionOverride);
+        EXPECT_TRUE(merged.visionKnown);
+        EXPECT_FALSE(merged.supportsVision);
     }
 
     TEST(ModelDiscovery, FetchModels_EndpointAdvertisesReasoningEfforts_ParsedFromEntry)
@@ -726,6 +762,171 @@ namespace gladius::agent::tests
         EXPECT_EQ(res.metadata[0].contextLength, 0);
         EXPECT_EQ(res.metadata[0].maxOutputTokens, 0);
         EXPECT_FALSE(res.metadata[0].supportsVision);
+        EXPECT_FALSE(res.metadata[0].visionKnown);
+        EXPECT_FALSE(res.visionCapabilityWarning.empty());
+    }
+
+    TEST(ModelDiscovery, FetchModels_AnthropicProtocolMissingVision_UsesAlternateCatalogAndMapsAlias)
+    {
+        MockHttpTransport mock;
+        mock.getResponses.push(HttpResponse{
+          200,
+          R"({"data":[{"id":"anthropic/claude-sonnet-5.6[1m]",
+                       "display_name":"Claude Sonnet 5.6",
+                       "max_input_tokens":1000000,"max_tokens":128000,
+                       "capabilities":null}]})",
+          "",
+          false});
+        mock.getResponses.push(HttpResponse{
+          200,
+          R"({"data":[{"id":"anthropic/claude-sonnet-5.6",
+                       "architecture":{"input_modalities":["text","image"]}}]})",
+          "",
+          false});
+        ProviderProfile profile{"anthropic",
+                                "Anthropic-compatible",
+                                ApiType::Anthropic,
+                                "https://provider.example/api/v1",
+                                {}};
+        io::CancellationToken cancellation;
+
+        auto const result =
+          ModelDiscovery::fetchModels(profile, "test-key", mock, cancellation);
+
+        ASSERT_TRUE(result.success);
+        ASSERT_EQ(result.models.size(), 1u);
+        ASSERT_EQ(result.metadata.size(), 1u);
+        EXPECT_EQ(result.models[0], "anthropic/claude-sonnet-5.6[1m]");
+        EXPECT_EQ(result.metadata[0].id, result.models[0]);
+        EXPECT_EQ(result.metadata[0].name, "Claude Sonnet 5.6");
+        EXPECT_EQ(result.metadata[0].contextLength, 1000000);
+        EXPECT_EQ(result.metadata[0].maxOutputTokens, 128000);
+        EXPECT_TRUE(result.metadata[0].visionKnown);
+        EXPECT_TRUE(result.metadata[0].supportsVision);
+        ASSERT_EQ(mock.getRequests.size(), 2u);
+        EXPECT_EQ(mock.getRequests[0].url,
+                  "https://provider.example/api/v1/models?limit=1000");
+        EXPECT_EQ(mock.getRequests[1].url, "https://provider.example/api/v1/models");
+        EXPECT_TRUE(result.visionCapabilityWarning.empty());
+    }
+
+    TEST(ModelDiscovery, FetchModels_OpenAiProtocolMissingVision_UsesAnthropicFallbackForAlias)
+    {
+        MockHttpTransport mock;
+        mock.getResponses.push(HttpResponse{
+          200, R"({"data":[{"id":"vendor/model"}]})", "", false});
+        mock.getResponses.push(HttpResponse{
+          200,
+          R"({"data":[{"id":"anthropic/vendor/model[1m]",
+                       "architecture":{"input_modalities":["text"]}}]})",
+          "",
+          false});
+        ProviderProfile profile{"custom",
+                                "Custom",
+                                ApiType::OpenAiCompatible,
+                                "https://provider.example/v1",
+                                {}};
+        io::CancellationToken cancellation;
+
+        auto const result =
+          ModelDiscovery::fetchModels(profile, "test-key", mock, cancellation);
+
+        ASSERT_TRUE(result.success);
+        ASSERT_EQ(result.metadata.size(), 1u);
+        EXPECT_TRUE(result.metadata[0].visionKnown);
+        EXPECT_FALSE(result.metadata[0].supportsVision);
+        ASSERT_EQ(mock.getRequests.size(), 2u);
+        EXPECT_EQ(mock.getRequests[0].url, "https://provider.example/v1/models");
+        EXPECT_EQ(mock.getRequests[1].url,
+                  "https://provider.example/v1/models?limit=1000");
+        EXPECT_TRUE(result.visionCapabilityWarning.empty());
+    }
+
+    TEST(ModelDiscovery, FetchModels_ExplicitTextOnlyCapability_DoesNotUseFallback)
+    {
+        MockHttpTransport mock;
+        mock.getResponses.push(HttpResponse{
+          200,
+          R"({"data":[{"id":"text-model",
+                       "architecture":{"input_modalities":["text"]}}]})",
+          "",
+          false});
+        mock.getResponses.push(HttpResponse{
+          200,
+          R"({"data":[{"id":"text-model",
+                       "architecture":{"input_modalities":["text","image"]}}]})",
+          "",
+          false});
+        ProviderProfile profile{"custom",
+                                "Custom",
+                                ApiType::OpenAiCompatible,
+                                "https://provider.example/v1",
+                                {}};
+        io::CancellationToken cancellation;
+
+        auto const result =
+          ModelDiscovery::fetchModels(profile, "test-key", mock, cancellation);
+
+        ASSERT_TRUE(result.success);
+        ASSERT_EQ(result.metadata.size(), 1u);
+        EXPECT_TRUE(result.metadata[0].visionKnown);
+        EXPECT_FALSE(result.metadata[0].supportsVision);
+        ASSERT_EQ(mock.getRequests.size(), 1u);
+        EXPECT_TRUE(result.visionCapabilityWarning.empty());
+    }
+
+    TEST(ModelDiscovery, FetchModels_AlternateProtocolFails_PreservesModelsAndDisablesUnknownVision)
+    {
+        MockHttpTransport mock;
+        mock.getResponses.push(HttpResponse{
+          200, R"({"data":[{"id":"model-with-unknown-vision"}]})", "", false});
+        mock.getResponses.push(HttpResponse{404, R"({"error":"unsupported protocol"})", "", false});
+        ProviderProfile profile{"custom",
+                                "Custom",
+                                ApiType::OpenAiCompatible,
+                                "https://provider.example/v1",
+                                {}};
+        io::CancellationToken cancellation;
+
+        auto const result =
+          ModelDiscovery::fetchModels(profile, "test-key", mock, cancellation);
+
+        ASSERT_TRUE(result.success);
+        ASSERT_EQ(result.models.size(), 1u);
+        ASSERT_EQ(result.metadata.size(), 1u);
+        EXPECT_FALSE(result.metadata[0].visionKnown);
+        EXPECT_FALSE(result.metadata[0].supportsVision);
+        EXPECT_FALSE(result.visionCapabilityWarning.empty());
+        profile.modelMetadata[result.metadata[0].id] = result.metadata[0];
+        EXPECT_FALSE(modelSupportsVision(profile, result.metadata[0].id));
+    }
+
+    TEST(ModelDiscovery, FetchModelsAsync_UnknownVision_UsesAlternateProtocol)
+    {
+        MockHttpTransport mock;
+        mock.getResponses.push(
+          HttpResponse{200, R"({"data":[{"id":"model"}]})", "", false});
+        mock.getResponses.push(HttpResponse{
+          200,
+          R"({"data":[{"id":"model","architecture":{"input_modalities":["image"]}}]})",
+          "",
+          false});
+        ProviderProfile profile{"custom",
+                                "Custom",
+                                ApiType::OpenAiCompatible,
+                                "https://provider.example/v1",
+                                {}};
+        io::CancellationToken cancellation;
+
+        auto const result =
+          coro::sync_wait(ModelDiscovery::fetchModelsAsync(profile, "test-key", mock, cancellation));
+
+        EXPECT_TRUE(mock.asyncGetCalled);
+        ASSERT_TRUE(result.success);
+        ASSERT_EQ(result.metadata.size(), 1u);
+        EXPECT_TRUE(result.metadata[0].visionKnown);
+        EXPECT_TRUE(result.metadata[0].supportsVision);
+        EXPECT_EQ(mock.getRequests.size(), 2u);
     }
 
     TEST(ModelDiscovery, FetchModels_EndpointRejected401_CarriesFriendlyError)
@@ -781,7 +982,8 @@ namespace gladius::agent::tests
         ASSERT_EQ(res.models.size(), 1u);
         EXPECT_EQ(res.models[0], "gyro-gyro-m");
         EXPECT_EQ(res.metadata[0].isFree, true);
-        EXPECT_EQ(mock.lastRequest.url, "http://127.0.0.1:47831/v1/models?limit=1000");
+        ASSERT_FALSE(mock.getRequests.empty());
+        EXPECT_EQ(mock.getRequests.front().url, "http://127.0.0.1:47831/v1/models?limit=1000");
     }
 
     TEST(ModelDiscovery, FetchModels_AnthropicMessagesEndpoint_RediscoversOnRoot)
@@ -797,7 +999,8 @@ namespace gladius::agent::tests
 
         // Assert
         ASSERT_TRUE(res.success);
-        EXPECT_EQ(mock.lastRequest.url, "http://127.0.0.1:47831/v1/models?limit=1000");
+        ASSERT_FALSE(mock.getRequests.empty());
+        EXPECT_EQ(mock.getRequests.front().url, "http://127.0.0.1:47831/v1/models?limit=1000");
     }
 
     TEST(ModelDiscovery, FetchModels_RemoteAnthropicWithoutKey_ReportsMissingApiKey)

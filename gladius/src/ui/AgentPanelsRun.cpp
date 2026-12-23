@@ -299,8 +299,15 @@ namespace gladius::ui
         {
             return;
         }
+        // The failure event is pushed before the worker thread clears m_running, so the first
+        // frame that sees it can still find the run active. Keep the request pending in that case;
+        // clearing it here would drop the automatic retry for good.
+        if (m_running.load() || !isRetryAvailable())
+        {
+            return;
+        }
         m_autoRetryPending = false;
-        if (m_autonomousRetries >= kMaxAutonomousRetries || !isRetryAvailable())
+        if (m_autonomousRetries >= kMaxAutonomousRetries)
         {
             return;
         }

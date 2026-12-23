@@ -1405,6 +1405,73 @@ namespace gladius::agent::tests
         EXPECT_EQ(failedEvent->errorInfo.kind, ProviderErrorKind::InvalidApiKey);
     }
 
+    TEST(AgentLoop, Run_UnrelatedHttp400WithFixedPartOverflow_DoesNotBlameContextBudget)
+    {
+        // Arrange: the fixed part is over budget, but the provider rejected the tool protocol.
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        CompletionResponse failed{
+          "", {}, "", false,
+          "HTTP 400: {\"type\": \"error\", \"error\": {\"type\": \"invalid_request_error\", "
+          "\"message\": \"tool message has no name and no matching tool_call_id\"}}"};
+        provider.responses.push(failed);
+
+        Conversation conv;
+        conv.appendUserText("Design a housing");
+        ContextBuilder ctxBuilder;
+        ContextPolicy ctxPolicy;
+        ctxPolicy.maxContextTokens = 1;
+        ctxBuilder.setContextPolicy(ctxPolicy);
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert: the provider's actual error stays intact and no unrelated context hint is added
+        EXPECT_FALSE(res.completed);
+        EXPECT_NE(res.error.find("tool message has no name"), std::string::npos);
+        EXPECT_EQ(res.error.find("request overhead alone"), std::string::npos);
+    }
+
+    TEST(AgentLoop, Run_ContextLengthExceededWithFixedPartOverflow_ExplainsWhyCompactionFails)
+    {
+        // Arrange: the fixed part alone exceeds the context budget
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        CompletionResponse failed{"", {}, "", false, "HTTP 400: prompt is too long"};
+        provider.responses.push(failed);
+
+        Conversation conv;
+        conv.appendUserText("Design a housing");
+        ContextBuilder ctxBuilder;
+        ContextPolicy ctxPolicy;
+        ctxPolicy.maxContextTokens = 1;
+        ctxBuilder.setContextPolicy(ctxPolicy);
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        // Act
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        // Assert
+        EXPECT_FALSE(res.completed);
+        EXPECT_NE(res.error.find("request overhead alone"), std::string::npos);
+        EXPECT_NE(res.error.find("configured context budget"), std::string::npos);
+    }
+
     TEST(AgentLoop, Run_SteerQueuedMidRun_AppendsAsUserMessageAtNextTurn)
     {
         // Arrange: the user submits while turn 1's tool calls are executing

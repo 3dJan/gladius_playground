@@ -1402,6 +1402,52 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_EQ(stats.messagesSent, 2u);
     }
 
+    TEST(ContextBuilder, SetSummary_KeptSuffixStartsAtToolCall_SummaryDoesNotSplitToolExchange)
+    {
+        // Arrange: the prune boundary lands on the assistant message that issued c2
+        ContextBuilder builder;
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 5;
+        policy.pruneChunkMessages = 2;
+        builder.setContextPolicy(policy);
+        builder.setSummary("Earlier work was summarized.");
+        ToolRegistry registry;
+        PrivacySettings privacy;
+
+        Conversation conversation;
+        conversation.appendUserText("msg 0");
+        conversation.appendAssistant("calling", {makeCall("c1")});
+        conversation.appendToolResult("c1", {{"success", true}});
+        conversation.appendAssistant("calling", {makeCall("c2")});
+        conversation.appendToolResult("c2", {{"success", true}});
+        conversation.appendUserText("msg 5");
+
+        // Act
+        gladius::agent::ContextBuildStats stats;
+        auto const request =
+          builder.build(conversation, registry, privacy, {}, &stats, /*appendLiveContext=*/false);
+
+        // Assert: the summary goes before the kept tool call, so c2's result directly follows it
+        ASSERT_EQ(stats.firstSent, 3u);
+        ASSERT_GE(request.messages.size(), 4u);
+        EXPECT_NE(liveContextText(request, 0).find("Summary of earlier conversation"),
+                  std::string::npos);
+        auto const callPart = std::find_if(
+          request.messages[1].parts.begin(),
+          request.messages[1].parts.end(),
+          [](gladius::agent::Content const & part)
+          { return std::holds_alternative<gladius::agent::ToolCall>(part); });
+        ASSERT_NE(callPart, request.messages[1].parts.end());
+        EXPECT_EQ(std::get<gladius::agent::ToolCall>(*callPart).id, "c2");
+        auto const resultPart = std::find_if(
+          request.messages[2].parts.begin(),
+          request.messages[2].parts.end(),
+          [](gladius::agent::Content const & part)
+          { return std::holds_alternative<gladius::agent::ToolResult>(part); });
+        ASSERT_NE(resultPart, request.messages[2].parts.end());
+        EXPECT_EQ(std::get<gladius::agent::ToolResult>(*resultPart).callId, "c2");
+    }
+
     TEST(ContextBuilder, NoSummary_DropsPrunedMessagesWithoutReplacement)
     {
         ContextBuilder builder;

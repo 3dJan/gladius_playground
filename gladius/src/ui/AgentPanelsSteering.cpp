@@ -188,6 +188,7 @@ namespace gladius::ui
         // that never happens. The loop already handed back anything it had not consumed.
         m_steering.abandon();
         m_runWasStopped = true;
+        m_autoRetryPending = false;
 #ifdef __EMSCRIPTEN__
         m_webConfirmHandle = {};
         m_webRunTask.reset();

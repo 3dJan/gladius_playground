@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -87,10 +88,10 @@ namespace gladius::agent
         double promptPricePerMillion = -1.0;
         double completionPricePerMillion = -1.0;
         bool supportsVision = false;
-        /// @brief True when `supportsVision` was actually reported by the endpoint or set by the user
-        /// @details Silence is not evidence: an endpoint that publishes no modality metadata must
-        ///          keep being treated as vision-capable, exactly as before capability detection.
+        /// @brief True when `supportsVision` was reported by a model-list endpoint
         bool visionKnown = false;
+        /// @brief Optional user-selected vision capability; an empty value uses discovered metadata
+        std::optional<bool> visionOverride;
         bool isFree = false;
         /// @brief Reasoning efforts the endpoint advertises; empty means "unknown"
         /// @details An empty list keeps every level selectable: silence is not evidence that the
@@ -142,6 +143,8 @@ namespace gladius::agent
                     {"completionPricePerMillion", completionPricePerMillion},
                     {"supportsVision", supportsVision},
                     {"visionKnown", visionKnown},
+                    {"visionOverride",
+                     visionOverride.has_value() ? nlohmann::json(*visionOverride) : nlohmann::json(nullptr)},
                     {"isFree", isFree},
                     {"supportedReasoningEfforts", effortNames}};
         }
@@ -157,6 +160,10 @@ namespace gladius::agent
             m.completionPricePerMillion = j.value("completionPricePerMillion", -1.0);
             m.supportsVision = j.value("supportsVision", false);
             m.visionKnown = j.value("visionKnown", false);
+            if (auto const it = j.find("visionOverride"); it != j.end() && it->is_boolean())
+            {
+                m.visionOverride = it->get<bool>();
+            }
             m.isFree = j.value("isFree", false);
             if (auto const it = j.find("supportedReasoningEfforts");
                 it != j.end() && it->is_array())
@@ -269,7 +276,17 @@ namespace gladius::agent
             }
             return p;
         }
+
     };
+
+    /// @brief Replaces endpoint metadata while retaining the user's explicit capability choice
+    [[nodiscard]] inline ModelMetadata mergeDiscoveredModelMetadata(
+      ModelMetadata const & current,
+      ModelMetadata discovered)
+    {
+        discovered.visionOverride = current.visionOverride;
+        return discovered;
+    }
 
     /**
      * @brief Id not used by any profile yet, derived from @p prefix
@@ -331,10 +348,9 @@ namespace gladius::agent
 
     /**
      * @brief Whether images may be sent to a model
-     * @details Unknown capability means "assume yes": most endpoints publish no modality
-     *          metadata, and dropping images from them would silently lose vision. OpenRouter
-     *          metadata is trusted even when it predates the visionKnown flag, which keeps the
-     *          behaviour of already persisted profiles unchanged.
+     * @details User overrides take precedence over discovery. Unknown or absent capability metadata
+     *          fails closed; positive values from older profiles remain usable even if they predate
+     *          the `visionKnown` field.
      */
     [[nodiscard]] inline bool modelSupportsVision(ProviderProfile const & profile,
                                                   std::string const & model)
@@ -342,14 +358,14 @@ namespace gladius::agent
         auto const it = profile.modelMetadata.find(model);
         if (it == profile.modelMetadata.end())
         {
-            return true;
+            return false;
         }
         ModelMetadata const & meta = it->second;
-        if (meta.visionKnown || isOpenRouterEndpoint(profile.endpoint))
+        if (meta.visionOverride.has_value())
         {
-            return meta.supportsVision;
+            return *meta.visionOverride;
         }
-        return true;
+        return meta.supportsVision;
     }
 
     /// @brief Identifies a specific (provider profile, model) pair for primary or fallback routing
