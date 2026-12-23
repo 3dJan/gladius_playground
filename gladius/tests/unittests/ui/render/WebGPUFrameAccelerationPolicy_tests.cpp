@@ -12,7 +12,7 @@ namespace gladius::ui::async_rendering::tests
           RF_SKIP_BACKGROUND_RAYS | RF_TILE_CULLING | RF_USE_PRECOMPUTED_SDF;
         constexpr auto kPreviewFlags = RF_DISABLE_SHADOWS | RF_DISABLE_AO | RF_COARSE_REFINEMENT;
         constexpr auto kDisplayFlags = RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM |
-                                       RF_ENABLE_TRANSLUCENCY;
+                                       RF_SHOW_FINE_GRID | RF_ENABLE_TRANSLUCENCY;
     }
 
     TEST(WebGPUFrameAccelerationPolicy, LowResolutionPreview_EnablesGuardsAndPreviewKnobs)
@@ -37,8 +37,9 @@ namespace gladius::ui::async_rendering::tests
         EXPECT_EQ(preview.flags & RF_DISABLE_AO, RF_DISABLE_AO);
         EXPECT_EQ(preview.flags & RF_COARSE_REFINEMENT, RF_COARSE_REFINEMENT);
         EXPECT_EQ(preview.flags & RF_ENABLE_TRANSLUCENCY, 0u);
-        EXPECT_EQ(preview.flags & (RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM),
-                  RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM);
+        EXPECT_EQ(preview.flags & (RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM |
+                                   RF_SHOW_FINE_GRID),
+                  RF_SHOW_BUILDPLATE | RF_SHOW_COORDINATE_SYSTEM | RF_SHOW_FINE_GRID);
         EXPECT_EQ(preview.maxRaySteps, 640u);
         EXPECT_EQ(preview.previewMaxRaySteps, 640u);
         EXPECT_GE(preview.normalOffset, 0.0015f);

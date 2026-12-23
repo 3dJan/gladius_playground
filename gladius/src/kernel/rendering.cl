@@ -602,11 +602,14 @@ float estimateGradientMagnitude(float3 pos, PAYLOAD_ARGS)
 float4
 shadingMetal(float3 pos, float3 col, float3 normalOfSurface, float3 rayDirection, PAYLOAD_ARGS)
 {
-    float gridDist = 5.f;
-    float2 gridLineWidth = (float2)(0.2f);
-    float2 grid = gridLineWidth - clamp((fmod(pos.xy, gridDist)) - gridLineWidth, 0.f, 1.f);
-    float g = smoothstep(0.1f, 1.f, max(grid.x, grid.y));
-    col += (float3)(1.f, 1.f, 1.f) * g;
+    if (renderingSettings.flags & RF_SHOW_FINE_GRID)
+    {
+        float gridDist = 5.f;
+        float2 gridLineWidth = (float2)(0.2f);
+        float2 grid = gridLineWidth - clamp((fmod(pos.xy, gridDist)) - gridLineWidth, 0.f, 1.f);
+        float g = smoothstep(0.1f, 1.f, max(grid.x, grid.y));
+        col += (float3)(1.f, 1.f, 1.f) * g;
+    }
 
     float3 ref = reflect(rayDirection, normalOfSurface);
 

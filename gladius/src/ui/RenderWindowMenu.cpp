@@ -254,6 +254,8 @@ namespace gladius::ui
                                 "Show Stack", &renderingFlags, RF_SHOW_STACK);
                               flagsChanged |= ImGui::CheckboxFlags(
                                 "Show Coordinate System", &renderingFlags, RF_SHOW_COORDINATE_SYSTEM);
+                              flagsChanged |= ImGui::CheckboxFlags(
+                                "Show Fine Grid", &renderingFlags, RF_SHOW_FINE_GRID);
 
                               // Commit these flags before the translucency control edits
                               // the same settings object below.

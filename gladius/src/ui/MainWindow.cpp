@@ -5383,6 +5383,7 @@ namespace gladius::ui
                 renderJson["sdfVisEnabled"] = hasFlag(RF_SHOW_FIELD);
                 renderJson["showStack"] = hasFlag(RF_SHOW_STACK);
                 renderJson["showCoordinateSystem"] = hasFlag(RF_SHOW_COORDINATE_SYSTEM);
+                renderJson["fineGridEnabled"] = hasFlag(RF_SHOW_FINE_GRID);
                 renderJson["translucencyEnabled"] = hasFlag(RF_ENABLE_TRANSLUCENCY);
                 renderJson["ambientOcclusionEnabled"] = !hasFlag(RF_DISABLE_AO);
                 renderJson["shadowsEnabled"] = !hasFlag(RF_DISABLE_SHADOWS);
@@ -5642,6 +5643,8 @@ namespace gladius::ui
         applyFlag(RF_SHOW_COORDINATE_SYSTEM,
                   readBool("showCoordinateSystem",
                            (currentFlags & RF_SHOW_COORDINATE_SYSTEM) != 0u));
+        applyFlag(RF_SHOW_FINE_GRID,
+                  readBool("fineGridEnabled", (currentFlags & RF_SHOW_FINE_GRID) != 0u));
         applyFlag(RF_ENABLE_TRANSLUCENCY,
                   readBool("translucencyEnabled", (currentFlags & RF_ENABLE_TRANSLUCENCY) != 0u));
         auto const ambientOcclusionValue = renderJson.find("ambientOcclusionEnabled");
