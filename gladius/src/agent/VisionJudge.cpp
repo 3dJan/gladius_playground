@@ -1,8 +1,10 @@
 #include "VisionJudge.h"
 
 #include "Conversation.h"
+#include "PrivacyFilter.h"
 #include "../io/CancellationToken.h"
 
+#include <algorithm>
 #include <exception>
 #include <string>
 #include <utility>
@@ -133,7 +135,8 @@ namespace gladius::agent
       std::vector<std::string> const & visualRubric,
       std::vector<std::pair<std::string, std::vector<std::byte>>> const & views,
       std::vector<std::pair<std::string, nlohmann::json>> const & viewFraming,
-      std::vector<VisionReferenceImage> const & referenceImages)
+      std::vector<VisionReferenceImage> const & referenceImages,
+      PrivacySettings const & privacy)
     {
         VisionVerdict verdict;
         if (views.empty())
@@ -142,99 +145,152 @@ namespace gladius::agent
             co_return verdict;
         }
 
-        std::string prompt;
-        if (!userRequest.empty())
+        std::vector<VisionReferenceImage const *> usableRefs;
+        usableRefs.reserve(referenceImages.size());
+        if (privacy.allowReferenceImages)
         {
-            prompt += "The user asked, in their own words:\n" + userRequest + "\n";
-        }
-        prompt += "Design goal: " + (goal.empty() ? "(unspecified)" : goal) + "\n";
-        if (!requirements.empty())
-        {
-            prompt += "\nRequirements:\n";
-            for (auto const & req : requirements)
+            for (auto const & ref : referenceImages)
             {
-                prompt += "- " + req + "\n";
-            }
-        }
-        if (!visualRubric.empty())
-        {
-            prompt += "\nVisual acceptance criteria:\n";
-            for (auto const & item : visualRubric)
-            {
-                prompt += "- " + item + "\n";
+                if (!ref.bytes.empty())
+                {
+                    usableRefs.push_back(&ref);
+                }
             }
         }
 
-        std::vector<VisionReferenceImage> usableRefs;
-        usableRefs.reserve(referenceImages.size());
-        for (auto const & ref : referenceImages)
+        std::vector<std::size_t> usableViews;
+        if (privacy.allowViewportImages)
         {
-            if (!ref.bytes.empty())
+            for (std::size_t i = 0; i < views.size(); ++i)
             {
-                usableRefs.push_back(ref);
+                if (!views[i].second.empty())
+                {
+                    usableViews.push_back(i);
+                }
             }
         }
+        if (usableViews.empty())
+        {
+            verdict.error = views.empty() ? "No rendered views to judge"
+                                          : "No rendered views allowed by privacy settings";
+            co_return verdict;
+        }
+
+        // This prefix is structural instruction text, not conversation data. It remains useful
+        // when the user's wording and all generated requirements are withheld.
+        std::string prompt =
+          "Judge only the supplied images; reference images describe the requested morphology.\n";
+        if (privacy.allowConversationText)
+        {
+            if (!userRequest.empty())
+            {
+                prompt += "The user asked, in their own words:\n" + userRequest + "\n";
+            }
+            prompt += "Design goal: " + (goal.empty() ? "(unspecified)" : goal) + "\n";
+            if (!requirements.empty())
+            {
+                prompt += "\nRequirements:\n";
+                for (auto const & req : requirements)
+                {
+                    prompt += "- " + req + "\n";
+                }
+            }
+            if (!visualRubric.empty())
+            {
+                prompt += "\nVisual acceptance criteria:\n";
+                for (auto const & item : visualRubric)
+                {
+                    prompt += "- " + item + "\n";
+                }
+            }
+        }
+
         if (!usableRefs.empty())
         {
             prompt += "\nThe first " + std::to_string(usableRefs.size())
                       + " image(s) are user/concept reference images";
-            for (std::size_t i = 0; i < usableRefs.size(); ++i)
+            if (privacy.allowConversationText)
             {
-                if (!usableRefs[i].caption.empty())
+                bool hasCaption = false;
+                for (auto const * ref : usableRefs)
                 {
-                    prompt += (i == 0 ? " (" : ", ") + usableRefs[i].caption;
+                    if (!ref->caption.empty())
+                    {
+                        prompt += hasCaption ? ", " : " (";
+                        prompt += ref->caption;
+                        hasCaption = true;
+                    }
                 }
-            }
-            if (std::any_of(usableRefs.begin(), usableRefs.end(), [](VisionReferenceImage const & r) {
-                    return !r.caption.empty();
-                }))
-            {
-                prompt += ")";
+                if (hasCaption)
+                {
+                    prompt += ")";
+                }
             }
             prompt += ".\n";
         }
 
-        prompt += "\nThe following " + std::to_string(views.size())
+        prompt += "\nThe following " + std::to_string(usableViews.size())
                   + " image(s) are rendered views of the produced model (in order: ";
-        for (std::size_t i = 0; i < views.size(); ++i)
+        for (std::size_t i = 0; i < usableViews.size(); ++i)
         {
             if (i > 0)
             {
                 prompt += ", ";
             }
-            prompt += views[i].first;
+            std::string const & viewName = views[usableViews[i]].first;
+            prompt += privacy.allowModelMetadata && !viewName.empty()
+                        ? viewName
+                        : "view " + std::to_string(i + 1);
         }
         prompt += ").";
 
-        if (!viewFraming.empty())
+        // Framing values are deterministic validation data. Names are model metadata; use generic
+        // labels when names are restricted and let the payload filter remove any mixed fields.
+        if (privacy.allowValidationResults && !viewFraming.empty())
         {
             prompt +=
-              "\nFraming metadata is provided for rendered views. Orthographic mmPerPixel values "
+              "\nFraming values are provided for rendered views. Orthographic mmPerPixel values "
               "can be used to compare physical scale; a bounds fallback warning means the scale "
               "is approximate.\n";
-            for (auto const & [viewName, framing] : viewFraming)
+            for (std::size_t i = 0; i < usableViews.size(); ++i)
             {
-                prompt += "- " + viewName + ": " + framing.dump() + "\n";
+                std::string const & viewName = views[usableViews[i]].first;
+                auto const framingIt = std::find_if(
+                  viewFraming.begin(), viewFraming.end(), [&viewName](auto const & item)
+                  { return item.first == viewName; });
+                if (framingIt == viewFraming.end() || !framingIt->second.is_object())
+                {
+                    continue;
+                }
+                prompt += privacy.allowModelMetadata && !viewName.empty()
+                            ? "- " + viewName + ": "
+                            : "- view " + std::to_string(i + 1) + ": ";
+                prompt += redactToolPayload(framingIt->second, privacy, "get_bounding_box").dump()
+                        + "\n";
             }
         }
 
-        Conversation conversation;
         std::vector<Content> parts;
         parts.emplace_back(TextContent{std::move(prompt)});
-        for (auto const & ref : usableRefs)
+        for (auto const * ref : usableRefs)
         {
-            parts.emplace_back(ImageContent{ref.bytes, ref.mimeType.empty() ? "image/png" : ref.mimeType});
+            parts.emplace_back(ImageContent{ref->bytes,
+                                            ref->mimeType.empty() ? "image/png" : ref->mimeType,
+                                            ImageContentKind::Reference});
         }
-        for (auto const & [viewName, png] : views)
+        for (auto const index : usableViews)
         {
-            (void) viewName;
-            parts.emplace_back(ImageContent{png, "image/png"});
+            parts.emplace_back(
+              ImageContent{views[index].second, "image/png", ImageContentKind::Viewport});
         }
-        conversation.append(Message{MessageRole::User, std::move(parts)});
+        // The prompt above is already assembled category by category. Running the whole text part
+        // through generic conversation filtering would erase these safe structural instructions
+        // when conversation text is disabled; image selection above already enforces provenance.
+        Message const message{MessageRole::User, std::move(parts)};
 
         CompletionRequest request;
         request.systemPrompt = kVisionJudgeSystemPrompt;
-        request.messages = conversation.messages();
+        request.messages.push_back(message);
 
         CompletionResponse response =
           co_await m_provider.complete(request, nullptr, io::CancellationToken{});

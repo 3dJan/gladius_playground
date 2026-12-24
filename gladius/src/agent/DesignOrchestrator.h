@@ -293,6 +293,19 @@ namespace gladius::agent
             m_runControl = runControl;
         }
 
+        /// @brief Use the host's autonomy and privacy policy for every sub-run
+        void setPermissionPolicy(PermissionPolicy policy) noexcept
+        {
+            m_policy = std::move(policy);
+            m_permissionPolicySet = true;
+        }
+
+        /// @brief Forward host interaction hooks to every nested agent run
+        void setRunHooks(AgentRunHooks hooks) noexcept
+        {
+            m_runHooks = std::move(hooks);
+        }
+
         /// @brief Let the shared run conversation live outside the orchestrator when supplied
         /// @details `ConversationReuse::SharedAcrossAllRuns` runs still need it to share state;
         ///          without an override the orchestrator uses its own member instead.
@@ -440,6 +453,9 @@ namespace gladius::agent
         AgentEventQueue * m_eventQueue = nullptr;
         /// @brief Host pause/resume control forwarded to leaf runs; null fails on a limit
         AgentRunControl * m_runControl = nullptr;
+        PermissionPolicy m_policy;
+        bool m_permissionPolicySet = false;
+        AgentRunHooks m_runHooks;
         /// @brief Optional conversation owned by the host; overrides the member when set
         Conversation * m_sharedConversationOverride = nullptr;
         /// @brief Append-only conversation shared between runs when reuse is enabled

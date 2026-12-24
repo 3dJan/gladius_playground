@@ -9,7 +9,17 @@ namespace gladius::agent
         {
             return {false, "Viewport image transfer is disabled by privacy settings"};
         }
-        if ((def.name == "export_raw_mesh" || def.name == "get_raw_mesh") && !m_privacy.allowRawGeometry)
+        // Plane inspection also returns deterministic metrics. Let it run when validation is
+        // allowed and let the provider-bound filter withhold only its viewport image.
+        // Image generation forwards its prompt to the image provider, so conversation text must
+        // be permitted; disabling reference images only affects the later reasoning-provider path.
+        if (def.name == "generate_reference_image" && !m_privacy.allowConversationText)
+        {
+            return {false, "Reference image prompt transfer is disabled by privacy settings"};
+        }
+        if ((def.name == "export_raw_mesh" || def.name == "get_raw_mesh"
+             || def.name == "export_mesh" || def.name == "get_mesh")
+            && !m_privacy.allowRawGeometry)
         {
             return {false, "Raw geometry transfer is disabled by privacy settings"};
         }

@@ -41,6 +41,33 @@ namespace gladius::agent
         /// @brief An unattended run cannot ask the user to shrink the context, so it walks the
         ///        whole shrinking ladder instead of stopping at the supervised retry count.
         constexpr std::size_t MAX_AUTONOMOUS_CONTEXT_OVERFLOW_RETRIES = 16;
+        constexpr std::size_t DEFAULT_SUMMARY_MAX_CHARS = 8000;
+
+        /// @brief Always reduces a finite budget; zero is either unlimited or a documented default.
+        [[nodiscard]] std::size_t tightenBudget(std::size_t current,
+                                                std::size_t observed,
+                                                std::size_t defaultValue = 0) noexcept
+        {
+            if (current > 0)
+            {
+                return std::max<std::size_t>(1, current / 2);
+            }
+            std::size_t const basis = defaultValue > 0 ? defaultValue : observed;
+            return std::max<std::size_t>(1, basis / 2);
+        }
+
+        /// @brief Tightens a request budget without putting its fixed overhead above the budget.
+        [[nodiscard]] std::size_t tightenRequestBudget(std::size_t current,
+                                                       std::size_t observed,
+                                                       std::size_t fixed) noexcept
+        {
+            if (current > 0)
+            {
+                return current <= fixed ? current : std::max(fixed + 1, current / 2);
+            }
+            std::size_t const variable = observed > fixed ? observed - fixed : 0;
+            return fixed + std::max<std::size_t>(1, variable / 2);
+        }
 
         constexpr int kAutonomousGraceModelTurns = 4;
         constexpr std::size_t kAutonomousGraceToolCalls = 16;
@@ -530,6 +557,7 @@ namespace gladius::agent
                 m_providerConversation.clear();
                 m_syncedConversationSize = 0;
                 m_historySummary.clear();
+                m_historySummaryProducedWith = allPrivacyAllowed();
                 m_summarizedThrough = 1;
                 m_compactionNotBefore = 0;
                 m_contextBuilder.setSummary("");
@@ -565,12 +593,19 @@ namespace gladius::agent
                                         all.begin() + static_cast<std::ptrdiff_t>(firstSent));
             std::size_t const maxChars = policy.summaryMaxChars > 0 ? policy.summaryMaxChars : 8000;
             CompactionResult const result = co_await m_compactor.compact(
-              m_historySummary, window, maxChars, snapshot.supportsVision, m_cancellation);
+              m_historySummary,
+              window,
+              maxChars,
+              snapshot.supportsVision,
+              m_cancellation,
+              m_policy.privacy(),
+              m_historySummaryProducedWith);
             if (result.ok)
             {
                 m_historySummary = result.summary;
+                m_historySummaryProducedWith = m_policy.privacy();
                 m_summarizedThrough = firstSent;
-                m_contextBuilder.setSummary(m_historySummary);
+                m_contextBuilder.setSummary(m_historySummary, m_historySummaryProducedWith);
                 m_result.usage.accumulate(result.usage);
                 recordNote("history_compaction",
                            {{"prunePoint", firstSent},
@@ -748,15 +783,16 @@ namespace gladius::agent
             // The fixed part (system prompt, tool schemas, live context) is never pruned, so a
             // request whose fixed part alone fills the window cannot be saved by shrinking the
             // history: retrying would only cycle until the cap and then fail with the same error.
-            std::size_t const contextBudget = m_contextBuilder.contextPolicy().maxContextTokens;
-            bool const fixedPartOverflows = contextBudget > 0 && stats.fixedTokens >= contextBudget;
-            bool const canShrinkMore =
-              !fixedPartOverflows
-              && (stats.messagesSent > 1
-                  || stats.imageBytesSent > 0
-                  || !m_historySummary.empty()
-                  || m_contextBuilder.contextPolicy().maxPayloadBytes > 4096
-                  || contextBudget > 2048);
+            ContextPolicy const & currentPolicy = m_contextBuilder.contextPolicy();
+            std::size_t const contextBudget = currentPolicy.maxContextTokens;
+            std::size_t const payloadBudget = currentPolicy.maxPayloadBytes;
+            bool const fixedTokenOverflows = contextBudget > 0 && stats.fixedTokens >= contextBudget;
+            bool const fixedPayloadOverflows
+              = payloadBudget > 0 && stats.fixedPayloadBytes >= payloadBudget;
+            bool const fixedPartOverflows = fixedTokenOverflows || fixedPayloadOverflows;
+            bool const canShrinkMore = !fixedPartOverflows
+                                    && (stats.messagesSent > 0 || stats.imageBytesSent > 0
+                                        || !m_historySummary.empty());
             std::size_t const overflowRetryCap = autonomous
                                                    ? MAX_AUTONOMOUS_CONTEXT_OVERFLOW_RETRIES
                                                    : MAX_CONTEXT_OVERFLOW_RETRIES;
@@ -775,38 +811,27 @@ namespace gladius::agent
                 ContextPolicy tightened = m_contextBuilder.contextPolicy();
                 tightened.imagePruneChunk = 1;
                 tightened.maxHistoryMessages =
-                  std::max<std::size_t>(1, stats.messagesSent / 2);
+                  tightenBudget(tightened.maxHistoryMessages, stats.messagesSent);
                 tightened.pruneChunkMessages =
-                  std::max<std::size_t>(1, tightened.maxHistoryMessages / 2);
-                if (tightened.maxContextTokens > 0)
-                {
-                    tightened.maxContextTokens =
-                      std::max<std::size_t>(2048, tightened.maxContextTokens / 2);
-                }
-                else
-                {
-                    // When no model context limit was configured, seed a token cap from half of
-                    // the payload that just overflowed so subsequent turns stay bounded.
-                    std::size_t const approxTokens = stats.payloadBytes / 4;
-                    tightened.maxContextTokens =
-                      std::max<std::size_t>(2048, approxTokens > 4096 ? approxTokens / 2 : 8192);
-                }
+                  tightenBudget(tightened.pruneChunkMessages, stats.messagesSent);
+                tightened.pruneChunkMessages = std::max<std::size_t>(
+                  1, std::min(tightened.pruneChunkMessages, tightened.maxHistoryMessages));
+                std::size_t const variableBytes = stats.payloadBytes > stats.fixedPayloadBytes
+                                                    ? stats.payloadBytes - stats.fixedPayloadBytes
+                                                    : 0;
+                std::size_t const observedTokens = stats.fixedTokens + variableBytes / 4;
+                tightened.maxContextTokens = tightenRequestBudget(
+                  tightened.maxContextTokens, observedTokens, stats.fixedTokens);
                 // Halving the token budget does nothing when the images are what overflowed: the
                 // endpoint refuses a body it cannot read before it counts any tokens. The byte budget
                 // is the one that can actually shrink the request, and it is the only one that reaches
                 // the opening message the user's attachments live in.
-                if (tightened.maxPayloadBytes > 0)
-                {
-                    tightened.maxPayloadBytes =
-                      std::max<std::size_t>(4096, tightened.maxPayloadBytes / 2);
-                }
+                tightened.maxPayloadBytes = tightenRequestBudget(
+                  tightened.maxPayloadBytes, stats.payloadBytes, stats.fixedPayloadBytes);
                 // The rolling summary already absorbed the older history, but an overflow means it
                 // grew too large to fit alongside the tail, so demand a smaller one next time.
-                if (tightened.summaryMaxChars > 0)
-                {
-                    tightened.summaryMaxChars =
-                      std::max<std::size_t>(512, tightened.summaryMaxChars / 2);
-                }
+                tightened.summaryMaxChars = tightenBudget(
+                  tightened.summaryMaxChars, 0, DEFAULT_SUMMARY_MAX_CHARS);
                 tightened.maxImagesInHistory = (autonomous || m_contextOverflowRetries >= 2) ? 0 : 1;
                 tightened.dropHistoryImages = autonomous || m_contextOverflowRetries >= 2;
                 m_contextBuilder.setContextPolicy(tightened);
@@ -820,7 +845,7 @@ namespace gladius::agent
                         --cut;
                     }
                     m_historySummary.resize(cut);
-                    m_contextBuilder.setSummary(m_historySummary);
+                    m_contextBuilder.setSummary(m_historySummary, m_historySummaryProducedWith);
                 }
                 // Tighten first, then measure the new prune boundary so maybeCompactHistory
                 // actually folds the newly-dropped messages into the rolling summary before
@@ -830,6 +855,30 @@ namespace gladius::agent
                 ContextBuildStats nextStats;
                 (void) m_contextBuilder.build(
                   m_providerConversation, m_registry, m_policy.privacy(), snapshot, &nextStats);
+                bool const madeProgress = nextStats.messagesPruned > stats.messagesPruned
+                                          || nextStats.payloadBytes < stats.payloadBytes
+                                          || nextStats.imagesDropped > stats.imagesDropped
+                                          || nextStats.toolResultsTruncated
+                                               > stats.toolResultsTruncated;
+                if (!madeProgress)
+                {
+                    m_result.error = response.error.empty() ? "Provider completion failed"
+                                                            : response.error;
+                    if (stats.messagesSent == 1)
+                    {
+                        m_result.error +=
+                          " The remaining conversation message is too large for the configured "
+                          "context and cannot be reduced further. Shorten the request or choose a "
+                          "model with a larger context window.";
+                    }
+                    else
+                    {
+                        m_result.error +=
+                          " The overflow retry could not reduce the request further.";
+                    }
+                    m_eventQueue.push(AgentFailedEvent{m_result.error, errInfo});
+                    co_return TurnOutcome::End;
+                }
                 co_await maybeCompactHistory(nextStats, snapshot, /*force=*/true);
                 recordNote("context_overflow_retry",
                            {{"turnIndex", m_result.modelTurns},
@@ -843,19 +892,39 @@ namespace gladius::agent
             }
             m_result.error =
               response.error.empty() ? "Provider completion failed" : response.error;
-            if (fixedPartOverflows && errInfo.kind == ProviderErrorKind::ContextLengthExceeded)
+            if (errInfo.kind == ProviderErrorKind::ContextLengthExceeded)
             {
                 // Retrying cannot help, so say what actually does not fit instead of leaving the
                 // provider's generic overflow text as the only clue. Unrelated request errors
                 // (for example a protocol error in the history) must keep their own message
-                // instead of being blamed on the context budget.
-                m_result.error += " The request overhead alone (system prompt, tool schemas and "
-                                  "live context, about "
-                               + std::to_string(stats.fixedTokens)
-                               + " tokens) fills the configured context budget of "
-                               + std::to_string(contextBudget)
-                               + " tokens, so history compaction cannot help. Pick a model with "
-                                 "a larger context window, or reduce the registered tools.";
+                // instead of being blamed on a budget.
+                if (fixedTokenOverflows)
+                {
+                    m_result.error += " The request overhead alone (system prompt, tool schemas and "
+                                      "live context, about "
+                                   + std::to_string(stats.fixedTokens)
+                                   + " tokens) fills the configured context budget of "
+                                   + std::to_string(contextBudget)
+                                   + " tokens, so history compaction cannot help. Pick a model with "
+                                     "a larger context window, or reduce the registered tools.";
+                }
+                if (fixedPayloadOverflows)
+                {
+                    m_result.error += " The fixed request overhead alone (system prompt, tool schemas and "
+                                      "live context, "
+                                   + std::to_string(stats.fixedPayloadBytes)
+                                   + " bytes) fills the configured payload budget of "
+                                   + std::to_string(payloadBudget)
+                                   + " bytes, so history compaction cannot help. Reduce the registered tools "
+                                     "or raise the payload budget.";
+                }
+            }
+            if (stats.messagesSent == 1
+                && errInfo.kind == ProviderErrorKind::ContextLengthExceeded)
+            {
+                m_result.error +=
+                  " One conversation message remains too large after history pruning. Shorten "
+                  "the opening request or attached content, or use a larger context window.";
             }
             m_eventQueue.push(AgentFailedEvent{m_result.error, errInfo});
             co_return TurnOutcome::End;

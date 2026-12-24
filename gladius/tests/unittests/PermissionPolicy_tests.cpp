@@ -66,6 +66,35 @@ namespace agent::tests
         EXPECT_FALSE(policy.requiresConfirmation(makeModelTool("set_parameter"), nlohmann::json{}));
     }
 
+    TEST(PermissionPolicy, EvaluateTool_PlaneInspectionCanKeepMetricsWithoutViewport)
+    {
+        PrivacySettings privacy;
+        privacy.allowViewportImages = false;
+        PermissionPolicy policy(AutonomyLevel::WorkAutonomously, privacy);
+
+        auto const capture = policy.evaluateTool(makeModelTool("capture_viewport"), nlohmann::json{});
+        auto const inspect = policy.evaluateTool(makeModelTool("inspect_plane_intersection"), nlohmann::json{});
+
+        EXPECT_FALSE(capture.allowed);
+        EXPECT_TRUE(inspect.allowed);
+    }
+
+    TEST(PermissionPolicy, EvaluateTool_ReferenceImagePermissionDoesNotBlockPromptGeneration)
+    {
+        PrivacySettings privacy;
+        privacy.allowReferenceImages = false;
+        privacy.allowConversationText = true;
+        PermissionPolicy policy(AutonomyLevel::WorkAutonomously, privacy);
+
+        auto const generate = policy.evaluateTool(makeModelTool("generate_reference_image"), nlohmann::json{});
+        EXPECT_TRUE(generate.allowed);
+
+        privacy.allowConversationText = false;
+        PermissionPolicy textRestricted(AutonomyLevel::WorkAutonomously, privacy);
+        auto const blocked = textRestricted.evaluateTool(makeModelTool("generate_reference_image"), nlohmann::json{});
+        EXPECT_FALSE(blocked.allowed);
+    }
+
     TEST(PermissionPolicy, EvaluateTool_DefaultPrivacy_BlocksRawGeometry)
     {
         // Arrange

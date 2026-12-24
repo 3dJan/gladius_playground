@@ -232,6 +232,19 @@ namespace gladius::agent
             m_runControl = runControl;
         }
 
+        /// @brief Use the host's autonomy and privacy policy for every phase
+        void setPermissionPolicy(PermissionPolicy policy) noexcept
+        {
+            m_policy = std::move(policy);
+            m_permissionPolicySet = true;
+        }
+
+        /// @brief Forward host interaction hooks to every nested agent run
+        void setRunHooks(AgentRunHooks hooks) noexcept
+        {
+            m_runHooks = std::move(hooks);
+        }
+
         /// @brief Test seam: replace the LLM phase with a deterministic runner
         using PhaseRunner = std::function<SessionPhaseOutcome(
           AgentRole role, std::string const & prompt, AgentLimits const & limits)>;
@@ -291,6 +304,9 @@ namespace gladius::agent
         AgentEventQueue * m_eventQueue = nullptr;
         /// @brief Host pause/resume control forwarded to phase runs; null fails on a limit
         AgentRunControl * m_runControl = nullptr;
+        PermissionPolicy m_policy;
+        bool m_permissionPolicySet = false;
+        AgentRunHooks m_runHooks;
         StallDecisionCallback m_stallDecisionCallback;
         PhaseRunner m_phaseRunner;
         /// @brief Timeline shared by role phases and the component orchestrator (all-runs reuse)

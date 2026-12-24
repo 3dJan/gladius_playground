@@ -12,24 +12,29 @@ namespace gladius::agent
         m_messages.push_back(Message{MessageRole::User, {TextContent{std::move(text)}}});
     }
 
-    void Conversation::appendUserImage(std::vector<std::byte> data, std::string mimeType)
+    void Conversation::appendUserImage(std::vector<std::byte> data,
+                                       std::string mimeType,
+                                       ImageContentKind kind)
     {
-        m_messages.push_back(
-          Message{MessageRole::User, {ImageContent{std::move(data), std::move(mimeType)}}});
+        m_messages.push_back(Message{
+          MessageRole::User,
+          {ImageContent{std::move(data), std::move(mimeType), kind}}});
     }
 
     void Conversation::appendUserLabeledImage(std::string label,
                                               std::vector<std::byte> data,
-                                              std::string mimeType)
+                                              std::string mimeType,
+                                              ImageContentKind kind)
     {
         if (label.empty())
         {
-            appendUserImage(std::move(data), std::move(mimeType));
+            appendUserImage(std::move(data), std::move(mimeType), kind);
             return;
         }
         m_messages.push_back(Message{
           MessageRole::User,
-          {TextContent{std::move(label)}, ImageContent{std::move(data), std::move(mimeType)}}});
+          {TextContent{std::move(label)},
+           ImageContent{std::move(data), std::move(mimeType), kind}}});
     }
 
     void Conversation::appendAssistant(std::string text, std::vector<ToolCall> toolCalls)
@@ -154,8 +159,18 @@ namespace gladius::agent
                 }
                 else if (auto const * img = std::get_if<ImageContent>(&part))
                 {
+                    std::string kind = "unknown";
+                    if (img->kind == ImageContentKind::Reference)
+                    {
+                        kind = "reference";
+                    }
+                    else if (img->kind == ImageContentKind::Viewport)
+                    {
+                        kind = "viewport";
+                    }
                     partsArr.push_back({{"type", "image"},
                                         {"mimeType", img->mimeType},
+                                        {"kind", kind},
                                         {"dataBase64", encodeBase64(img->data)}});
                 }
                 else if (auto const * tc = std::get_if<ToolCall>(&part))
@@ -220,9 +235,20 @@ namespace gladius::agent
                     }
                     else if (typeStr == "image")
                     {
+                        ImageContentKind kind = ImageContentKind::Unknown;
+                        std::string const kindStr = p.value("kind", "");
+                        if (kindStr == "reference")
+                        {
+                            kind = ImageContentKind::Reference;
+                        }
+                        else if (kindStr == "viewport")
+                        {
+                            kind = ImageContentKind::Viewport;
+                        }
                         msg.parts.emplace_back(ImageContent{
                           decodeBase64(p.value("dataBase64", "")),
-                          p.value("mimeType", "image/png")});
+                          p.value("mimeType", "image/png"),
+                          kind});
                     }
                     else if (typeStr == "tool_call")
                     {

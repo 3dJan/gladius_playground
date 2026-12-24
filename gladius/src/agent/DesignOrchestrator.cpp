@@ -743,7 +743,9 @@ namespace gladius::agent
                                       /*maxViewportReviews=*/0};
         ctx.libraryIndex = &m_libraryIndex;
         ctx.iterationDecision = &decision;
-        ctx.autonomous = config.autonomous;
+        ctx.autonomous = m_permissionPolicySet
+                           ? m_policy.autonomy() == AutonomyLevel::WorkAutonomously
+                           : config.autonomous;
         // The owner may ask the independent judge for a second opinion; the judge stays a
         // stateless call, so a capped number of asks cannot turn into self-assessment loops.
         ctx.captureViewport = m_captureViewport;
@@ -754,8 +756,8 @@ namespace gladius::agent
 
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, ctx, design::DesignToolSurface::ProductOwner);
-        PermissionPolicy policy;
-        policy.setAutonomy(AutonomyLevel::WorkAutonomously);
+        PermissionPolicy policy = m_policy;
+        ctx.autonomous = policy.autonomy() == AutonomyLevel::WorkAutonomously;
         tools::ToolExecutor executor(registry,
                                      [&policy](tools::ToolDefinition const & def,
                                                nlohmann::json const & args)
@@ -812,7 +814,7 @@ namespace gladius::agent
             prompt << "Weigh this visual verdict when deciding; a failed review is a reason to "
                       "refine the affected components, not a reason to stop.\n";
         }
-        if (config.autonomous)
+        if (policy.autonomy() == AutonomyLevel::WorkAutonomously)
         {
             prompt << "\nAutonomous mode is active: do not use 'ask_user'; decide on the best "
                       "engineering choice and choose 'continue' or 'complete'.";
@@ -840,7 +842,9 @@ namespace gladius::agent
             for (auto const & [preset, png] : attached)
             {
                 conversation.appendUserLabeledImage("Rendered view (camera: " + preset + ")",
-                                                    std::vector<std::byte>(png));
+                                                    std::vector<std::byte>(png),
+                                                    "image/png",
+                                                    ImageContentKind::Viewport);
             }
             m_lastPoImagesAttached = attached.size();
         }
@@ -876,9 +880,16 @@ namespace gladius::agent
           cancellation,
           AgentRunOptions{
             .isDesignComplete = [&ctx]() { return ctx.iterationDecisionReported; },
+            .confirmCallback = m_runHooks.confirmCallback,
             .traceRecorder = trace,
-            .runControl = m_runControl}));
-        if (config.autonomous && decision.decision == "ask_user")
+            .runControl = m_runControl,
+            .secondaryLimitProbe = m_runHooks.secondaryLimitProbe,
+            .steering = m_runHooks.steering,
+            .problemSolverProvider = m_runHooks.problemSolverProvider,
+            .onStallBlocked = m_runHooks.onStallBlocked,
+            .stallReanchorProvider = m_runHooks.stallReanchorProvider}));
+        if (policy.autonomy() == AutonomyLevel::WorkAutonomously
+            && decision.decision == "ask_user")
         {
             decision.decision = "continue";
             if (decision.rationale.empty())
@@ -944,7 +955,7 @@ namespace gladius::agent
           /*autoCompleteDesignGraphOnFinish=*/false,
           /*maxViewportReviews=*/config.componentLimits.maxViewportReviews};
         ctx.libraryIndex = &m_libraryIndex;
-        ctx.autonomous = config.autonomous;
+        ctx.autonomous = m_policy.autonomy() == AutonomyLevel::WorkAutonomously;
         {
             // The leaf works in the shared document: give it an ownership scope so its edits
             // stay distinguishable and composition can resolve functions by identity.
@@ -977,8 +988,8 @@ namespace gladius::agent
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, ctx, design::DesignToolSurface::Component);
 
-        PermissionPolicy policy;
-        policy.setAutonomy(AutonomyLevel::WorkAutonomously);
+        PermissionPolicy policy = m_policy;
+        ctx.autonomous = policy.autonomy() == AutonomyLevel::WorkAutonomously;
         tools::ToolExecutor executor(registry,
                                      [&policy](tools::ToolDefinition const & def,
                                                nlohmann::json const & args)
@@ -1038,6 +1049,7 @@ namespace gladius::agent
           cancellation,
           AgentRunOptions{
             .isDesignComplete = [&ctx, &task]() { return ctx.componentReports.contains(task.nodeId); },
+            .confirmCallback = m_runHooks.confirmCallback,
             .snapshotProvider =
               [this, &task, &policy, &config, &ctx]()
               {
@@ -1139,9 +1151,19 @@ namespace gladius::agent
               },
             .traceRecorder = trace,
             .runControl = m_runControl,
-            .problemSolverProvider = attempt == 0 ? orchestratorProvider.get() : nullptr,
+            .secondaryLimitProbe = m_runHooks.secondaryLimitProbe,
+            .steering = m_runHooks.steering,
+            .problemSolverProvider = attempt == 0
+                                       ? (m_runHooks.problemSolverProvider != nullptr
+                                            ? m_runHooks.problemSolverProvider
+                                            : orchestratorProvider.get())
+                                       : nullptr,
             .onStallBlocked = [this, &task](std::string const & reason)
             {
+                if (m_runHooks.onStallBlocked)
+                {
+                    m_runHooks.onStallBlocked(reason);
+                }
                 // The loop's detector did not block anything itself; record the reason on the
                 // node's todos so the blockage survives the run and the user sees why.
                 for (auto const & item : m_todos.items())
@@ -1155,7 +1177,8 @@ namespace gladius::agent
                         (void) m_todos.updateItem(item.id, design::TodoStatus::Blocked, reason);
                     }
                 }
-            }}));
+            },
+            .stallReanchorProvider = m_runHooks.stallReanchorProvider}));
 
         {
             // A preview must never outlive the leaf: the next component and the composition
@@ -1387,6 +1410,16 @@ namespace gladius::agent
     {
         OrchestratorResult result;
         OrchestratorConfig activeConfig = config;
+        if (!m_permissionPolicySet)
+        {
+            m_policy.setAutonomy(activeConfig.autonomous ? AutonomyLevel::WorkAutonomously
+                                                         : AutonomyLevel::AskAtMajorDecisions);
+        }
+        else
+        {
+            activeConfig.autonomous =
+              m_policy.autonomy() == AutonomyLevel::WorkAutonomously;
+        }
         auto syncUnlimitedFromRunControl = [&]()
         {
             if (m_runControl != nullptr && m_runControl->isUnlimitedRequested())

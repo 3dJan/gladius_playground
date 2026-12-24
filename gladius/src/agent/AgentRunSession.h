@@ -182,6 +182,7 @@ namespace gladius::agent::detail
         // request itself) is never summarized away.
         HistoryCompactor m_compactor;
         std::string m_historySummary;
+        PrivacySettings m_historySummaryProducedWith = allPrivacyAllowed();
         std::size_t m_summarizedThrough = 1;
         /// @brief Prune point a failed summary will not be retried before
         std::size_t m_compactionNotBefore = 0;

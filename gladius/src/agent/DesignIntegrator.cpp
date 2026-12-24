@@ -359,8 +359,8 @@ namespace gladius::agent
 
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, ctx, design::DesignToolSurface::Integrator);
-        PermissionPolicy policy;
-        policy.setAutonomy(AutonomyLevel::WorkAutonomously);
+        PermissionPolicy policy = m_policy;
+        ctx.autonomous = policy.autonomy() == AutonomyLevel::WorkAutonomously;
         tools::ToolExecutor executor(
           registry,
           [&policy](tools::ToolDefinition const & def, nlohmann::json const & args)
@@ -388,8 +388,14 @@ namespace gladius::agent
                                    events,
                                    limits,
                                    cancellation,
-                                   AgentRunOptions{.traceRecorder = trace,
-                                                   .runControl = m_runControl}));
+                                   AgentRunOptions{.confirmCallback = m_runHooks.confirmCallback,
+                                                   .traceRecorder = trace,
+                                                   .runControl = m_runControl,
+                                                   .secondaryLimitProbe = m_runHooks.secondaryLimitProbe,
+                                                   .steering = m_runHooks.steering,
+                                                   .problemSolverProvider = m_runHooks.problemSolverProvider,
+                                                   .onStallBlocked = m_runHooks.onStallBlocked,
+                                                   .stallReanchorProvider = m_runHooks.stallReanchorProvider}));
         outcome.error = runResult.error;
         outcome.modelTurns = runResult.modelTurns;
         outcome.toolCalls = runResult.toolCalls;

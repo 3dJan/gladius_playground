@@ -171,6 +171,20 @@ namespace gladius::agent
         std::function<std::string()> stallReanchorProvider;
     };
 
+    /// @brief Host-provided interaction hooks shared by nested agent runs
+    struct AgentRunHooks
+    {
+        AgentRunOptions::ConfirmationCallback confirmCallback;
+        SteeringQueue* steering = nullptr;
+        AgentRunOptions::SecondaryLimitProbe secondaryLimitProbe;
+        /// @brief Stronger provider used when a nested run escalates
+        IAiProvider* problemSolverProvider = nullptr;
+        /// @brief Host-side notification when a repetition stall blocks the run
+        std::function<void(std::string const&)> onStallBlocked;
+        /// @brief Optional plan-aware text used by the nested stall nudge
+        std::function<std::string()> stallReanchorProvider;
+    };
+
     /// @brief Bounded, policy-enforced iterative agent loop
     class AgentLoop
     {

@@ -1,6 +1,7 @@
 #include "agent/ContextBuilder.h"
 #include "agent/Conversation.h"
 #include "agent/PermissionPolicy.h"
+#include "agent/PrivacyFilter.h"
 #include "tools/ToolRegistry.h"
 
 #include <gtest/gtest.h>
@@ -1375,7 +1376,7 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         policy.maxHistoryMessages = 2;
         policy.pruneChunkMessages = 2;
         builder.setContextPolicy(policy);
-        builder.setSummary("The user wants a bracket. A cube was rejected.");
+        builder.setSummary("The user wants a bracket. A cube was rejected.", PrivacySettings{});
         ToolRegistry registry;
         PrivacySettings privacy;
 
@@ -1410,7 +1411,7 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         policy.maxHistoryMessages = 5;
         policy.pruneChunkMessages = 2;
         builder.setContextPolicy(policy);
-        builder.setSummary("Earlier work was summarized.");
+        builder.setSummary("Earlier work was summarized.", PrivacySettings{});
         ToolRegistry registry;
         PrivacySettings privacy;
 
@@ -1482,7 +1483,7 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         policy.maxHistoryMessages = 4;
         policy.pruneChunkMessages = 2;
         builder.setContextPolicy(policy);
-        builder.setSummary("Goal: lamp shade, 60 mm tall.");
+        builder.setSummary("Goal: lamp shade, 60 mm tall.", PrivacySettings{});
         ToolRegistry registry;
         PrivacySettings privacy;
 
@@ -1536,10 +1537,459 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         EXPECT_EQ(stats.messagesSent, request.messages.size());
     }
 
+    TEST(ContextBuilder, ViewportImagePayload_UsesViewportPermissionNotRawGeometry)
+    {
+        PrivacySettings privacy;
+        privacy.allowRawGeometry = true;
+        privacy.allowViewportImages = false;
+
+        auto filtered = gladius::agent::redactToolPayload(
+          {{"base64", "viewport-secret"}, {"success", true}},
+          privacy,
+          "capture_viewport");
+
+        EXPECT_EQ(filtered.dump().find("viewport-secret"), std::string::npos);
+        EXPECT_TRUE(filtered.value("success", false));
+
+        privacy.allowViewportImages = true;
+        privacy.allowRawGeometry = false;
+        filtered = gladius::agent::redactToolPayload(
+          {{"base64", "viewport-secret"}}, privacy, "capture_viewport");
+        EXPECT_EQ(filtered.value("base64", ""), "viewport-secret");
+    }
+
+    TEST(ContextBuilder, ReferenceAndViewportGraphImages_HaveIndependentPermissions)
+    {
+        PrivacySettings privacy;
+        privacy.allowRawGeometry = true;
+        privacy.allowViewportImages = false;
+        privacy.allowReferenceImages = false;
+
+        auto const filtered = gladius::agent::redactToolPayload(
+          {{"previewPngBase64", "viewport-secret"},
+           {"pngBase64", "reference-secret"},
+           {"nodes", nlohmann::json::array()}},
+          privacy,
+          "get_design_summary");
+
+        EXPECT_EQ(filtered.dump().find("viewport-secret"), std::string::npos);
+        EXPECT_EQ(filtered.dump().find("reference-secret"), std::string::npos);
+
+        privacy.allowReferenceImages = false;
+        auto const reference = gladius::agent::redactToolPayload(
+          {{"pngBase64", "reference-secret"}}, privacy, "generate_reference_image");
+        EXPECT_EQ(reference.dump().find("reference-secret"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, PlaneInspection_KeepsAllowedMetricsWhenViewportIsHidden)
+    {
+        PrivacySettings privacy;
+        privacy.allowRawGeometry = true;
+        privacy.allowViewportImages = false;
+        privacy.allowValidationResults = true;
+
+        auto filtered = gladius::agent::redactToolPayload(
+          {{"base64", "viewport-secret"}, {"metrics", {{"filledArea", 12.5}}}},
+          privacy,
+          "inspect_plane_intersection");
+
+        EXPECT_EQ(filtered.dump().find("viewport-secret"), std::string::npos);
+        EXPECT_EQ(filtered["metrics"]["filledArea"].get<double>(), 12.5);
+
+        privacy.allowViewportImages = true;
+        privacy.allowValidationResults = false;
+        filtered = gladius::agent::redactToolPayload(
+          {{"base64", "viewport-secret"}, {"metrics", {{"filledArea", 12.5}}}},
+          privacy,
+          "inspect_plane_intersection");
+        EXPECT_EQ(filtered.value("base64", ""), "viewport-secret");
+        EXPECT_TRUE(filtered["metrics"].value("redacted", false));
+        EXPECT_EQ(filtered.dump().find("filledArea"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, UnknownImagePayloadAndRawMesh_AreClassifiedSeparately)
+    {
+        PrivacySettings privacy;
+        privacy.allowRawGeometry = true;
+        privacy.allowViewportImages = true;
+        privacy.allowReferenceImages = true;
+
+        auto unknown = gladius::agent::redactToolPayload(
+          {{"base64", "unknown-secret"}}, privacy, "custom_image_tool");
+        EXPECT_EQ(unknown.dump().find("unknown-secret"), std::string::npos);
+
+        auto raw = gladius::agent::redactToolPayload(
+          {{"base64", "mesh-secret"}}, privacy, "get_raw_mesh");
+        EXPECT_EQ(raw.value("base64", ""), "mesh-secret");
+
+        privacy.allowRawGeometry = false;
+        raw = gladius::agent::redactToolPayload(
+          {{"base64", "mesh-secret"}}, privacy, "get_raw_mesh");
+        EXPECT_EQ(raw.dump().find("mesh-secret"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, ImageMetadataKeys_AreNotMisclassifiedAsImagePayloads)
+    {
+        PrivacySettings privacy;
+        privacy.allowConversationText = true;
+        privacy.allowModelMetadata = true;
+        privacy.allowValidationResults = true;
+        privacy.allowViewportImages = false;
+        privacy.allowReferenceImages = false;
+
+        auto const filtered = gladius::agent::redactToolPayload(
+          {{"imageDescription", "visible description"},
+           {"imageCaption", "visible caption"},
+           {"imageName", "part-name"},
+           {"imageBytes", 128}},
+          privacy,
+          "get_design_summary");
+
+        EXPECT_EQ(filtered.value("imageDescription", ""), "visible description");
+        EXPECT_EQ(filtered.value("imageCaption", ""), "visible caption");
+        EXPECT_EQ(filtered.value("imageName", ""), "part-name");
+        EXPECT_EQ(filtered.value("imageBytes", 0), 128);
+    }
+
+    TEST(ContextBuilder, NestedUnknownImagePayload_FailsClosed)
+    {
+        PrivacySettings privacy;
+        privacy.allowViewportImages = true;
+        privacy.allowReferenceImages = true;
+
+        auto const filtered = gladius::agent::redactToolPayload(
+          {{"image", {{"data", "unknown-secret"}}},
+           {"images", nlohmann::json::array({{{"data", "array-secret"}}})}},
+          privacy,
+          "custom_image_tool");
+
+        EXPECT_EQ(filtered.dump().find("unknown-secret"), std::string::npos);
+        EXPECT_EQ(filtered.dump().find("array-secret"), std::string::npos);
+        EXPECT_TRUE(filtered["image"]["data"].value("redacted", false));
+        EXPECT_TRUE(filtered["images"][0]["data"].value("redacted", false));
+    }
+
+    TEST(ContextBuilder, NestedMixedImagePayload_RetainsPermittedFields)
+    {
+        PrivacySettings privacy;
+        privacy.allowConversationText = true;
+        privacy.allowModelMetadata = true;
+        privacy.allowValidationResults = true;
+        privacy.allowViewportImages = false;
+        privacy.allowReferenceImages = false;
+
+        auto const filtered = gladius::agent::redactToolPayload(
+          {{"success", true},
+           {"image",
+            {{"data", "viewport-secret"}, {"caption", "visible caption"}}},
+           {"metrics", {{"filledArea", 12.5}}}},
+          privacy,
+          "inspect_plane_intersection");
+
+        EXPECT_TRUE(filtered.value("success", false));
+        EXPECT_EQ(filtered["image"]["caption"].get<std::string>(), "visible caption");
+        EXPECT_EQ(filtered["metrics"]["filledArea"].get<double>(), 12.5);
+        EXPECT_EQ(filtered.dump().find("viewport-secret"), std::string::npos);
+        EXPECT_TRUE(filtered["image"]["data"].value("redacted", false));
+    }
+
+    TEST(ContextBuilder, ExplicitNestedImageKeys_OverrideToolImageDefaults)
+    {
+        PrivacySettings privacy;
+        privacy.allowRawGeometry = true;
+        privacy.allowViewportImages = false;
+        privacy.allowReferenceImages = true;
+
+        auto const capture = gladius::agent::redactToolPayload(
+          {{"reference", {{"data", "reference-secret"}}},
+           {"viewport", {{"data", "viewport-secret"}}}},
+          privacy,
+          "capture_viewport");
+
+        EXPECT_EQ(capture["reference"]["data"].get<std::string>(), "reference-secret");
+        EXPECT_TRUE(capture["viewport"]["data"].value("redacted", false));
+        EXPECT_EQ(capture.dump().find("viewport-secret"), std::string::npos);
+
+        privacy.allowViewportImages = true;
+        privacy.allowReferenceImages = false;
+        auto const generated = gladius::agent::redactToolPayload(
+          {{"viewport", {{"data", "viewport-secret"}}},
+           {"reference", {{"data", "reference-secret"}}}},
+          privacy,
+          "generate_reference_image");
+
+        EXPECT_EQ(generated["viewport"]["data"].get<std::string>(), "viewport-secret");
+        EXPECT_TRUE(generated["reference"]["data"].value("redacted", false));
+        EXPECT_EQ(generated.dump().find("reference-secret"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, MixedSensitiveKeys_AreRedactedWhenAnyCategoryIsDisabled)
+    {
+        PrivacySettings privacy;
+        privacy.allowConversationText = false;
+        privacy.allowValidationResults = true;
+
+        auto filtered = gladius::agent::redactToolPayload(
+          {{"validationDescription", "secret-validation-text"}},
+          privacy,
+          "inspect_plane_intersection");
+
+        EXPECT_EQ(filtered.dump().find("secret-validation-text"), std::string::npos);
+        EXPECT_TRUE(filtered["validationDescription"].value("redacted", false));
+
+        privacy.allowConversationText = true;
+        privacy.allowValidationResults = false;
+        filtered = gladius::agent::redactToolPayload(
+          {{"validationDescription", "secret-validation-text"}},
+          privacy,
+          "inspect_plane_intersection");
+        EXPECT_EQ(filtered.dump().find("secret-validation-text"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, PrivacyFiltersToolPayloadsWithoutDroppingExchange)
+    {
+        ContextBuilder builder;
+        Conversation conversation;
+        conversation.appendAssistant(
+          "assistant secret",
+          {gladius::agent::ToolCall{"c1", "get_raw_mesh", {{"mesh", "secret-call"}}}});
+        conversation.appendToolResult(
+          "c1", {{"vertices", "secret-result"}, {"message", "secret-text"}});
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        privacy.allowConversationText = false;
+        privacy.allowModelMetadata = false;
+        privacy.allowValidationResults = false;
+        privacy.allowRawGeometry = false;
+
+        auto const request =
+          builder.build(conversation, registry, privacy, {}, nullptr, /*appendLiveContext=*/false);
+
+        ASSERT_EQ(request.messages.size(), 2u);
+        std::string providerData;
+        bool sawCall = false;
+        bool sawResult = false;
+        for (auto const & message : request.messages)
+        {
+            for (auto const & part : message.parts)
+            {
+                if (auto const * text = std::get_if<gladius::agent::TextContent>(&part))
+                {
+                    providerData += text->text;
+                }
+                else if (auto const * call = std::get_if<gladius::agent::ToolCall>(&part))
+                {
+                    sawCall = true;
+                    providerData += call->arguments.dump();
+                }
+                else if (auto const * result = std::get_if<gladius::agent::ToolResult>(&part))
+                {
+                    sawResult = true;
+                    providerData += result->value.dump();
+                }
+            }
+        }
+        EXPECT_TRUE(sawCall);
+        EXPECT_TRUE(sawResult);
+        EXPECT_EQ(providerData.find("secret"), std::string::npos);
+    }
+
+    TEST(ContextBuilder, UnknownImageProvenance_FailsClosed)
+    {
+        ContextBuilder builder;
+        Conversation conversation;
+        gladius::agent::Message message;
+        message.role = gladius::agent::MessageRole::User;
+        message.parts.emplace_back(gladius::agent::ImageContent{
+          std::vector<std::byte>{std::byte{1}}, "image/png", gladius::agent::ImageContentKind::Unknown});
+        conversation.append(std::move(message));
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        privacy.allowReferenceImages = true;
+        privacy.allowViewportImages = true;
+        gladius::agent::ContextBuildStats stats;
+
+        auto const request = builder.build(conversation, registry, privacy, {}, &stats);
+
+        EXPECT_EQ(stats.imagesKept, 0u);
+        EXPECT_EQ(stats.imagesDropped, 1u);
+        for (auto const & sent : request.messages)
+        {
+            for (auto const & part : sent.parts)
+            {
+                EXPECT_FALSE(std::holds_alternative<gladius::agent::ImageContent>(part));
+            }
+        }
+    }
+
+    TEST(ContextBuilder, SingleOversizedTextMessage_IsReducedToFitPayloadBudget)
+    {
+        ContextBuilder builder;
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        Conversation empty;
+        gladius::agent::ContextBuildStats fixedStats;
+        (void) builder.build(empty, registry, privacy, {}, &fixedStats, /*appendLiveContext=*/false);
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0;
+        policy.maxPayloadBytes = fixedStats.payloadBytes + 128;
+        builder.setContextPolicy(policy);
+        Conversation conversation;
+        conversation.appendUserText(std::string(20000, 'x'));
+        gladius::agent::ContextBuildStats stats;
+
+        auto const request = builder.build(
+          conversation, registry, privacy, {}, &stats, /*appendLiveContext=*/false);
+
+        ASSERT_EQ(request.messages.size(), 1u);
+        ASSERT_EQ(request.messages.front().parts.size(), 1u);
+        auto const * text = std::get_if<gladius::agent::TextContent>(&request.messages.front().parts.front());
+        ASSERT_NE(text, nullptr);
+        EXPECT_NE(text->text.find("truncated"), std::string::npos);
+        EXPECT_LE(stats.payloadBytes, policy.maxPayloadBytes);
+        EXPECT_EQ(std::get<gladius::agent::TextContent>(conversation.messages().front().parts.front()).text.size(),
+                  20000u);
+    }
+
+    TEST(ContextBuilder, SummaryBytes_AreIncludedInPayloadBudget)
+    {
+        ContextBuilder builder;
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        builder.setSummary(std::string(500, 's'), PrivacySettings{});
+
+        Conversation probe;
+        probe.appendUserText("probe");
+        gladius::agent::ContextBuildStats fixedStats;
+        (void) builder.build(probe, registry, privacy, {}, &fixedStats, /*appendLiveContext=*/false);
+
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0;
+        policy.maxPayloadBytes = fixedStats.fixedPayloadBytes + 128;
+        builder.setContextPolicy(policy);
+        Conversation conversation;
+        conversation.appendUserText(std::string(20000, 'x'));
+        gladius::agent::ContextBuildStats stats;
+
+        auto const request = builder.build(
+          conversation, registry, privacy, {}, &stats, /*appendLiveContext=*/false);
+
+        EXPECT_LE(stats.payloadBytes, policy.maxPayloadBytes);
+        bool sawSummary = false;
+        for (auto const & message : request.messages)
+        {
+            for (auto const & part : message.parts)
+            {
+                if (auto const * text = std::get_if<gladius::agent::TextContent>(&part))
+                {
+                    sawSummary = sawSummary
+                                 || text->text.find("Summary of earlier conversation") != std::string::npos;
+                }
+            }
+        }
+        EXPECT_TRUE(sawSummary);
+    }
+
+    TEST(ContextBuilder, SingleOversizedImageMessage_IsReplacedAndTracked)
+    {
+        ContextBuilder builder;
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        Conversation empty;
+        gladius::agent::ContextBuildStats fixedStats;
+        (void) builder.build(empty, registry, privacy, {}, &fixedStats, /*appendLiveContext=*/false);
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0;
+        policy.maxPayloadBytes = fixedStats.payloadBytes + 128;
+        builder.setContextPolicy(policy);
+        Conversation conversation;
+        conversation.appendUserImage(std::vector<std::byte>(4096, std::byte{1}),
+                                     "image/png",
+                                     gladius::agent::ImageContentKind::Reference);
+        gladius::agent::ContextBuildStats stats;
+
+        auto const request = builder.build(
+          conversation, registry, privacy, {}, &stats, /*appendLiveContext=*/false);
+
+        EXPECT_EQ(stats.imagesKept, 0u);
+        EXPECT_EQ(stats.imagesDropped, 1u);
+        EXPECT_LE(stats.payloadBytes, policy.maxPayloadBytes);
+        for (auto const & message : request.messages)
+        {
+            for (auto const & part : message.parts)
+            {
+                EXPECT_FALSE(std::holds_alternative<gladius::agent::ImageContent>(part));
+            }
+        }
+    }
+
+    TEST(ContextBuilder, FinalToolResult_IsReducedWithoutDroppingItsCall)
+    {
+        ContextBuilder builder;
+        ToolRegistry registry;
+        PrivacySettings privacy;
+        Conversation empty;
+        gladius::agent::ContextBuildStats fixedStats;
+        (void) builder.build(empty, registry, privacy, {}, &fixedStats, /*appendLiveContext=*/false);
+        gladius::agent::ContextPolicy policy;
+        policy.maxHistoryMessages = 0;
+        policy.maxContextTokens = fixedStats.fixedTokens + 80;
+        builder.setContextPolicy(policy);
+        Conversation conversation;
+        conversation.appendAssistant("call", {makeCall("c_big")});
+        conversation.appendToolResult("c_big", {{"blob", std::string(12000, 'z')}});
+
+        auto const request = builder.build(
+          conversation, registry, privacy, {}, nullptr, /*appendLiveContext=*/false);
+
+        ASSERT_EQ(request.messages.size(), 2u);
+        bool sawCall = false;
+        bool sawTruncatedResult = false;
+        for (auto const & message : request.messages)
+        {
+            for (auto const & part : message.parts)
+            {
+                sawCall = sawCall || std::holds_alternative<gladius::agent::ToolCall>(part);
+                if (auto const * result = std::get_if<gladius::agent::ToolResult>(&part))
+                {
+                    sawTruncatedResult = result->value.value("truncated", false);
+                }
+            }
+        }
+        EXPECT_TRUE(sawCall);
+        EXPECT_TRUE(sawTruncatedResult);
+    }
+
+    TEST(ContextBuilder, MixedPrivacyLiveFields_AreOmittedUnlessEveryCategoryIsAllowed)
+    {
+        ContextBuilder builder;
+        ToolRegistry registry;
+        Conversation conversation;
+        DesignContextSnapshot snapshot;
+        snapshot.requirementsSummary = "r1 [geometry] secret requirement";
+        snapshot.designPlanSummary = "secret plan with verification";
+        snapshot.visualReviewSummary = "secret visual review";
+
+        PrivacySettings privacy;
+        privacy.allowModelMetadata = false;
+        auto const restricted = builder.build(conversation, registry, privacy, snapshot);
+        auto const restrictedText = liveContextText(restricted, restricted.messages.size() - 1);
+        EXPECT_EQ(restrictedText.find("secret requirement"), std::string::npos);
+        EXPECT_EQ(restrictedText.find("secret plan"), std::string::npos);
+        EXPECT_EQ(restrictedText.find("secret visual review"), std::string::npos);
+
+        privacy.allowModelMetadata = true;
+        auto const allowed = builder.build(conversation, registry, privacy, snapshot);
+        auto const allowedText = liveContextText(allowed, allowed.messages.size() - 1);
+        EXPECT_NE(allowedText.find("secret requirement"), std::string::npos);
+        EXPECT_NE(allowedText.find("secret plan"), std::string::npos);
+        EXPECT_NE(allowedText.find("secret visual review"), std::string::npos);
+    }
+
     TEST(ContextBuilder, ConversationTextHidden_SummaryIsNotInjected)
     {
         ContextBuilder builder;
-        builder.setSummary("Secret plan details.");
+        builder.setSummary("Secret plan details.", PrivacySettings{});
         ToolRegistry registry;
         PrivacySettings privacy;
         privacy.allowConversationText = false;
@@ -1556,5 +2006,36 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         {
             EXPECT_EQ(liveContextText(request, i).find("Secret plan details."), std::string::npos);
         }
+    }
+
+    TEST(ContextBuilder, LegacySummary_RequiresRawGeometryAndImagePermissions)
+    {
+        ContextBuilder builder;
+        // The one-argument API represents a legacy summary with unknown provenance.
+        builder.setSummary("secret legacy summary");
+        ToolRegistry registry;
+        Conversation conversation;
+        conversation.appendUserText("visible request");
+        PrivacySettings privacy;
+
+        auto const restricted = builder.build(
+          conversation, registry, privacy, {}, nullptr, /*appendLiveContext=*/false);
+        for (std::size_t i = 0; i < restricted.messages.size(); ++i)
+        {
+            EXPECT_EQ(liveContextText(restricted, i).find("secret legacy summary"),
+                      std::string::npos);
+        }
+
+        privacy = gladius::agent::allPrivacyAllowed();
+        auto const allowed = builder.build(
+          conversation, registry, privacy, {}, nullptr, /*appendLiveContext=*/false);
+        bool sawSummary = false;
+        for (std::size_t i = 0; i < allowed.messages.size(); ++i)
+        {
+            sawSummary = sawSummary
+                         || liveContextText(allowed, i).find("secret legacy summary")
+                              != std::string::npos;
+        }
+        EXPECT_TRUE(sawSummary);
     }
 } // namespace agent::tests

@@ -144,7 +144,7 @@ namespace gladius::agent
     struct ContextBuildStats
     {
         std::size_t imagesKept = 0;
-        /// @brief Images that were not sent because their whole messages were dropped
+        /// @brief Images omitted by history pruning, privacy filtering, or overflow recovery
         std::size_t imagesDropped = 0;
         /// @brief Conversation messages actually sent
         std::size_t messagesSent = 0;
@@ -162,6 +162,9 @@ namespace gladius::agent
         std::size_t payloadBytes = 0;
         /// @brief Estimated tokens of the fixed part: system prompt, tool schemas and live context
         std::size_t fixedTokens = 0;
+        /// @brief Measured bytes of the fixed part: system prompt, tool schemas, live context and
+        ///        the rolling summary when one is injected
+        std::size_t fixedPayloadBytes = 0;
         /// @brief Oversized tool results that were replaced by a preview to fit the token budget
         std::size_t toolResultsTruncated = 0;
     };
@@ -216,11 +219,20 @@ namespace gladius::agent
          * @details The window [system, opening, summary, kept tail] is byte-stable between
          *          compaction events: the summary only changes when a new prune chunk is folded into
          *          it, which is the same cadence at which chunk pruning already breaks the prompt
-         *          cache. An empty summary restores today's drop-only behaviour.
+         * cache. An empty summary restores today's drop-only behaviour. The one-argument form
+         * represents legacy unknown provenance and is therefore withheld unless every privacy
+         * category is allowed; pass the settings used to produce a filtered summary explicitly.
          */
         void setSummary(std::string summary) noexcept
         {
+            setSummary(std::move(summary), allPrivacyAllowed());
+        }
+
+        /// @brief Sets a rolling summary together with the privacy settings used to produce it
+        void setSummary(std::string summary, PrivacySettings producedWith) noexcept
+        {
             m_summary = std::move(summary);
+            m_summaryProducedWith = producedWith;
         }
 
         /**
@@ -278,6 +290,7 @@ namespace gladius::agent
         bool m_geometryToolSurface = false;
         AgentRole m_role = AgentRole::Default;
         std::string m_summary;
+        PrivacySettings m_summaryProducedWith = allPrivacyAllowed();
         std::string m_availableSkillsSummary;
         bool m_skillLoadingAvailable = false;
     };

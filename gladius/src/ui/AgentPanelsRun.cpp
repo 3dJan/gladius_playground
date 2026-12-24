@@ -533,7 +533,7 @@ namespace gladius::ui
                   if (runLimits.supportsVision)
                   {
                       m_toolCtx->visualJudge =
-                        [&provider](
+                        [&provider, this](
                           std::string const & goal,
                           std::string const & userRequest,
                           std::vector<std::string> const & requirements,
@@ -556,7 +556,14 @@ namespace gladius::ui
                               }
                           }
                           auto const v = co_await judge.judge(
-                            goal, userRequest, requirements, visualChecks, views, viewFraming, refs);
+                            goal,
+                            userRequest,
+                            requirements,
+                            visualChecks,
+                            views,
+                            viewFraming,
+                            refs,
+                            m_policy.privacy());
                           co_return design::VisualJudgeResult{
                             v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
                       };
@@ -607,6 +614,47 @@ namespace gladius::ui
                   }
                   session.setEventQueue(&m_eventQueue);
                   session.setRunControl(&m_runControl);
+                  session.setPermissionPolicy(m_policy);
+                  session.setRunHooks(agent::AgentRunHooks{
+                    .confirmCallback =
+                      [this](tools::ToolDefinition const &,
+                             nlohmann::json const &) -> coro::task<bool> {
+                          std::unique_lock<std::mutex> lock(m_confirmMutex);
+                          m_confirmCv.wait(lock, [this]() {
+                              return m_confirmationResolved || m_cancellation.isCancelled();
+                          });
+                          bool const ok = m_confirmationApproved && !m_cancellation.isCancelled();
+                          m_awaitingConfirmation = false;
+                          m_confirmationResolved = false;
+                          co_return ok;
+                      },
+                    .steering = &m_steering,
+                    .secondaryLimitProbe =
+                      [this]() -> std::optional<std::pair<agent::AgentLimitKind, std::size_t>> {
+                          if (m_toolCtx != nullptr && m_toolCtx->maxViewportReviews != 0
+                              && m_toolCtx->viewportReviewsUsed >= m_toolCtx->maxViewportReviews)
+                          {
+                              return std::make_pair(agent::AgentLimitKind::ViewportReviews,
+                                                    m_toolCtx->viewportReviewsUsed);
+                          }
+                          return std::nullopt;
+                      },
+                    .problemSolverProvider = orchestratorProvider.get(),
+                    .onStallBlocked =
+                      [this](std::string const & reason)
+                      {
+                          // A nested run that loops without changing the model must block the
+                          // host's open todos instead of spinning until its budget ends.
+                          for (auto const & item : m_todos.items())
+                          {
+                              if (item.status == design::TodoStatus::Pending
+                                  || item.status == design::TodoStatus::InProgress)
+                              {
+                                  (void) m_todos.updateItem(
+                                    item.id, design::TodoStatus::Blocked, reason);
+                              }
+                          }
+                      }});
 
                   agent::DesignSessionConfig sessionConfig;
                   sessionConfig.autonomy = m_policy.autonomy();
@@ -920,7 +968,7 @@ namespace gladius::ui
             if (runLimits.supportsVision)
             {
                 m_toolCtx->visualJudge =
-                  [&provider](
+                  [&provider, this](
                     std::string const & goal,
                     std::string const & userRequest,
                     std::vector<std::string> const & requirements,
@@ -943,7 +991,14 @@ namespace gladius::ui
                         }
                     }
                     auto const v = co_await judge.judge(
-                      goal, userRequest, requirements, visualChecks, views, viewFraming, refs);
+                      goal,
+                      userRequest,
+                      requirements,
+                      visualChecks,
+                      views,
+                      viewFraming,
+                      refs,
+                      m_policy.privacy());
                     co_return design::VisualJudgeResult{
                       v.available, v.passes, v.confidence, v.observed, v.issues, v.error};
                 };

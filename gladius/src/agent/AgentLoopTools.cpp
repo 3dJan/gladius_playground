@@ -83,6 +83,20 @@ namespace gladius::agent
             std::string label;
             ImageContent image;
         };
+
+        [[nodiscard]] ImageContentKind imageKindForTool(std::string const & toolName) noexcept
+        {
+            if (toolName == "generate_reference_image")
+            {
+                return ImageContentKind::Reference;
+            }
+            if (toolName == "capture_viewport" || toolName == "inspect_plane_intersection"
+                || toolName == "set_program_snippet" || toolName == "set_program_snippets")
+            {
+                return ImageContentKind::Viewport;
+            }
+            return ImageContentKind::Unknown;
+        }
     } // namespace
 
     namespace detail
@@ -163,8 +177,9 @@ namespace gladius::agent
             // push a long run past the endpoint's context and request-body limits. Shrink it where it
             // enters the conversation, so neither the request nor the history carries the full size.
             io::ImageNormalisation const normalised = io::normaliseImageForRequest(bytes, mime);
-            outcome.image
-              = ImageContent{std::move(normalised.bytes), std::move(normalised.mimeType)};
+            outcome.image = ImageContent{std::move(normalised.bytes),
+                                         std::move(normalised.mimeType),
+                                         imageKindForTool(call.name)};
             if (!m_limits.supportsVision)
             {
                 result["imageAttached"] = false;
@@ -379,7 +394,8 @@ namespace gladius::agent
                 {
                     m_conversation.appendUserLabeledImage(std::move(pending.label),
                                                           std::move(pending.image.data),
-                                                          std::move(pending.image.mimeType));
+                                                          std::move(pending.image.mimeType),
+                                                          pending.image.kind);
                 }
             }
             co_return outcome;

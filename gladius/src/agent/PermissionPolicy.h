@@ -31,6 +31,32 @@ namespace gladius::agent
         bool allowRawGeometry = false;
     };
 
+    /// @brief Privacy settings in which every category was permitted
+    [[nodiscard]] inline PrivacySettings allPrivacyAllowed() noexcept
+    {
+        return PrivacySettings{.allowConversationText = true,
+                               .allowModelMetadata = true,
+                               .allowValidationResults = true,
+                               .allowViewportImages = true,
+                               .allowReferenceImages = true,
+                               .allowRawGeometry = true};
+    }
+
+    /// @brief True when a summary produced with `producedWith` may be sent under `current`
+    /// @details A summary has no reliable per-field provenance. If its source permitted a
+    ///          category, the current request must permit that category too; categories that
+    ///          were already withheld do not make the summary unsafe.
+    [[nodiscard]] inline bool isSummaryAllowed(PrivacySettings const & producedWith,
+                                               PrivacySettings const & current) noexcept
+    {
+        return (!producedWith.allowConversationText || current.allowConversationText)
+               && (!producedWith.allowModelMetadata || current.allowModelMetadata)
+               && (!producedWith.allowValidationResults || current.allowValidationResults)
+               && (!producedWith.allowViewportImages || current.allowViewportImages)
+               && (!producedWith.allowReferenceImages || current.allowReferenceImages)
+               && (!producedWith.allowRawGeometry || current.allowRawGeometry);
+    }
+
     /// @brief Enforces tool-execution authority and privacy boundaries
     class PermissionPolicy
     {

@@ -1,5 +1,7 @@
 #include "HistoryCompactor.h"
 
+#include "PrivacyFilter.h"
+
 #include <algorithm>
 #include <utility>
 
@@ -64,7 +66,8 @@ namespace gladius::agent
          */
         void renderMessage(Message const & message,
                            std::vector<Content> & parts,
-                           bool supportsVision)
+                           bool supportsVision,
+                           PrivacySettings const & privacy)
         {
             std::string line = std::string("[") + roleLabel(message.role) + "] ";
             bool lineStarted = false;
@@ -83,15 +86,17 @@ namespace gladius::agent
                 if (auto const * call = std::get_if<ToolCall>(&part))
                 {
                     lineStarted = true;
-                    line += "tool call " + call->name + "("
-                            + clip(call->arguments.dump(), kToolArgumentCharCap) + ")\n";
+                    line += "tool call ";
+                    line += privacy.allowModelMetadata ? call->name : "[name withheld]";
+                    line += "(" + clip(call->arguments.dump(), kToolArgumentCharCap) + ")\n";
                     continue;
                 }
                 if (auto const * result = std::get_if<ToolResult>(&part))
                 {
                     lineStarted = true;
-                    line += "tool result " + result->callId + ": "
-                            + clip(result->value.dump(), kToolResultCharCap) + "\n";
+                    line += "tool result ";
+                    line += privacy.allowModelMetadata ? result->callId : "[call id withheld]";
+                    line += ": " + clip(result->value.dump(), kToolResultCharCap) + "\n";
                     continue;
                 }
                 if (auto const * image = std::get_if<ImageContent>(&part))
@@ -105,15 +110,20 @@ namespace gladius::agent
                     }
                     if (supportsVision && !image->data.empty())
                     {
-                        parts.emplace_back(
-                          ImageContent{image->data,
-                                       image->mimeType.empty() ? "image/png" : image->mimeType});
+                        parts.emplace_back(ImageContent{image->data,
+                                                        image->mimeType.empty() ? "image/png"
+                                                                                : image->mimeType,
+                                                        image->kind});
                     }
                     else
                     {
                         lineStarted = true;
-                        line += "<image omitted: " + std::to_string(image->data.size())
-                                + " bytes>\n";
+                        line += "<image omitted";
+                        if (privacy.allowModelMetadata)
+                        {
+                            line += ": " + std::to_string(image->data.size()) + " bytes";
+                        }
+                        line += ">\n";
                     }
                 }
             }
@@ -129,7 +139,9 @@ namespace gladius::agent
       std::vector<Message> const & dropped,
       std::size_t maxSummaryChars,
       bool supportsVision,
-      io::CancellationToken const & cancellation) const
+      io::CancellationToken const & cancellation,
+      PrivacySettings const & privacy,
+      PrivacySettings const & previousSummaryProducedWith) const
     {
         CompactionResult result;
         if (dropped.empty())
@@ -143,8 +155,29 @@ namespace gladius::agent
             co_return result;
         }
 
+        std::map<std::string, std::string> toolNamesByCallId;
+        for (auto const & message : dropped)
+        {
+            for (auto const & part : message.parts)
+            {
+                if (auto const * call = std::get_if<ToolCall>(&part))
+                {
+                    toolNamesByCallId[call->id] = call->name;
+                }
+            }
+        }
+        std::vector<Message> filteredDropped;
+        filteredDropped.reserve(dropped.size());
+        for (auto const & message : dropped)
+        {
+            filteredDropped.push_back(
+              filterMessageForPrivacy(message, privacy, toolNamesByCallId));
+        }
+
         std::vector<Content> parts;
-        if (!previousSummary.empty())
+        if (privacy.allowConversationText && privacy.allowModelMetadata
+            && privacy.allowValidationResults
+            && isSummaryAllowed(previousSummaryProducedWith, privacy) && !previousSummary.empty())
         {
             std::string block = "The existing summary of the conversation so far:\n";
             block += clip(previousSummary, std::max<std::size_t>(1024, maxSummaryChars));
@@ -155,9 +188,9 @@ namespace gladius::agent
                              + std::to_string(dropped.size()) + " messages):";
         parts.reserve(dropped.size() * 2);
         parts.emplace_back(TextContent{std::move(header)});
-        for (auto const & message : dropped)
+        for (auto const & message : filteredDropped)
         {
-            renderMessage(message, parts, supportsVision);
+            renderMessage(message, parts, supportsVision, privacy);
         }
         parts.emplace_back(TextContent{"Rewrite the above into one summary of at most "
                                         + std::to_string(maxSummaryChars) + " characters."});
@@ -177,7 +210,9 @@ namespace gladius::agent
             // context window. Retry once with text-only recent messages so compaction still
             // produces a usable summary instead of failing.
             std::vector<Content> retryParts;
-            if (!previousSummary.empty())
+            if (privacy.allowConversationText && privacy.allowModelMetadata
+                && privacy.allowValidationResults
+                && isSummaryAllowed(previousSummaryProducedWith, privacy) && !previousSummary.empty())
             {
                 std::string block = "The existing summary of the conversation so far:\n";
                 block += clip(previousSummary, std::max<std::size_t>(1024, maxSummaryChars));
@@ -189,9 +224,9 @@ namespace gladius::agent
               TextContent{"Conversation messages to summarize (most recent "
                           + std::to_string(dropped.size() - startIdx) + " of "
                           + std::to_string(dropped.size()) + " messages):"});
-            for (std::size_t i = startIdx; i < dropped.size(); ++i)
+            for (std::size_t i = startIdx; i < filteredDropped.size(); ++i)
             {
-                renderMessage(dropped[i], retryParts, /*supportsVision=*/false);
+                renderMessage(filteredDropped[i], retryParts, /*supportsVision=*/false, privacy);
             }
             retryParts.emplace_back(
               TextContent{"Rewrite the above into one summary of at most "

@@ -1,5 +1,7 @@
 #include "ContextBuilder.h"
 
+#include "PrivacyFilter.h"
+
 #include <sstream>
 
 #include <algorithm>
@@ -666,8 +668,25 @@ namespace gladius::agent
         }
         std::size_t const liveBytes = liveContext.size();
         std::size_t const fixedBytes = req.systemPrompt.size() + toolSchemaBytes(req.tools) + liveBytes;
-        req.messages = filterHistory(conversation, privacy, stats, fixedBytes);
-        if (!m_summary.empty() && privacy.allowConversationText && !req.messages.empty())
+        bool const includeSummary = !m_summary.empty() && privacy.allowConversationText
+                                    && privacy.allowModelMetadata && privacy.allowValidationResults
+                                    && isSummaryAllowed(m_summaryProducedWith, privacy)
+                                    && !conversation.messages().empty();
+        Message summaryMessage;
+        std::size_t summaryBytes = 0;
+        if (includeSummary)
+        {
+            summaryMessage = Message{MessageRole::User,
+                                     {TextContent{std::string{"## Summary of earlier conversation\n"}
+                                                  + m_summary}}};
+            summaryBytes = requestBytes(summaryMessage);
+        }
+        // The rolling summary is fixed for this build just like the system prompt. Include its
+        // wire bytes while pruning so inserting it afterwards cannot push the request over budget.
+        std::size_t const filteringFixedBytes = fixedBytes + summaryBytes;
+        req.messages = filterHistory(conversation, privacy, stats, filteringFixedBytes);
+        bool summaryInserted = false;
+        if (includeSummary && !req.messages.empty())
         {
             // The summary replaces the pruned prefix in place: opening request first, then the
             // folded memory, then the kept tail. Its bytes only change when a new prune chunk is
@@ -696,9 +715,8 @@ namespace gladius::agent
                                                  || !hasToolResult(req.messages[1]));
             std::size_t const insertIndex = canInsertAfterFirst ? 1u : 0u;
             req.messages.insert(req.messages.begin() + static_cast<std::ptrdiff_t>(insertIndex),
-                                Message{MessageRole::User,
-                                        {TextContent{std::string{"## Summary of earlier conversation\n"}
-                                                      + m_summary}}});
+                                std::move(summaryMessage));
+            summaryInserted = true;
         }
         // Providers need to know where the conversation ends: any trailing ephemeral block is
         // regenerated every turn, so a cache breakpoint must never be placed on it.
@@ -706,8 +724,10 @@ namespace gladius::agent
 
         if (stats != nullptr)
         {
+            std::size_t const sentFixedBytes = fixedBytes + (summaryInserted ? summaryBytes : 0);
             stats->payloadBytes = fixedBytes + requestBytes(req.messages);
-            stats->fixedTokens = (fixedBytes + 3) / 4;
+            stats->fixedTokens = (sentFixedBytes + 3) / 4;
+            stats->fixedPayloadBytes = sentFixedBytes;
         }
 
         if (!liveContext.empty())
@@ -787,7 +807,8 @@ namespace gladius::agent
         }
         // Skills are fixed for the whole run: paying them once in the system prompt is cheaper than
         // repeating them in every live-context message.
-        if (m_skillLoadingAvailable && !m_availableSkillsSummary.empty())
+        if (privacy.allowModelMetadata && m_skillLoadingAvailable
+            && !m_availableSkillsSummary.empty())
         {
             appendSection(sys, "Available skills (use load_skill to read detailed guidance)",
                           m_availableSkillsSummary);
@@ -809,16 +830,25 @@ namespace gladius::agent
         std::ostringstream live;
         // A scoped run sees only its own component: the rest of the tree is cost without signal.
         bool const scoped = !snapshot.scopeNodeId.empty();
-        live << "CURRENT STATE (authoritative for model state; USER GOAL is authoritative for intent):\n"
-             << "- Design phase: " << snapshot.designPhase << "\n";
+        // These snapshots are preformatted strings and can contain more than one privacy category.
+        // Omit a mixed field unless every category it may contain is allowed; structured tool
+        // payloads can instead be filtered field by field.
+        bool const textAndMetadata = privacy.allowConversationText && privacy.allowModelMetadata;
+        bool const textMetadataValidation
+          = textAndMetadata && privacy.allowValidationResults;
+        live << "CURRENT STATE (authoritative for model state; USER GOAL is authoritative for intent):\n";
+        if (privacy.allowModelMetadata && !snapshot.designPhase.empty())
+        {
+            live << "- Design phase: " << snapshot.designPhase << "\n";
+        }
 
-        if (!snapshot.goalSummary.empty())
+        if (privacy.allowConversationText && !snapshot.goalSummary.empty())
         {
             live << "- User goal (source of truth): "
                  << capSection(snapshot.goalSummary, 4000, "the original request in conversation");
         }
 
-        if (scoped)
+        if (scoped && privacy.allowModelMetadata)
         {
             live << "- Assigned component: " << snapshot.scopeNodeId << "\n";
             if (!snapshot.namespacePrefix.empty())
@@ -827,7 +857,7 @@ namespace gladius::agent
                      << " (name every function you define '" << snapshot.namespacePrefix
                      << "' or '" << snapshot.namespacePrefix << "_<helper>')\n";
             }
-            if (!snapshot.componentRequirementsSummary.empty())
+            if (textMetadataValidation && !snapshot.componentRequirementsSummary.empty())
             {
                 live << "- Requirements for this component (AI-derived entries are interpretations, "
                         "not user statements):\n"
@@ -845,17 +875,17 @@ namespace gladius::agent
                                    1500,
                                    "get_model_summary");
             }
-            if (!snapshot.inheritedContract.empty())
+            if (textAndMetadata && !snapshot.inheritedContract.empty())
             {
                 live << "- Inherited interface contract (hard constraints):\n"
                      << capSection(snapshot.inheritedContract, 2000, "get_node");
             }
-            if (!snapshot.subtreeSummary.empty())
+            if (textAndMetadata && !snapshot.subtreeSummary.empty())
             {
                 live << "- Your component subtree:\n"
                      << capSection(snapshot.subtreeSummary, 2000, "get_children");
             }
-            if (!snapshot.assignedVariantSummary.empty())
+            if (textAndMetadata && !snapshot.assignedVariantSummary.empty())
             {
                 live
                   << "- Assigned variant: " << snapshot.assignedVariantSummary << "\n"
@@ -866,7 +896,7 @@ namespace gladius::agent
 
         // Not scoped-only: a continuous run has no librarian pass, so the candidates are the only
         // library nudge it gets.
-        if (!snapshot.libraryCandidatesSummary.empty())
+        if (textAndMetadata && !snapshot.libraryCandidatesSummary.empty())
         {
             live << "- Library candidates (search before writing math):\n"
                  << capSection(snapshot.libraryCandidatesSummary, 1000, "search_library_items");
@@ -883,7 +913,7 @@ namespace gladius::agent
                     "call finish_design.\n";
         }
 
-        if (!snapshot.requirementsSummary.empty())
+        if (textAndMetadata && !snapshot.requirementsSummary.empty())
         {
             live << "- Requirements: structured interpretations (AI-derived entries are not "
                     "user-stated):\n"
@@ -897,21 +927,21 @@ namespace gladius::agent
         }
         // Re-surfaced every turn on purpose: the plan is what the loop is supposed to recall, and
         // a model that has to remember it from a pruned history is exactly the failure it prevents.
-        if (!scoped && !snapshot.designPlanSummary.empty())
+        if (textMetadataValidation && !scoped && !snapshot.designPlanSummary.empty())
         {
             live << "- DESIGN PLAN (working plan; subordinate to the User goal, keep it current):\n"
                  << capSection(snapshot.designPlanSummary, 1200, "get_design_plan");
         }
         // Live state, not system text: the constraints change when the agent picks a process,
         // and a mutated system block would invalidate the whole prompt cache.
-        if (privacy.allowModelMetadata && !snapshot.manufacturingConstraints.empty())
+        if (textAndMetadata && !snapshot.manufacturingConstraints.empty())
         {
             live << "- Manufacturing constraints:\n"
                  << capSection(snapshot.manufacturingConstraints, 2000, "get_active_configuration");
         }
         // Never a suggestion: until the scene contains a level set and a build item, every snippet
         // the model writes is unreachable no matter how correct the math is.
-        if (!snapshot.renderabilitySummary.empty())
+        if (privacy.allowValidationResults && !snapshot.renderabilitySummary.empty())
         {
             live << "- THE MODEL DOES NOT RENDER YET: "
                  << capSection(snapshot.renderabilitySummary, 2000, "check_printability")
@@ -919,24 +949,24 @@ namespace gladius::agent
         }
         // The scene renders, but the extent is not trusted: the geometry is cut off at the edge of
         // the evaluation domain, so every screenshot looks clean while features are missing.
-        if (!snapshot.renderWarningSummary.empty())
+        if (privacy.allowValidationResults && !snapshot.renderWarningSummary.empty())
         {
             live << "- MODEL WARNING: " << capSection(snapshot.renderWarningSummary, 1000, "check_printability")
                << "\n";
         }
-        if (!snapshot.budgetWarningSummary.empty())
+        if (privacy.allowModelMetadata && !snapshot.budgetWarningSummary.empty())
         {
             live << "- BUDGET WARNING: " << capSection(snapshot.budgetWarningSummary, 600, "")
                << "\n";
         }
         // Disclosed from turn 1 so a costly independent review is a deliberate spend, not a wall
         // discovered at the end of the run.
-        if (!snapshot.visualReviewSummary.empty())
+        if (textMetadataValidation && !snapshot.visualReviewSummary.empty())
         {
             live << "- VISUAL REVIEWS: " << capSection(snapshot.visualReviewSummary, 400, "")
                << "\n";
         }
-        if (!snapshot.requirementChangesSummary.empty())
+        if (textAndMetadata && !snapshot.requirementChangesSummary.empty())
         {
             live << "- USER REQUIREMENT CHANGES (update your plan accordingly):\n"
                  << capSection(snapshot.requirementChangesSummary, 2000, "get_design_summary");
@@ -949,12 +979,13 @@ namespace gladius::agent
                      << capSection(snapshot.existingModelSummary, 1500, "get_model_summary");
             }
             // On the geometry-only surface the graph only exists to be validated by finish_design.
-            if (!m_geometryToolSurface && !scoped && !snapshot.designGraphSummary.empty())
+            if (textAndMetadata && !m_geometryToolSurface && !scoped
+                && !snapshot.designGraphSummary.empty())
             {
                 live << "- Design graph summary:\n"
                      << capSection(snapshot.designGraphSummary, 3000, "get_design_summary");
             }
-            if (!scoped && !snapshot.activeConfigurationSummary.empty())
+            if (textMetadataValidation && !scoped && !snapshot.activeConfigurationSummary.empty())
             {
                 live << "- Active configuration:\n"
                      << capSection(snapshot.activeConfigurationSummary, 1000, "get_active_configuration");
@@ -970,16 +1001,17 @@ namespace gladius::agent
           && (snapshot.designPhase == "DevelopComponents"
               || snapshot.designPhase == "IntegrateSystem"
               || snapshot.designPhase == "Validate");
-        if (!scoped && !lateModelingPhase && !snapshot.relevantCatalogueSummary.empty())
+        if (textAndMetadata && !scoped && !lateModelingPhase
+            && !snapshot.relevantCatalogueSummary.empty())
         {
             live << "- Relevant catalogue entries:\n"
                  << capSection(snapshot.relevantCatalogueSummary, 2000, "query_catalogue");
         }
-        if (!m_geometryToolSurface && !scoped && !snapshot.todoSummary.empty())
+        if (textAndMetadata && !m_geometryToolSurface && !scoped && !snapshot.todoSummary.empty())
         {
             live << "- Current planning todos:\n" << capSection(snapshot.todoSummary, 2000, "list_todos");
         }
-        if (scoped && !snapshot.assignedChecklistSummary.empty())
+        if (textMetadataValidation && scoped && !snapshot.assignedChecklistSummary.empty())
         {
             live << "- Assigned acceptance checklist (all must pass before you report back):\n"
                  << capSection(snapshot.assignedChecklistSummary, 3000, "list_todos");
@@ -1113,6 +1145,38 @@ namespace gladius::agent
             return std::max<std::size_t>(256u, base64Bytes / 4u);
         }
 
+        /// @brief Estimated provider tokens for one provider-bound message
+        [[nodiscard]] std::size_t estimateMessageTokens(Message const & msg)
+        {
+            if (msg.cachedTokenEstimate != 0)
+            {
+                return msg.cachedTokenEstimate;
+            }
+            std::size_t chars = 16;
+            std::size_t imageTokens = 0;
+            for (auto const & part : msg.parts)
+            {
+                if (auto const * t = std::get_if<TextContent>(&part))
+                {
+                    chars += t->text.size();
+                }
+                else if (auto const * tc = std::get_if<ToolCall>(&part))
+                {
+                    chars += tc->name.size() + tc->arguments.dump().size();
+                }
+                else if (auto const * tr = std::get_if<ToolResult>(&part))
+                {
+                    chars += tr->value.dump().size();
+                }
+                else if (auto const * img = std::get_if<ImageContent>(&part))
+                {
+                    imageTokens += estimateImageTokens(*img);
+                }
+            }
+            msg.cachedTokenEstimate = (chars + 3) / 4 + imageTokens;
+            return msg.cachedTokenEstimate;
+        }
+
         /// @brief True when a message carries blocks of the given kind
         template<typename Block>
         [[nodiscard]] bool hasBlock(Message const & msg)
@@ -1142,6 +1206,10 @@ namespace gladius::agent
         [[nodiscard]] std::size_t alignToPruneBoundary(std::vector<Message> const & messages,
                                                        std::size_t index)
         {
+            if (messages.size() < 2)
+            {
+                return 0;
+            }
             auto const last = messages.size() - 1;
             index = std::clamp<std::size_t>(index, 1, last);
             while (index < last && !isPruneBoundary(messages, index))
@@ -1152,7 +1220,144 @@ namespace gladius::agent
             {
                 --index;
             }
-            return index;
+            // Keeping every message is safer than sending a tool result without its call.
+            return isPruneBoundary(messages, index) ? index : 0;
+        }
+
+        [[nodiscard]] bool withinRequestBudgets(Message const & msg,
+                                                std::size_t fixedBytes,
+                                                ContextPolicy const & policy)
+        {
+            std::size_t const tokens = (fixedBytes + 3) / 4 + estimateMessageTokens(msg);
+            std::size_t const bytes = fixedBytes + requestBytes(msg);
+            return (policy.maxContextTokens == 0 || tokens <= policy.maxContextTokens)
+                   && (policy.maxPayloadBytes == 0 || bytes <= policy.maxPayloadBytes);
+        }
+
+        /// @brief Keep a valid UTF-8 prefix no longer than `maxBytes`
+        [[nodiscard]] std::string utf8Prefix(std::string const & text, std::size_t maxBytes)
+        {
+            std::size_t cut = std::min(maxBytes, text.size());
+            while (cut > 0 && cut < text.size()
+                   && (static_cast<unsigned char>(text[cut]) & 0xC0u) == 0x80u)
+            {
+                --cut;
+            }
+            return text.substr(0, cut);
+        }
+
+        /// @brief Reduce the last remaining message when whole-message pruning cannot fit it
+        /// @details This is intentionally an overflow-only rewrite. Normal history filtering keeps
+        ///          the append-only prefix byte-stable; here the opening goal is retained from the
+        ///          front and images or large JSON payloads are replaced by small placeholders.
+        bool reduceOversizedMessage(Message & msg,
+                                    std::size_t fixedBytes,
+                                    ContextPolicy const & policy,
+                                    ContextBuildStats * stats)
+        {
+            if (withinRequestBudgets(msg, fixedBytes, policy))
+            {
+                return false;
+            }
+            bool reduced = false;
+            for (auto & part : msg.parts)
+            {
+                if (auto * image = std::get_if<ImageContent>(&part);
+                    image != nullptr && !image->data.empty())
+                {
+                    if (stats != nullptr)
+                    {
+                        ++stats->imagesDropped;
+                        if (stats->imagesKept > 0)
+                        {
+                            --stats->imagesKept;
+                        }
+                        auto const bytes = image->data.size();
+                        stats->imageBytesSent = stats->imageBytesSent >= bytes
+                                                  ? stats->imageBytesSent - bytes
+                                                  : 0;
+                    }
+                    part = TextContent{"[image omitted to fit request]"};
+                    msg.cachedTokenEstimate = 0;
+                    msg.cachedWireBytes = 0;
+                    reduced = true;
+                }
+            }
+
+            while (!withinRequestBudgets(msg, fixedBytes, policy))
+            {
+                Content * largest = nullptr;
+                std::size_t largestBytes = 0;
+                for (auto & part : msg.parts)
+                {
+                    std::size_t bytes = 0;
+                    if (auto * text = std::get_if<TextContent>(&part))
+                    {
+                        bytes = text->text.size();
+                    }
+                    else if (std::holds_alternative<ToolCall>(part))
+                    {
+                        // Rewriting an old call's arguments can produce a call the provider cannot
+                        // execute or match to its result. Leave it for the overflow diagnostic.
+                        bytes = 0;
+                    }
+                    else if (auto * result = std::get_if<ToolResult>(&part))
+                    {
+                        bytes = result->value.dump().size();
+                        if (bytes <= 64)
+                        {
+                            bytes = 0;
+                        }
+                    }
+                    if (bytes > largestBytes)
+                    {
+                        largestBytes = bytes;
+                        largest = &part;
+                    }
+                }
+                if (largest == nullptr || largestBytes <= 1)
+                {
+                    break;
+                }
+
+                if (auto * text = std::get_if<TextContent>(largest))
+                {
+                    std::size_t const oldSize = text->text.size();
+                    if (oldSize > 64)
+                    {
+                        constexpr char const * suffix = "\n...[truncated]";
+                        std::size_t const target = oldSize / 2;
+                        std::size_t const suffixSize = std::char_traits<char>::length(suffix);
+                        std::size_t const prefixBytes = target > suffixSize
+                                                          ? target - suffixSize
+                                                          : 0;
+                        text->text = utf8Prefix(text->text, prefixBytes)
+                                   + (prefixBytes > 0 ? suffix : "");
+                        if (text->text.size() >= oldSize)
+                        {
+                            text->text = "x";
+                        }
+                    }
+                    else
+                    {
+                        text->text = "x";
+                    }
+                }
+                else if (auto * result = std::get_if<ToolResult>(largest))
+                {
+                    std::size_t const oldSize = result->value.dump().size();
+                    result->value = nlohmann::json{
+                      {"truncated", true}, {"originalBytes", oldSize}};
+                    if (stats != nullptr)
+                    {
+                        ++stats->toolResultsTruncated;
+                    }
+                }
+                msg.cachedTokenEstimate = 0;
+                msg.cachedWireBytes = 0;
+                reduced = true;
+            }
+            return reduced;
         }
     } // namespace
 
@@ -1185,35 +1390,6 @@ namespace gladius::agent
             firstSent = alignToPruneBoundary(messages, requested);
         }
 
-        auto estimateMessageTokens = [](Message const & msg) -> std::size_t {
-            if (msg.cachedTokenEstimate != 0)
-            {
-                return msg.cachedTokenEstimate;
-            }
-            std::size_t chars = 16;
-            std::size_t imageTokens = 0;
-            for (auto const & part : msg.parts)
-            {
-                if (auto const * t = std::get_if<TextContent>(&part))
-                {
-                    chars += t->text.size();
-                }
-                else if (auto const * tc = std::get_if<ToolCall>(&part))
-                {
-                    chars += tc->name.size() + tc->arguments.dump().size();
-                }
-                else if (auto const * tr = std::get_if<ToolResult>(&part))
-                {
-                    chars += tr->value.dump().size();
-                }
-                else if (auto const * img = std::get_if<ImageContent>(&part))
-                {
-                    imageTokens += estimateImageTokens(*img);
-                }
-            }
-            msg.cachedTokenEstimate = (chars + 3) / 4 + imageTokens;
-            return msg.cachedTokenEstimate;
-        };
         if (m_policy.maxContextTokens > 0 && messages.size() > 1)
         {
             std::size_t totalTokens = (fixedBytes + 3) / 4;
@@ -1274,28 +1450,28 @@ namespace gladius::agent
 
         bool const imagesAllowed =
           (privacy.allowViewportImages || privacy.allowReferenceImages) && !m_policy.dropHistoryImages;
-        if (imagesAllowed && m_policy.maxImagesInHistory > 0 && messages.size() > 1)
-        {
-            auto countImages = [&messages](std::size_t from, std::size_t to) {
-                std::size_t count = 0;
-                for (std::size_t i = from; i < to; ++i)
+        auto const countAllowedImages = [&messages, &privacy](std::size_t from, std::size_t to) {
+            std::size_t count = 0;
+            for (std::size_t i = from; i < to; ++i)
+            {
+                for (auto const & part : messages[i].parts)
                 {
-                    for (auto const & part : messages[i].parts)
+                    if (auto const * image = std::get_if<ImageContent>(&part);
+                        image != nullptr && isImageAllowed(*image, privacy))
                     {
-                        if (std::holds_alternative<ImageContent>(part))
-                        {
-                            ++count;
-                        }
+                        ++count;
                     }
                 }
-                return count;
-            };
-
+            }
+            return count;
+        };
+        if (imagesAllowed && m_policy.maxImagesInHistory > 0 && messages.size() > 1)
+        {
             // Images are the most expensive payload in the window. Dropping them by rewriting an old
             // message into a placeholder would change bytes that were already sent, so the whole
             // message goes away instead: the remaining window is a suffix of what was sent before.
             std::size_t const chunk = std::max<std::size_t>(1, m_policy.imagePruneChunk);
-            std::size_t windowImages = countImages(firstSent, messages.size());
+            std::size_t windowImages = countAllowedImages(firstSent, messages.size());
             while (windowImages > m_policy.maxImagesInHistory && firstSent + 1 < messages.size())
             {
                 std::size_t nextFirst =
@@ -1304,7 +1480,7 @@ namespace gladius::agent
                 {
                     break;
                 }
-                std::size_t const dropped = countImages(firstSent, nextFirst);
+                std::size_t const dropped = countAllowedImages(firstSent, nextFirst);
                 windowImages -= dropped;
                 firstSent = nextFirst;
                 if (stats != nullptr)
@@ -1314,54 +1490,66 @@ namespace gladius::agent
             }
         }
 
+        std::map<std::string, std::string> toolNamesByCallId;
+        for (auto const & msg : messages)
+        {
+            for (auto const & part : msg.parts)
+            {
+                if (auto const * call = std::get_if<ToolCall>(&part))
+                {
+                    toolNamesByCallId[call->id] = call->name;
+                }
+            }
+        }
+
         std::vector<Message> filtered;
         filtered.reserve(messages.size() - firstSent);
         for (std::size_t i = firstSent; i < messages.size(); ++i)
         {
             Message const & msg = messages[i];
-            Message out;
-            out.role = msg.role;
-            bool droppedPart = false;
+            std::size_t imagesBefore = 0;
             for (auto const & part : msg.parts)
             {
-                if (std::holds_alternative<ImageContent>(part))
-                {
-                    if (!imagesAllowed)
-                    {
-                        droppedPart = true;
-                        continue;
-                    }
-                    out.parts.push_back(part);
-                    if (stats != nullptr)
-                    {
-                        ++stats->imagesKept;
-                        stats->imageBytesSent
-                          += static_cast<std::size_t>(std::get<ImageContent>(part).data.size());
-                    }
-                    continue;
-                }
-
-                if (std::holds_alternative<ToolResult>(part))
-                {
-                    out.parts.push_back(part);
-                    continue;
-                }
-
-                if (std::holds_alternative<TextContent>(part) && !privacy.allowConversationText)
-                {
-                    droppedPart = true;
-                    continue;
-                }
-                out.parts.push_back(part);
+                imagesBefore += std::holds_alternative<ImageContent>(part) ? 1u : 0u;
             }
-            // The estimates describe the parts, so they stay valid only when nothing was dropped.
-            if (!droppedPart)
+            bool droppedPart = false;
+            Message out = filterMessageForPrivacy(msg, privacy, toolNamesByCallId, &droppedPart);
+            if (m_policy.dropHistoryImages)
             {
-                out.cachedTokenEstimate = msg.cachedTokenEstimate;
-                out.cachedWireBytes = msg.cachedWireBytes;
+                for (auto & part : out.parts)
+                {
+                    if (std::holds_alternative<ImageContent>(part))
+                    {
+                        part = TextContent{"[image omitted by context policy]"};
+                        droppedPart = true;
+                    }
+                }
             }
+            std::size_t imagesAfter = 0;
+            for (auto const & part : out.parts)
+            {
+                imagesAfter += std::holds_alternative<ImageContent>(part) ? 1u : 0u;
+            }
+            if (stats != nullptr)
+            {
+                stats->imagesDropped += imagesBefore - imagesAfter;
+            }
+            // Privacy redaction and part removal invalidate both cached measurements.
+            out.cachedTokenEstimate = 0;
+            out.cachedWireBytes = 0;
             if (!out.parts.empty())
             {
+                for (auto const & part : out.parts)
+                {
+                    if (auto const * image = std::get_if<ImageContent>(&part))
+                    {
+                        if (stats != nullptr)
+                        {
+                            ++stats->imagesKept;
+                            stats->imageBytesSent += image->data.size();
+                        }
+                    }
+                }
                 filtered.push_back(std::move(out));
             }
         }
@@ -1425,6 +1613,25 @@ namespace gladius::agent
                     }
                 }
             }
+        }
+
+        // If the final retained message cannot be removed by suffix pruning, reduce only that
+        // message when an explicit token or byte budget requires it. The other messages are fixed
+        // for this pass, so a large tail tool result is recoverable even when its call must remain
+        // paired with it. If the fixed overhead alone is too large, leave content intact and let
+        // AgentLoop report the specific failure.
+        bool const fixedOverflows =
+          (m_policy.maxContextTokens > 0 && (fixedBytes + 3) / 4 >= m_policy.maxContextTokens)
+          || (m_policy.maxPayloadBytes > 0 && fixedBytes >= m_policy.maxPayloadBytes);
+        if (!fixedOverflows && !filtered.empty()
+            && (m_policy.maxContextTokens > 0 || m_policy.maxPayloadBytes > 0))
+        {
+            std::size_t otherBytes = fixedBytes;
+            for (std::size_t i = 0; i + 1 < filtered.size(); ++i)
+            {
+                otherBytes += requestBytes(filtered[i]);
+            }
+            (void) reduceOversizedMessage(filtered.back(), otherBytes, m_policy, stats);
         }
         return filtered;
     }

@@ -2,6 +2,7 @@
 
 #include "../io/CancellationToken.h"
 #include "Conversation.h"
+#include "PermissionPolicy.h"
 #include "providers/IAiProvider.h"
 
 #include <coro/coro.hpp>
@@ -53,13 +54,18 @@ namespace gladius::agent
          * @param maxSummaryChars Target cap the summary should stay under
          * @param supportsVision False when the model cannot see images, which renders them as
          *                       placeholders instead of asking for descriptions
+         * @param privacy Provider-bound privacy controls; omitted for the legacy all-allowed default
+         * @param previousSummaryProducedWith Privacy settings used for `previousSummary`; unknown
+         *        legacy provenance requires every category to be allowed before it is reused
          */
         [[nodiscard]] coro::task<CompactionResult> compact(
           std::string const & previousSummary,
           std::vector<Message> const & dropped,
           std::size_t maxSummaryChars,
           bool supportsVision,
-          io::CancellationToken const & cancellation) const;
+          io::CancellationToken const & cancellation,
+          PrivacySettings const & privacy = {},
+          PrivacySettings const & previousSummaryProducedWith = allPrivacyAllowed()) const;
 
       private:
         IAiProvider & m_provider;

@@ -729,8 +729,7 @@ namespace gladius::agent
 
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, m_ctx, surface);
-        PermissionPolicy policy;
-        policy.setAutonomy(autonomy);
+        PermissionPolicy policy = m_policy;
         tools::ToolExecutor executor(registry,
                                      [&policy](tools::ToolDefinition const & def,
                                                nlohmann::json const & args)
@@ -793,6 +792,7 @@ namespace gladius::agent
                 }
                 return m_ctx.subtaskReports > 0;
             },
+            .confirmCallback = m_runHooks.confirmCallback,
             .snapshotProvider =
               [this, autonomy]()
               {
@@ -814,7 +814,12 @@ namespace gladius::agent
                   return snap;
               },
             .traceRecorder = trace,
-            .runControl = m_runControl}));
+            .runControl = m_runControl,
+            .secondaryLimitProbe = m_runHooks.secondaryLimitProbe,
+            .steering = m_runHooks.steering,
+            .problemSolverProvider = m_runHooks.problemSolverProvider,
+            .onStallBlocked = m_runHooks.onStallBlocked,
+            .stallReanchorProvider = m_runHooks.stallReanchorProvider}));
 
         m_ctx.subtaskGate = {};
         outcome.modelTurns = result.modelTurns;
@@ -895,8 +900,7 @@ namespace gladius::agent
 
         tools::ToolRegistry registry;
         design::registerDesignTools(registry, m_ctx, design::DesignToolSurface::Concept);
-        PermissionPolicy policy;
-        policy.setAutonomy(autonomy);
+        PermissionPolicy policy = m_policy;
         tools::ToolExecutor executor(registry,
                                      [&policy](tools::ToolDefinition const & def,
                                                nlohmann::json const & args)
@@ -939,6 +943,7 @@ namespace gladius::agent
           cancellation,
           AgentRunOptions{
             .isDesignComplete = [this]() { return m_ctx.subtaskReports > 0; },
+            .confirmCallback = m_runHooks.confirmCallback,
             .snapshotProvider =
               [this, autonomy]()
               {
@@ -963,7 +968,12 @@ namespace gladius::agent
                   return snap;
               },
             .traceRecorder = trace,
-            .runControl = m_runControl}));
+            .runControl = m_runControl,
+            .secondaryLimitProbe = m_runHooks.secondaryLimitProbe,
+            .steering = m_runHooks.steering,
+            .problemSolverProvider = m_runHooks.problemSolverProvider,
+            .onStallBlocked = m_runHooks.onStallBlocked,
+            .stallReanchorProvider = m_runHooks.stallReanchorProvider}));
 
         outcome.modelTurns = result.modelTurns;
         outcome.toolCalls = result.toolCalls;
@@ -1097,6 +1107,12 @@ namespace gladius::agent
                                            trace::AgentTraceRecorder * trace)
     {
         DesignSessionResult session;
+        if (!m_permissionPolicySet)
+        {
+            m_policy.setAutonomy(config.autonomy);
+        }
+        auto const effectiveAutonomy = m_policy.autonomy();
+        m_ctx.autonomous = effectiveAutonomy == AutonomyLevel::WorkAutonomously;
 
         if (config.orchestrator.conversationReuse == ConversationReuse::SharedAcrossAllRuns)
         {
@@ -1119,7 +1135,7 @@ namespace gladius::agent
                                design::DesignToolSurface::Requirements,
                                prompt,
                                config.requirementsLimits,
-                               config.autonomy,
+                               effectiveAutonomy,
                                cancellation,
                                trace);
             session.requirementsTurns = outcome.modelTurns;
@@ -1149,7 +1165,7 @@ namespace gladius::agent
             auto const outcome = runConceptPhase(userRequest,
                                                  conversation,
                                                  config.conceptLimits,
-                                                 config.autonomy,
+                                                 effectiveAutonomy,
                                                  cancellation,
                                                  trace);
             session.conceptTurns = outcome.modelTurns;
@@ -1242,8 +1258,7 @@ namespace gladius::agent
             tools::ToolRegistry registry;
             design::registerDesignTools(registry, m_ctx, design::DesignToolSurface::ContinuousDevelop);
 
-            PermissionPolicy policy;
-            policy.setAutonomy(config.autonomy);
+            PermissionPolicy policy = m_policy;
             tools::ToolExecutor executor(registry,
                                          [&policy](tools::ToolDefinition const & def,
                                                    nlohmann::json const & args)
@@ -1360,8 +1375,9 @@ namespace gladius::agent
             AgentRunOptions devOptions{
                 .isDesignComplete =
                   [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+                .confirmCallback = m_runHooks.confirmCallback,
                 .snapshotProvider =
-                  [this, autonomy = config.autonomy, userGoal = userRequest,
+                  [this, autonomy = effectiveAutonomy, userGoal = userRequest,
                    libraryCandidates = libraryCandidatesText]()
                   {
                       DesignContextSnapshot snap;
@@ -1413,23 +1429,38 @@ namespace gladius::agent
                   },
                 .traceRecorder = trace,
                 .runControl = m_runControl,
-                .onStallBlocked =
-                  planEnabled
-                    ? std::function<void(std::string const &)>(
-                        [this](std::string const & reason)
+                .secondaryLimitProbe = m_runHooks.secondaryLimitProbe,
+                .steering = m_runHooks.steering,
+                .problemSolverProvider = m_runHooks.problemSolverProvider,
+                .onStallBlocked = [this, planEnabled](std::string const & reason)
+                {
+                    if (m_runHooks.onStallBlocked)
+                    {
+                        m_runHooks.onStallBlocked(reason);
+                    }
+                    if (planEnabled)
+                    {
+                        if (auto const * active = m_graph.plan().activeMilestone())
                         {
-                            if (auto const * active = m_graph.plan().activeMilestone())
-                            {
-                                std::string error;
-                                m_graph.plan().blockMilestone(active->id, reason, &error);
-                            }
-                        })
-                    : std::function<void(std::string const &)>{},
+                            std::string error;
+                            m_graph.plan().blockMilestone(active->id, reason, &error);
+                        }
+                    }
+                },
                 .stallReanchorProvider =
-                  config.designPlanMode == DesignPlanMode::Full
-                    ? std::function<std::string()>([this]()
-                                                   { return m_graph.plan().summarizeReanchor(); })
-                    : std::function<std::string()>{}};
+                  [this, planEnabled, planMode = config.designPlanMode]()
+                {
+                    std::string reanchor;
+                    if (planEnabled && planMode == DesignPlanMode::Full)
+                    {
+                        reanchor = m_graph.plan().summarizeReanchor();
+                    }
+                    if (reanchor.empty() && m_runHooks.stallReanchorProvider)
+                    {
+                        reanchor = m_runHooks.stallReanchorProvider();
+                    }
+                    return reanchor;
+                }};
             auto const devResult = coro::sync_wait(loop.run(
               conversation,
               *provider,
@@ -1440,7 +1471,7 @@ namespace gladius::agent
               events,
               config.developLimits,
               cancellation,
-              std::move(devOptions)));
+              devOptions));
 
             if (m_ctx.transactions.isActive() && m_targetDocument != nullptr
                 && m_targetDocument->getAssembly() != nullptr)
@@ -1517,9 +1548,14 @@ namespace gladius::agent
                       AgentRunOptions{
                         .isDesignComplete =
                           [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
+                        .confirmCallback = devOptions.confirmCallback,
                         .snapshotProvider = devOptions.snapshotProvider,
                         .traceRecorder = trace,
                         .runControl = m_runControl,
+                        .secondaryLimitProbe = devOptions.secondaryLimitProbe,
+                        .steering = devOptions.steering,
+                        .problemSolverProvider = devOptions.problemSolverProvider,
+                        .onStallBlocked = devOptions.onStallBlocked,
                         .stallReanchorProvider = devOptions.stallReanchorProvider}));
                     session.developTurns += contResult.modelTurns;
                     session.developToolCalls += contResult.toolCalls;
@@ -1569,7 +1605,7 @@ namespace gladius::agent
                                design::DesignToolSurface::Decomposition,
                                prompt,
                                config.decompositionLimits,
-                               config.autonomy,
+                               effectiveAutonomy,
                                cancellation,
                                trace);
             session.decompositionTurns = outcome.modelTurns;
@@ -1615,7 +1651,7 @@ namespace gladius::agent
                                design::DesignToolSurface::Librarian,
                                prompt,
                                config.librarianLimits,
-                               config.autonomy,
+                               effectiveAutonomy,
                                cancellation,
                                trace);
             session.librarianTurns = outcome.modelTurns;
@@ -1651,6 +1687,8 @@ namespace gladius::agent
             }
             orchestrator.setEventQueue(m_eventQueue);
             orchestrator.setRunControl(m_runControl);
+            orchestrator.setPermissionPolicy(m_policy);
+            orchestrator.setRunHooks(m_runHooks);
             orchestrator.setUserRequest(userRequest);
             orchestrator.setSharedConversation(m_sharedRunConversation);
             // The host's viewport capture and vision judge drive the per-iteration visual review;
@@ -1661,10 +1699,8 @@ namespace gladius::agent
             // Scrum: the first pass accepts MVPs on the coarse gates, later iterations prove the
             // full acceptance checklist.
             orchestratorConfig.mvpGateRelaxed = true;
-            if (config.autonomy == AutonomyLevel::WorkAutonomously)
-            {
-                orchestratorConfig.autonomous = true;
-            }
+            orchestratorConfig.autonomous =
+              effectiveAutonomy == AutonomyLevel::WorkAutonomously;
             session.orchestration =
               orchestrator.run(session.componentTasks, orchestratorConfig, cancellation, trace);
             if (!session.orchestration.completed)
@@ -1714,8 +1750,7 @@ namespace gladius::agent
                     auto provider = m_providerFactory();
                     if (provider)
                     {
-                        PermissionPolicy repairPolicy;
-                        repairPolicy.setAutonomy(config.autonomy);
+                        PermissionPolicy repairPolicy = m_policy;
                         tools::ToolExecutor repairExecutor(
                           fullRegistry,
                           [&repairPolicy](tools::ToolDefinition const & def,
@@ -1758,8 +1793,14 @@ namespace gladius::agent
                                 .isDesignComplete =
                                   [this]()
                                   { return m_graph.phase() == design::DesignPhase::Complete; },
+                                .confirmCallback = m_runHooks.confirmCallback,
                                 .traceRecorder = trace,
-                                .runControl = m_runControl}));
+                                .runControl = m_runControl,
+                                .secondaryLimitProbe = m_runHooks.secondaryLimitProbe,
+                                .steering = m_runHooks.steering,
+                                .problemSolverProvider = m_runHooks.problemSolverProvider,
+                                .onStallBlocked = m_runHooks.onStallBlocked,
+                                .stallReanchorProvider = m_runHooks.stallReanchorProvider}));
                             session.developTurns += repairResult.modelTurns;
                             session.developToolCalls += repairResult.toolCalls;
                             session.developUsage.accumulate(repairResult.usage);

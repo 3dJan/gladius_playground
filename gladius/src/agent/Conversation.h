@@ -14,11 +14,21 @@ namespace gladius::agent
         std::string text;
     };
 
+    /// @brief Source of an image, used to apply independent privacy controls
+    enum class ImageContentKind
+    {
+        Reference,
+        Viewport,
+        Unknown
+    };
+
     /// @brief Binary image content block (e.g. PNG viewport capture or reference image)
     struct ImageContent
     {
         std::vector<std::byte> data;
         std::string mimeType = "image/png";
+        /// @brief Untagged in-memory images are user references; captured views must set Viewport
+        ImageContentKind kind = ImageContentKind::Reference;
     };
 
     /// @brief Model-requested tool invocation
@@ -65,10 +75,13 @@ namespace gladius::agent
       public:
         void append(Message message);
         void appendUserText(std::string text);
-        void appendUserImage(std::vector<std::byte> data, std::string mimeType = "image/png");
+        void appendUserImage(std::vector<std::byte> data,
+                             std::string mimeType = "image/png",
+                             ImageContentKind kind = ImageContentKind::Reference);
         void appendUserLabeledImage(std::string label,
                                     std::vector<std::byte> data,
-                                    std::string mimeType = "image/png");
+                                    std::string mimeType = "image/png",
+                                    ImageContentKind kind = ImageContentKind::Reference);
         void appendAssistant(std::string text, std::vector<ToolCall> toolCalls = {});
         void appendToolResult(std::string callId, nlohmann::json value);
         void clear();

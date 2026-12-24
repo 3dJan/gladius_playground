@@ -223,7 +223,9 @@ namespace gladius::agent::tests
           {toolCallMessage, toolResultMessage},
           4000,
           false,
-          io::CancellationToken{}));
+          io::CancellationToken{},
+          PrivacySettings{},
+          PrivacySettings{}));
 
         // Assert
         EXPECT_TRUE(result.ok);
@@ -309,5 +311,112 @@ namespace gladius::agent::tests
         auto const prompt = joinUserText(provider.capturedRequests[0]);
         EXPECT_NE(prompt.find("clipped"), std::string::npos);
         EXPECT_LT(prompt.size(), 10000u);
+    }
+    TEST(HistoryCompactor, Compact_PrivacyFiltersInitialAndRetryRequests)
+    {
+        ScriptCompactorProvider provider;
+        provider.responses.push(CompletionResponse{});
+        provider.responses.back().success = false;
+        provider.responses.back().error = "context overflow";
+        provider.responses.push(CompletionResponse{"summary", {}, "stop", true, ""});
+        HistoryCompactor compactor{provider};
+        Message call;
+        call.role = MessageRole::Assistant;
+        call.parts.push_back(ToolCall{"c1", "get_raw_mesh", {{"mesh", "secret-call"}}});
+        Message resultMessage;
+        resultMessage.role = MessageRole::Tool;
+        resultMessage.parts.push_back(ToolResult{"c1", {{"vertices", "secret-result"}}});
+        Message imageMessage;
+        imageMessage.role = MessageRole::User;
+        imageMessage.parts.push_back(TextContent{"secret-text"});
+        imageMessage.parts.push_back(
+          ImageContent{std::vector<std::byte>{std::byte{1}}, "image/png"});
+        PrivacySettings privacy;
+        privacy.allowConversationText = false;
+        privacy.allowModelMetadata = false;
+        privacy.allowValidationResults = false;
+        privacy.allowRawGeometry = false;
+        privacy.allowReferenceImages = false;
+        privacy.allowViewportImages = false;
+
+        auto const compacted = coro::sync_wait(compactor.compact(
+          "secret previous summary",
+          {call, resultMessage, imageMessage},
+          4000,
+          true,
+          io::CancellationToken{},
+          privacy));
+
+        ASSERT_TRUE(compacted.ok) << compacted.error;
+        ASSERT_EQ(provider.capturedRequests.size(), 2u);
+        for (auto const & request : provider.capturedRequests)
+        {
+            EXPECT_EQ(joinUserText(request).find("secret"), std::string::npos);
+            EXPECT_EQ(countImages(request), 0u);
+        }
+    }
+
+    TEST(HistoryCompactor, Compact_RestrictedMetadataHidesToolNamesAndCallIds)
+    {
+        ScriptCompactorProvider provider;
+        HistoryCompactor compactor{provider};
+        Message call;
+        call.role = MessageRole::Assistant;
+        call.parts.push_back(ToolCall{"secret-call-id", "secret_tool_name", {{"value", 1}}});
+        Message resultMessage;
+        resultMessage.role = MessageRole::Tool;
+        resultMessage.parts.push_back(ToolResult{"secret-call-id", {{"value", 2}}});
+        PrivacySettings privacy;
+        privacy.allowModelMetadata = false;
+
+        auto const compacted = coro::sync_wait(compactor.compact(
+          "", {call, resultMessage}, 4000, false, io::CancellationToken{}, privacy));
+
+        ASSERT_TRUE(compacted.ok) << compacted.error;
+        auto const prompt = joinUserText(provider.capturedRequests[0]);
+        EXPECT_EQ(prompt.find("secret-call-id"), std::string::npos);
+        EXPECT_EQ(prompt.find("secret_tool_name"), std::string::npos);
+    }
+
+    TEST(HistoryCompactor, Compact_RestrictedMetadataDoesNotReusePreviousSummary)
+    {
+        ScriptCompactorProvider provider;
+        HistoryCompactor compactor{provider};
+        PrivacySettings privacy;
+        privacy.allowModelMetadata = false;
+
+        auto const compacted = coro::sync_wait(compactor.compact(
+          "secret metadata summary",
+          {makeTextMessage(MessageRole::User, "visible text")},
+          4000,
+          false,
+          io::CancellationToken{},
+          privacy));
+
+        ASSERT_TRUE(compacted.ok) << compacted.error;
+        auto const prompt = joinUserText(provider.capturedRequests[0]);
+        EXPECT_EQ(prompt.find("secret metadata summary"), std::string::npos);
+        EXPECT_NE(prompt.find("visible text"), std::string::npos);
+    }
+
+    TEST(HistoryCompactor, Compact_RestrictedRawGeometryDoesNotReusePreviousSummary)
+    {
+        ScriptCompactorProvider provider;
+        HistoryCompactor compactor{provider};
+        PrivacySettings privacy;
+
+        auto const compacted = coro::sync_wait(compactor.compact(
+          "secret raw-geometry summary",
+          {makeTextMessage(MessageRole::User, "visible text")},
+          4000,
+          false,
+          io::CancellationToken{},
+          privacy,
+          allPrivacyAllowed()));
+
+        ASSERT_TRUE(compacted.ok) << compacted.error;
+        auto const prompt = joinUserText(provider.capturedRequests[0]);
+        EXPECT_EQ(prompt.find("secret raw-geometry summary"), std::string::npos);
+        EXPECT_NE(prompt.find("visible text"), std::string::npos);
     }
 } // namespace gladius::agent::tests

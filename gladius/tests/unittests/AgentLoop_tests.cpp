@@ -914,6 +914,53 @@ namespace gladius::agent::tests
                   provider.capturedRequests[0].messages.size());
     }
 
+    TEST(AgentLoop, Run_ContextOverflow_TightensSmallBudgetsWithoutIncreasing)
+    {
+        tools::ToolRegistry registry;
+        tools::ToolExecutor executor(registry);
+
+        ScriptedProvider provider;
+        CompletionResponse overflowResp;
+        overflowResp.success = false;
+        overflowResp.error = "HTTP 400: prompt is too long";
+        overflowResp.errorInfo = classifyHttpError(400, "prompt is too long", false, "local");
+        provider.responses.push(overflowResp);
+        provider.responses.push(CompletionResponse{"Recovered.", {}, "stop", true, ""});
+
+        Conversation probeConversation;
+        ContextBuilder probe;
+        ContextBuildStats fixedStats;
+        DesignContextSnapshot snapshot;
+        (void) probe.build(probeConversation, registry, PrivacySettings{}, snapshot, &fixedStats);
+
+        ContextPolicy ctxPolicy;
+        ctxPolicy.maxHistoryMessages = 8;
+        ctxPolicy.pruneChunkMessages = 2;
+        ctxPolicy.maxContextTokens = fixedStats.fixedTokens + 64;
+        ctxPolicy.maxPayloadBytes = fixedStats.fixedPayloadBytes + 512;
+        ctxPolicy.summaryMaxChars = 32;
+
+        ContextBuilder ctxBuilder;
+        ctxBuilder.setContextPolicy(ctxPolicy);
+        Conversation conv;
+        conv.appendUserText(std::string(4000, 'x'));
+        PermissionPolicy policy(AutonomyLevel::WorkAutonomously, PrivacySettings{});
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancel;
+        AgentLoop loop;
+
+        auto const res = coro::sync_wait(
+          loop.run(conv, provider, registry, executor, ctxBuilder, policy, queue, limits, cancel));
+
+        EXPECT_TRUE(res.completed) << res.error;
+        ASSERT_EQ(provider.capturedRequests.size(), 2u);
+        ASSERT_FALSE(provider.capturedRequests[0].messages.empty());
+        ASSERT_FALSE(provider.capturedRequests[1].messages.empty());
+        EXPECT_LT(messageText(provider.capturedRequests[1].messages.front()).size(),
+                  messageText(provider.capturedRequests[0].messages.front()).size());
+    }
+
     TEST(AgentLoop, Run_ContextLengthExceeded_ZeroInitialTokenLimit_ShrinksBelowFourMessages)
     {
         // Arrange: 4 messages, no initial maxContextTokens (0 = Auto)
