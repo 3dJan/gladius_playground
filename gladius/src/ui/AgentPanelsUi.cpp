@@ -402,32 +402,57 @@ namespace gladius::ui
         // Flat toggle row instead of a CollapsingHeader: same visual family as the section rows.
         // The row is always there, even with an empty transcript, so the section can be discovered
         // before the first turn exists.
-        if (!agentWidgets::toggleRow("##conversationSection",
-                                     ICON_FA_COMMENTS,
-                                     "Conversation",
-                                     m_conversationExpanded))
+        bool const conversationOpen = agentWidgets::toggleRow("##conversationSection",
+                                                              ICON_FA_COMMENTS,
+                                                              "Conversation",
+                                                              m_conversationExpanded);
+        auto const pending = m_userDecisions.peek();
+        if (!pending.has_value())
+        {
+            m_userDecisionView.reset();
+            m_lastDecisionQuestionId.clear();
+            if (!conversationOpen)
+            {
+                return;
+            }
+        }
+
+        if (conversationOpen)
+        {
+            std::vector<AgentConversationView::Turn> const turns
+              = AgentConversationView::buildTurns(m_conversation, m_showDeveloperTrace);
+            if (turns.empty())
+            {
+                m_conversationView.renderEmptyHint();
+            }
+            else
+            {
+                m_conversationView.render(
+                  turns,
+                  m_transcriptExpanded,
+                  [this](std::string const & key,
+                         std::vector<std::byte> const & bytes,
+                         int & outW,
+                         int & outH) { return getOrCreatePreviewTexture(key, bytes, outW, outH); },
+                  [this](AgentConversationView::TurnImage const & image)
+                  {
+                      m_imageViewer.open(ImageViewerWindow::ImageEntry{
+                        image.key, image.label, image.bytes, image.mimeType});
+                  });
+            }
+        }
+
+        if (!pending.has_value())
         {
             return;
         }
-        std::vector<AgentConversationView::Turn> const turns
-          = AgentConversationView::buildTurns(m_conversation, m_showDeveloperTrace);
-        if (turns.empty())
+        bool const newQuestion = m_lastDecisionQuestionId != pending->id;
+        m_lastDecisionQuestionId = pending->id;
+        m_userDecisionView.render(*pending, m_userDecisions);
+        if (newQuestion)
         {
-            m_conversationView.renderEmptyHint();
-            return;
+            ImGui::SetScrollHereY(0.9999f);
         }
-        m_conversationView.render(
-          turns,
-          m_transcriptExpanded,
-          [this](std::string const & key,
-                 std::vector<std::byte> const & bytes,
-                 int & outW,
-                 int & outH) { return getOrCreatePreviewTexture(key, bytes, outW, outH); },
-          [this](AgentConversationView::TurnImage const & image)
-          {
-              m_imageViewer.open(ImageViewerWindow::ImageEntry{
-                image.key, image.label, image.bytes, image.mimeType});
-          });
     }
 
     void AgentPanels::renderDiagnosticsSection()

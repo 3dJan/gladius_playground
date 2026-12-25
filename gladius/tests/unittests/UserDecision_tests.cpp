@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -284,5 +285,232 @@ namespace gladius::agent::tests
         EXPECT_FALSE(r.error.empty());
         ASSERT_EQ(log.size(), 1u);
         EXPECT_TRUE(log[0].refused);
+    }
+
+    TEST(AskUserCallback_UseRecommendation, DefaultChoiceAndOpenQuestionFallbacks_AreResolved)
+    {
+        UserDecisionHandoff handoff;
+        auto callback = makeAskUserCallback(handoff, DecisionPolicy::UseRecommendation);
+        io::CancellationToken cancellation;
+
+        UserQuestion structured{.id = "q_structured",
+                                .question = "Profile?",
+                                .options = {"A", "B", "C"},
+                                .recommended = 2,
+                                .defaultChoice = 1};
+        auto const selected = coro::sync_wait(callback(structured, cancellation));
+        EXPECT_EQ(selected.answer.choice, "B");
+        EXPECT_TRUE(selected.answer.assumed);
+
+        UserQuestion open{.id = "q_open",
+                          .question = "What size?",
+                          .input = UserQuestionInput::Text};
+        auto const judgment = coro::sync_wait(callback(open, cancellation));
+        EXPECT_TRUE(judgment.answer.assumed);
+        EXPECT_FALSE(judgment.answer.customText.empty());
+    }
+
+    TEST(UserDecisionHandoff_EarlyAnswerBeforeAttach, DeliversStagedAnswer)
+    {
+        UserDecisionHandoff handoff;
+        UserQuestion question{.id = "q_early", .question = "Material?", .options = {"PLA", "PETG"}};
+        handoff.begin(question);
+        handoff.answerText("Recycled PLA");
+
+        auto awaitable = std::make_shared<UserDecisionAwaitable>(question);
+        io::CancellationToken cancellation;
+        auto waiter = awaitable->wait(cancellation);
+        handoff.attach(awaitable);
+
+        ASSERT_TRUE(awaitable->isResolved());
+        auto const result = waiter.await_resume();
+        EXPECT_TRUE(result.answered);
+        EXPECT_EQ(result.answer.customText, "Recycled PLA");
+        handoff.end();
+        EXPECT_FALSE(handoff.isAwaiting());
+    }
+
+    TEST(UserDecisionHandoff_EarlyAbandonBeforeAttach, DeliversStagedCancellation)
+    {
+        UserDecisionHandoff handoff;
+        UserQuestion question{.id = "q_cancel", .question = "Material?", .options = {"PLA", "PETG"}};
+        handoff.begin(question);
+        handoff.abandon("Run stopped");
+
+        auto awaitable = std::make_shared<UserDecisionAwaitable>(question);
+        io::CancellationToken cancellation;
+        auto waiter = awaitable->wait(cancellation);
+        handoff.attach(awaitable);
+
+        ASSERT_TRUE(awaitable->isResolved());
+        auto const result = waiter.await_resume();
+        EXPECT_TRUE(result.cancelled);
+        EXPECT_EQ(result.error, "Run stopped");
+        handoff.end();
+    }
+
+    TEST(UserDecisionHandoff_AbandonWithoutPendingQuestion, DoesNotPoisonNextQuestion)
+    {
+        UserDecisionHandoff handoff;
+        handoff.abandon("Previous run ended");
+
+        UserQuestion question{.id = "q_next", .question = "Material?", .options = {"PLA", "PETG"}};
+        handoff.begin(question);
+        ASSERT_TRUE(handoff.isAwaiting());
+        auto awaitable = std::make_shared<UserDecisionAwaitable>(question);
+        io::CancellationToken cancellation;
+        auto waiter = awaitable->wait(cancellation);
+        handoff.attach(awaitable);
+        EXPECT_FALSE(awaitable->isResolved());
+
+        handoff.answerOption("PLA");
+        ASSERT_TRUE(awaitable->isResolved());
+        auto const result = waiter.await_resume();
+        EXPECT_TRUE(result.answered);
+        EXPECT_EQ(result.answer.choice, "PLA");
+        handoff.end();
+    }
+
+    TEST(UserDecisionHandoff_AbandonAfterAttach, DetachesAwaitable)
+    {
+        UserDecisionHandoff handoff;
+        UserQuestion question{.id = "q_detached", .question = "Material?", .options = {"PLA", "PETG"}};
+        handoff.begin(question);
+        auto awaitable = std::make_shared<UserDecisionAwaitable>(question);
+        io::CancellationToken cancellation;
+        auto waiter = awaitable->wait(cancellation);
+        handoff.attach(awaitable);
+
+        handoff.abandon("Run stopped");
+        ASSERT_TRUE(awaitable->isResolved());
+        awaitable.reset();
+
+        // A later run must not touch the destroyed awaitable from the stopped run.
+        handoff.abandon("Previous run ended");
+        EXPECT_FALSE(handoff.isAwaiting());
+    }
+
+    TEST(AskUserTool_PresentationMetadata, ToolCall_ValidatesControlsAndDefaultChoice)
+    {
+        DecisionHarness harness;
+        UserDecisionHandoff handoff;
+        harness.ctx.askUser = makeAskUserCallback(handoff, DecisionPolicy::UseRecommendation);
+
+        auto const invalidInput = harness.executor.executeSync(
+          "ask_user", {{"question", "Pick"}, {"input", "slider"}}, harness.cancellation);
+        EXPECT_FALSE(invalidInput.value("success", true));
+        EXPECT_NE(invalidInput.value("error", std::string{}).find("input"), std::string::npos);
+
+        auto const invalidCheckbox = harness.executor.executeSync(
+          "ask_user",
+          {{"question", "Pick"}, {"input", "checkbox"}, {"options", {"Only one"}}},
+          harness.cancellation);
+        EXPECT_FALSE(invalidCheckbox.value("success", true));
+        EXPECT_NE(invalidCheckbox.value("error", std::string{}).find("two options"),
+                  std::string::npos);
+
+        auto const invalidText = harness.executor.executeSync(
+          "ask_user",
+          {{"question", "Pick"}, {"input", "text"}, {"options", {"Not allowed"}}},
+          harness.cancellation);
+        EXPECT_FALSE(invalidText.value("success", true));
+        EXPECT_NE(invalidText.value("error", std::string{}).find("does not accept options"),
+                  std::string::npos);
+
+        auto const invalidDefault = harness.executor.executeSync(
+          "ask_user",
+          {{"question", "Pick"}, {"options", {"A", "B"}}, {"defaultChoice", 4}},
+          harness.cancellation);
+        EXPECT_FALSE(invalidDefault.value("success", true));
+        EXPECT_NE(invalidDefault.value("error", std::string{}).find("defaultChoice"),
+                  std::string::npos);
+
+        auto const valid = harness.executor.executeSync(
+          "ask_user",
+          {{"question", "Pick"},
+           {"input", "dropdown"},
+           {"options", {"A", "B"}},
+           {"recommended", 1},
+           {"defaultChoice", 0}},
+          harness.cancellation);
+        ASSERT_TRUE(valid.value("success", false)) << valid.dump();
+        EXPECT_EQ(valid.value("choice", ""), "A");
+        EXPECT_TRUE(valid.value("assumed", false));
+    }
+
+    TEST(AskUserTool_TextInput, ToolCall_ReturnsEngineeringJudgmentForOpenQuestion)
+    {
+        DecisionHarness harness;
+        UserDecisionHandoff handoff;
+        harness.ctx.askUser = makeAskUserCallback(handoff, DecisionPolicy::UseRecommendation);
+
+        auto const result = harness.executor.executeSync(
+          "ask_user", {{"question", "What size?"}, {"input", "text"}}, harness.cancellation);
+
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_TRUE(result.value("freeText", false));
+        EXPECT_TRUE(result.value("assumed", false));
+        EXPECT_EQ(result.value("choice", ""), "Proceed with best engineering judgment");
+    }
+
+    TEST(AskUserTool_QuestionProgress, ToolCall_PublishesNumberAndLimit)
+    {
+        DecisionHarness harness;
+        agent::UserQuestion published;
+        harness.ctx.askUser = [&published](agent::UserQuestion const & question,
+                                           io::CancellationToken const &)
+          -> coro::task<agent::UserDecisionResult> {
+              published = question;
+              agent::UserDecisionResult result;
+              result.answered = true;
+              result.answer.choice = question.options.front();
+              co_return result;
+          };
+
+        auto const result = harness.executor.executeSync(
+          "ask_user", {{"question", "Pick"}, {"options", {"A", "B"}}}, harness.cancellation);
+
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_EQ(published.questionNumber, 1u);
+        EXPECT_EQ(published.questionLimit, kMaxUserQuestions);
+    }
+
+    TEST(ScriptedAskUserCallback, ExhaustedScript_WithoutFallback_Refuses)
+    {
+        std::vector<ScriptedDecision> log;
+        auto callback = makeScriptedAskUserCallback({}, log, /*fallbackToRecommendation=*/false);
+        io::CancellationToken cancellation;
+        UserQuestion question{.id = "q_exhausted",
+                              .question = "Material?",
+                              .options = {"PLA", "PETG"},
+                              .recommended = 0};
+
+        auto const result = coro::sync_wait(callback(question, cancellation));
+
+        EXPECT_FALSE(result.error.empty());
+        EXPECT_TRUE(result.answer.choice.empty());
+        ASSERT_EQ(log.size(), 1u);
+        EXPECT_TRUE(log[0].refused);
+    }
+
+    TEST(ScriptedAskUserCallback, Fallback_UsesDefaultChoice)
+    {
+        std::vector<ScriptedDecision> log;
+        auto callback = makeScriptedAskUserCallback({}, log, /*fallbackToRecommendation=*/true);
+        io::CancellationToken cancellation;
+        UserQuestion question{.id = "q_default",
+                              .question = "Profile?",
+                              .options = {"A", "B"},
+                              .recommended = 0,
+                              .defaultChoice = 1};
+
+        auto const result = coro::sync_wait(callback(question, cancellation));
+
+        EXPECT_TRUE(result.error.empty());
+        EXPECT_EQ(result.answer.choice, "B");
+        EXPECT_TRUE(result.answer.assumed);
+        ASSERT_EQ(log.size(), 1u);
+        EXPECT_EQ(log[0].choice, "B");
+        EXPECT_FALSE(log[0].refused);
     }
 } // namespace gladius::agent::tests

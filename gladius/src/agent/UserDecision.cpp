@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
 #include <string_view>
 
 namespace gladius::agent
@@ -21,6 +22,30 @@ namespace gladius::agent
                                needle.begin(),
                                needle.end(),
                                [&](char a, char b) { return lower(a) == lower(b); }) != haystack.end();
+        }
+
+        UserAnswer makeAssumedAnswer(UserQuestion const & question)
+        {
+            UserAnswer answer;
+            answer.assumed = true;
+            int selected = question.defaultChoice;
+            if (selected < 0 || static_cast<std::size_t>(selected) >= question.options.size())
+            {
+                selected = question.recommended;
+            }
+            if (selected >= 0 && static_cast<std::size_t>(selected) < question.options.size())
+            {
+                answer.choice = question.options[static_cast<std::size_t>(selected)];
+            }
+            else if (!question.options.empty())
+            {
+                answer.choice = question.options.front();
+            }
+            else
+            {
+                answer.customText = "Proceed with best engineering judgment";
+            }
+            return answer;
         }
     } // namespace
 
@@ -42,12 +67,7 @@ namespace gladius::agent
                       io::CancellationToken const &) -> coro::task<UserDecisionResult>
             {
                 UserDecisionResult result;
-                if (question.recommended >= 0 &&
-                    static_cast<std::size_t>(question.recommended) < question.options.size())
-                {
-                    result.answer.choice = question.options[static_cast<std::size_t>(question.recommended)];
-                }
-                result.answer.assumed = true;
+                result.answer = makeAssumedAnswer(question);
                 co_return result;
             };
         }
@@ -55,12 +75,12 @@ namespace gladius::agent
         return [&handoff](UserQuestion const & question,
                           io::CancellationToken const & cancellation) -> coro::task<UserDecisionResult>
         {
-            UserDecisionAwaitable awaitable{question};
+            auto awaitable = std::make_shared<UserDecisionAwaitable>(question);
             handoff.begin(question);
             // `wait()` resets the awaitable, so attach only afterwards: an answer that arrives in
             // between is staged by the handoff and delivered on attach.
-            auto waiter = awaitable.wait(cancellation);
-            handoff.attach(&awaitable);
+            auto waiter = awaitable->wait(cancellation);
+            handoff.attach(awaitable);
             UserDecisionResult result = co_await waiter;
             handoff.end();
             co_return result;
@@ -80,9 +100,9 @@ namespace gladius::agent
             entry.question = question.question;
 
             UserDecisionResult result;
-            std::string const next =
-              log.size() < script.size() ? script[log.size()] : (fallbackToRecommendation ? "" : std::string{});
-            if (!next.empty())
+            bool const hasScriptEntry = log.size() < script.size();
+            std::string const next = hasScriptEntry ? script[log.size()] : std::string{};
+            if (hasScriptEntry && !next.empty())
             {
                 entry.script = next;
                 char const * end = nullptr;
@@ -121,10 +141,17 @@ namespace gladius::agent
                     co_return result;
                 }
             }
-            else if (question.recommended >= 0 &&
-                     static_cast<std::size_t>(question.recommended) < question.options.size())
+            else
             {
-                result.answer.choice = question.options[static_cast<std::size_t>(question.recommended)];
+                if (!fallbackToRecommendation)
+                {
+                    entry.refused = true;
+                    result.error = "Scripted answers exhausted before question " + question.id +
+                                   " could be answered";
+                    log.push_back(std::move(entry));
+                    co_return result;
+                }
+                result.answer = makeAssumedAnswer(question);
             }
             result.answer.assumed = true;
             entry.choice = result.answer.choice;

@@ -369,7 +369,8 @@ namespace gladius::ui
         m_runControl.reset();
         m_workflowAnimation.reset();
         m_userDecisions.abandon("Previous run ended");
-        m_userDecisionText.clear();
+        m_userDecisionView.reset();
+        m_lastDecisionQuestionId.clear();
         // A new run owns a fresh steering budget, and pending UI requirement edits belong to the
         // session that is starting, not to one that ended.
         m_steering.reset();

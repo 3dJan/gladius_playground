@@ -7,6 +7,7 @@
 #include <coroutine>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -23,11 +24,20 @@ namespace gladius::agent
     /// @brief Upper bound on how often one agent run may interrupt the user
     inline constexpr std::size_t kMaxUserQuestions = 5;
 
+    /// @brief Presentation requested for a structured answer
+    enum class UserQuestionInput
+    {
+        Buttons,
+        Checkbox,
+        Dropdown,
+        Text
+    };
+
     /**
      * @brief One question the model asks the user in decision mode.
      * @details A question is a *choice between alternatives*, not a confirmation: the answer is
      *          applied to the design graph (variant selection, interface values) and recorded as
-     *          evidence on a `user` checklist entry.
+     *          evidence on a `user` checklist entry. Every question also accepts custom text.
      */
     struct UserQuestion
     {
@@ -41,6 +51,14 @@ namespace gladius::agent
         std::string reason;
         /// @brief Design-graph node the decision belongs to, so the UI can show it in context
         std::string nodeId;
+        /// @brief Control used for the structured answer; buttons remain the compatible default
+        UserQuestionInput input = UserQuestionInput::Buttons;
+        /// @brief Initial structured choice, or -1 when the user must make a selection
+        int defaultChoice = -1;
+        /// @brief One-based question number in the current run, or 0 when not supplied
+        std::size_t questionNumber = 0;
+        /// @brief Question budget for the current run, or 0 when not supplied
+        std::size_t questionLimit = 0;
     };
 
     /// @brief What the user (or the host, when working autonomously) decided
@@ -254,28 +272,35 @@ namespace gladius::agent
             m_question = std::move(question);
             m_awaiting = true;
             m_pending = nullptr;
+            m_resumable = nullptr;
+            m_stagedAnswer.reset();
+            m_stagedError.clear();
         }
 
         /**
          * @brief Attach the coroutine that is waiting for the answer.
          * @details An answer that arrived before the attach (fast test hosts) is delivered here.
          */
-        void attach(UserDecisionAwaitable * awaitable)
+        void attach(std::shared_ptr<UserDecisionAwaitable> awaitable)
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_pending = awaitable;
-            m_resumable = awaitable;
+            m_resumable = std::move(awaitable);
             if (m_stagedAnswer.has_value())
             {
-                awaitable->resolve(std::move(*m_stagedAnswer));
+                m_pending->resolve(std::move(*m_stagedAnswer));
                 m_stagedAnswer.reset();
                 m_awaiting = false;
+                m_pending.reset();
+                m_resumable.reset();
             }
             else if (!m_stagedError.empty())
             {
-                awaitable->cancel(std::move(m_stagedError));
+                m_pending->cancel(std::move(m_stagedError));
                 m_stagedError.clear();
                 m_awaiting = false;
+                m_pending.reset();
+                m_resumable.reset();
             }
         }
 
@@ -287,6 +312,8 @@ namespace gladius::agent
             m_resumable = nullptr;
             m_awaiting = false;
             m_question = {};
+            m_stagedAnswer.reset();
+            m_stagedError.clear();
         }
 
         /// @brief Answer with an option label chosen by the user
@@ -314,6 +341,12 @@ namespace gladius::agent
         {
             UserAnswer answer;
             answer.choice = std::move(choice);
+            answerAssumed(std::move(answer));
+        }
+
+        /// @brief Answer with an assumption, including an open-ended engineering-judgment fallback
+        void answerAssumed(UserAnswer answer)
+        {
             answer.assumed = true;
             resolveAnswer(std::move(answer));
         }
@@ -334,17 +367,26 @@ namespace gladius::agent
         /// @brief Drop the question because the run is being stopped
         void abandon(std::string error)
         {
-            UserDecisionAwaitable * pending = nullptr;
+            std::shared_ptr<UserDecisionAwaitable> pending;
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
+                bool const wasAwaiting = m_awaiting;
                 m_awaiting = false;
                 pending = m_pending;
+                m_pending.reset();
+                m_resumable.reset();
                 if (pending == nullptr)
                 {
-                    m_stagedError = std::move(error);
+                    if (wasAwaiting)
+                    {
+                        m_stagedAnswer.reset();
+                        m_stagedError = std::move(error);
+                    }
                     return;
                 }
             }
+            // Keep the awaitable alive until cancellation is delivered. The coroutine may end and
+            // release its own reference as soon as the wait wakes.
             pending->cancel(std::move(error));
         }
 
@@ -376,7 +418,7 @@ namespace gladius::agent
       private:
         void resolveAnswer(UserAnswer answer)
         {
-            UserDecisionAwaitable * pending = nullptr;
+            std::shared_ptr<UserDecisionAwaitable> pending;
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 if (!m_awaiting)
@@ -385,7 +427,7 @@ namespace gladius::agent
                 }
                 m_awaiting = false;
                 pending = m_pending;
-                m_pending = nullptr;
+                m_pending.reset();
                 if (pending == nullptr)
                 {
                     // Answered before the question reached the awaitable; deliver on attach.
@@ -393,15 +435,17 @@ namespace gladius::agent
                     return;
                 }
             }
+            // The resumable reference keeps WebAssembly questions alive until they are resumed;
+            // the local reference also covers native coroutine teardown during the wake-up.
             pending->resolve(std::move(answer));
         }
 
         mutable std::mutex m_mutex;
         UserQuestion m_question;
         bool m_awaiting = false;
-        UserDecisionAwaitable * m_pending = nullptr;
+        std::shared_ptr<UserDecisionAwaitable> m_pending;
         /// @brief Question whose coroutine is parked, resumed by the host outside rendering
-        UserDecisionAwaitable * m_resumable = nullptr;
+        std::shared_ptr<UserDecisionAwaitable> m_resumable;
         std::optional<UserAnswer> m_stagedAnswer;
         std::string m_stagedError;
     };

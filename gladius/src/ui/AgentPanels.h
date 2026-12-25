@@ -32,6 +32,7 @@
 #include "../tools/TransactionManager.h"
 #include "PromptInput.h"
 #include "AgentConversationView.h"
+#include "AgentUserDecisionView.h"
 #include "WebImageAttachmentBridge.h"
 #include "AgentPanelHeader.h"
 #include "AgentStatsWindow.h"
@@ -343,8 +344,6 @@ namespace gladius::ui
             float confirmationHeight = 0.f;
             /// @brief Space for the pinned agent reply card, 0 while nothing awaits a reply
             float replyCardHeight = 0.f;
-            /// @brief Space for the pending design question, 0 while nothing is being asked
-            float userDecisionHeight = 0.f;
             /// @brief Space for the provider error line, 0 while nothing failed
             float errorLineHeight = 0.f;
             /// @brief Space for the limit banner, 0 while no execution limit stopped a run
@@ -375,10 +374,6 @@ namespace gladius::ui
         /// @brief How the panel answers design questions, derived from the autonomy level
         [[nodiscard]] agent::DecisionPolicy decisionPolicy() const;
         void renderConfirmation();
-        /// @brief Renders the pending design question (options, custom text, recommendation)
-        void renderUserDecision();
-        /// @brief Height the pending design question needs in the footer
-        [[nodiscard]] float userDecisionHeight() const;
         /// @brief Pinned card with the agent's last reply when it is waiting on the user
         void renderReplyCard();
         /// @brief Height the reply card needs, 0 when nothing awaits a reply
@@ -575,6 +570,8 @@ namespace gladius::ui
         AgentWorkflowAnimationState m_workflowAnimation;
         AgentPanelHeader m_header;
         AgentConversationView m_conversationView;
+        AgentUserDecisionView m_userDecisionView;
+        std::string m_lastDecisionQuestionId;
         WorkflowArtifacts m_artifacts;
         std::array<bool, kWorkflowPhaseCount> m_phaseExpanded{};
         bool m_conversationExpanded = false;
@@ -726,7 +723,5 @@ namespace gladius::ui
         // Design-question handshake between the ask_user tool and the UI thread
         /// @brief Pending design questions raised by the agent's ask_user tool
         agent::UserDecisionHandoff m_userDecisions;
-        /// @brief Free-form answer typed into the pending design question
-        std::string m_userDecisionText;
     };
 } // namespace gladius::ui

@@ -193,8 +193,9 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
                 "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../vcpkg/scripts/buildsystems/vcpkg.cmake",
-                "VCPKG_CHAINLOAD_TOOLCHAIN_FILE": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+                "VCPKG_CHAINLOAD_TOOLCHAIN_FILE": "${sourceDir}/../vcpkg/scripts/toolchains/emscripten.cmake",
                 "VCPKG_TARGET_TRIPLET": "wasm32-emscripten",
+                "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/vcpkg-triplets",
                 "VCPKG_OVERLAY_PORTS": "${sourceDir}/vcpkg-overlay-ports",
                 "VCPKG_MANIFEST_DIR": "${sourceDir}",
                 "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed",

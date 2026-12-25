@@ -105,7 +105,10 @@ namespace gladius::design::detail
                         "Ask the user to choose between alternatives and apply the answer to the design graph. "
                         "Use it where several designs are legitimately different, for example a combustion or an "
                         "electric engine: list the options, mark the one you recommend, name the node and, when "
-                        "the options are existing variants, their variantIds so the choice is applied.",
+                        "the options are existing variants, their variantIds so the choice is applied. "
+                        "Use input=buttons for a short list, dropdown for a longer list, checkbox for a "
+                        "two-option yes/no question, or text for an open question. The panel always offers "
+                        "a written answer as a fallback.",
                         {{"type", "object"},
                          {"required", {"question"}},
                          {"properties",
@@ -113,6 +116,10 @@ namespace gladius::design::detail
                            {"options", {{"type", "array"}, {"items", {{"type", "string"}}}}},
                            {"optionVariantIds", {{"type", "array"}, {"items", {{"type", "string"}}}}},
                            {"recommended", {{"type", "integer"}}},
+                           {"input",
+                            {{"type", "string"},
+                             {"enum", {"buttons", "checkbox", "dropdown", "text"}}}},
+                           {"defaultChoice", {{"type", "integer"}}},
                            {"reason", {{"type", "string"}}},
                            {"nodeId", {{"type", "string"}}},
                            {"todoId", {{"type", "string"}}},
@@ -141,6 +148,8 @@ namespace gladius::design::detail
 
                 agent::UserQuestion question;
                 question.id = "q_" + std::to_string(m_ctx.userQuestionsAsked + 1);
+                question.questionNumber = m_ctx.userQuestionsAsked + 1u;
+                question.questionLimit = m_ctx.autonomous ? 0u : agent::kMaxUserQuestions;
                 question.question = questionText;
                 question.reason = args.value("reason", "");
                 question.nodeId = args.value("nodeId", "");
@@ -153,6 +162,39 @@ namespace gladius::design::detail
                             question.options.push_back(option.get<std::string>());
                         }
                     }
+                }
+                std::string const input = args.value("input", "buttons");
+                if (input == "buttons")
+                {
+                    question.input = agent::UserQuestionInput::Buttons;
+                }
+                else if (input == "checkbox")
+                {
+                    question.input = agent::UserQuestionInput::Checkbox;
+                }
+                else if (input == "dropdown")
+                {
+                    question.input = agent::UserQuestionInput::Dropdown;
+                }
+                else if (input == "text")
+                {
+                    question.input = agent::UserQuestionInput::Text;
+                }
+                else
+                {
+                    co_return nlohmann::json{
+                      {"success", false}, {"error", "input must be buttons, checkbox, dropdown, or text"}};
+                }
+                if (question.input == agent::UserQuestionInput::Checkbox
+                    && question.options.size() != 2u)
+                {
+                    co_return nlohmann::json{
+                      {"success", false}, {"error", "checkbox input requires exactly two options"}};
+                }
+                if (question.input == agent::UserQuestionInput::Text && !question.options.empty())
+                {
+                    co_return nlohmann::json{
+                      {"success", false}, {"error", "text input does not accept options"}};
                 }
                 std::vector<std::string> variantIds;
                 if (args.contains("optionVariantIds") && args["optionVariantIds"].is_array())
@@ -168,6 +210,15 @@ namespace gladius::design::detail
                     recommended = -1;
                 }
                 question.recommended = recommended;
+                int defaultChoice = args.value("defaultChoice", -1);
+                if (defaultChoice < -1
+                    || (defaultChoice >= 0
+                        && static_cast<std::size_t>(defaultChoice) >= question.options.size()))
+                {
+                    co_return nlohmann::json{
+                      {"success", false}, {"error", "defaultChoice is outside the options"}};
+                }
+                question.defaultChoice = defaultChoice;
 
                 ++m_ctx.userQuestionsAsked;
                 agent::UserDecisionResult result;
@@ -177,9 +228,11 @@ namespace gladius::design::detail
                     result.answer.assumed = true;
                     if (!question.options.empty())
                     {
-                        std::size_t const idx =
-                          recommended >= 0 ? static_cast<std::size_t>(recommended) : 0u;
-                        result.answer.choice = question.options[idx];
+                        int const selected = question.defaultChoice >= 0
+                                               ? question.defaultChoice
+                                               : (recommended >= 0 ? recommended : 0);
+                        result.answer.choice =
+                          question.options[static_cast<std::size_t>(selected)];
                     }
                     else
                     {
