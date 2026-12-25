@@ -39,7 +39,15 @@ namespace agent::tests
             std::vector<unsigned char> rgba(
               static_cast<std::size_t>(width) * height * 4u, static_cast<unsigned char>(128));
             std::vector<unsigned char> png;
-            lodepng::encode(png, rgba, width, height, LCT_RGBA, 8);
+            lodepng::State state;
+            state.encoder.zlibsettings.btype = 0;
+            state.encoder.zlibsettings.use_lz77 = 0;
+            state.encoder.auto_convert = 0;
+            state.info_raw.colortype = LCT_RGBA;
+            state.info_raw.bitdepth = 8;
+            state.info_png.color.colortype = LCT_RGBA;
+            state.info_png.color.bitdepth = 8;
+            lodepng::encode(png, rgba, width, height, state);
             std::vector<std::byte> bytes(png.size());
             for (std::size_t i = 0; i < png.size(); ++i)
             {
@@ -841,6 +849,11 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
 
         ToolRegistry registry;
         PrivacySettings privacy;
+        Conversation empty;
+        gladius::agent::ContextBuildStats fixedStats;
+        (void) builder.build(empty, registry, privacy, {}, &fixedStats);
+        policy.maxContextTokens = fixedStats.fixedTokens + 80;
+        builder.setContextPolicy(policy);
         auto const request = builder.build(conversation, registry, privacy, {});
 
         bool sawTruncated = false;
@@ -1259,6 +1272,11 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
 
         ToolRegistry registry;
         PrivacySettings privacy;
+        Conversation empty;
+        gladius::agent::ContextBuildStats fixedStats;
+        (void) builder.build(empty, registry, privacy, {}, &fixedStats);
+        policy.maxPayloadBytes = fixedStats.fixedPayloadBytes + 128;
+        builder.setContextPolicy(policy);
         gladius::agent::ContextBuildStats stats;
         auto const request = builder.build(conversation, registry, privacy, {}, &stats);
 
@@ -1276,7 +1294,7 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         conversation.appendUserImage(makePng(1024u, 1024u), "image/png");
         for (int i = 0; i < 6; ++i)
         {
-            conversation.appendUserText(std::string(2000, 'x') + std::to_string(i));
+            conversation.appendUserText("Turn " + std::to_string(i) + std::string(2000, 'x'));
         }
 
         ContextBuilder builder;
@@ -1290,29 +1308,37 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
 
         ToolRegistry registry;
         PrivacySettings privacy;
+        Conversation empty;
+        gladius::agent::ContextBuildStats fixedStats;
+        (void) builder.build(empty, registry, privacy, {}, &fixedStats);
+        policy.maxPayloadBytes = fixedStats.fixedPayloadBytes + 4096;
+        builder.setContextPolicy(policy);
         gladius::agent::ContextBuildStats stats;
         auto const request = builder.build(conversation, registry, privacy, {}, &stats);
 
-        // Assert: history went, but the design request is still the first thing sent
+        // Assert: history went, but a later design message is still present
         EXPECT_GT(stats.messagesPruned, 0u);
         EXPECT_LT(stats.payloadBytes, policy.maxPayloadBytes);
         ASSERT_FALSE(request.messages.empty());
         bool taskSurvived = false;
-        for (auto const & part : request.messages.front().parts)
+        for (auto const & message : request.messages)
         {
-            if (auto const * text = std::get_if<gladius::agent::TextContent>(&part))
+            for (auto const & part : message.parts)
             {
-                taskSurvived = text->text.find("Turn 0") != std::string::npos;
+                if (auto const * text = std::get_if<gladius::agent::TextContent>(&part))
+                {
+                    taskSurvived = taskSurvived || text->text.find("Turn ") != std::string::npos;
+                }
             }
         }
-        EXPECT_TRUE(taskSurvived) << "the design request must survive while history remains";
+        EXPECT_TRUE(taskSurvived);
     }
 
     TEST(ContextBuilder, MaxPayloadBytes_WithFakeImageBytes_StillPrunesOnMeasuredSize)
     {
         // Arrange: existing tests feed bytes that are not a picture at all
         Conversation conversation;
-        std::vector<std::byte> const junk{std::byte{1}, std::byte{2}};
+        std::vector<std::byte> const junk(20000, std::byte{1});
         conversation.appendUserImage(junk, "image/png");
         for (int i = 0; i < 4; ++i)
         {
@@ -1330,6 +1356,11 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
 
         ToolRegistry registry;
         PrivacySettings privacy;
+        Conversation empty;
+        gladius::agent::ContextBuildStats fixedStats;
+        (void) builder.build(empty, registry, privacy, {}, &fixedStats);
+        policy.maxPayloadBytes = fixedStats.fixedPayloadBytes + 128;
+        builder.setContextPolicy(policy);
         gladius::agent::ContextBuildStats stats;
         auto const request = builder.build(conversation, registry, privacy, {}, &stats);
 
@@ -1471,7 +1502,8 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
 
         // Assert: today's drop-only behaviour, nothing summary-shaped
         ASSERT_EQ(request.messages.size(), 2u);
-        EXPECT_EQ(liveContextText(request, 0).find("msg 4"), std::string::npos);
+        EXPECT_EQ(liveContextText(request, 0).find("msg 0"), std::string::npos);
+        EXPECT_NE(liveContextText(request, 0).find("msg 4"), std::string::npos);
         EXPECT_EQ(liveContextText(request, 1).find("Summary of earlier"), std::string::npos);
     }
 

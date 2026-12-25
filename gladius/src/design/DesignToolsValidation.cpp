@@ -431,8 +431,12 @@ namespace gladius::design::detail
               {
                   co_return {{"success", false}, {"error", "Projection must be orthographic or perspective"}};
               }
-              ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
-              std::uint64_t const currentPreviewRevision = ctx.document->previewTargetRevision();
+              if (ctx.document != nullptr)
+              {
+                  ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
+              }
+              std::uint64_t const currentPreviewRevision =
+                ctx.document != nullptr ? ctx.document->previewTargetRevision() : 0u;
               ViewportCaptureResult capture;
               bool fromCache = false;
               for (auto const & entry : ctx.cache.viewportCache)

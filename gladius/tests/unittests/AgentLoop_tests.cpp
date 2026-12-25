@@ -282,7 +282,7 @@ namespace gladius::agent::tests
         Conversation conv;
         conv.appendUserText("Loop");
         ContextBuilder ctxBuilder;
-        PermissionPolicy policy;
+        PermissionPolicy policy(AutonomyLevel::AskAtMajorDecisions, PrivacySettings{});
         AgentEventQueue queue;
         AgentLimits limits;
         limits.maxModelTurns = 2;
@@ -351,7 +351,7 @@ namespace gladius::agent::tests
         Conversation conv;
         conv.appendUserText("Wait forever");
         ContextBuilder ctxBuilder;
-        PermissionPolicy policy;
+        PermissionPolicy policy(AutonomyLevel::AskAtMajorDecisions, PrivacySettings{});
         AgentEventQueue queue;
         AgentLimits limits;
         limits.maxWallTime = std::chrono::milliseconds(1);
@@ -426,6 +426,9 @@ namespace gladius::agent::tests
         Conversation conv;
         conv.appendUserText("No turn limit");
         ContextBuilder ctxBuilder;
+        ContextPolicy contextPolicy;
+        contextPolicy.llmCompaction = false;
+        ctxBuilder.setContextPolicy(contextPolicy);
         PermissionPolicy policy;
         AgentEventQueue queue;
         AgentLimits limits;
@@ -445,6 +448,7 @@ namespace gladius::agent::tests
         EXPECT_TRUE(res.completed);
         EXPECT_TRUE(finished);
         EXPECT_TRUE(res.error.empty());
+        EXPECT_GE(res.modelTurns, 70u);
     }
 
     TEST(AgentLimits, Defaults_AreUnlimited)
@@ -596,6 +600,9 @@ namespace gladius::agent::tests
         Conversation conv;
         conv.appendUserText("Keep going");
         ContextBuilder ctxBuilder;
+        ContextPolicy contextPolicy;
+        contextPolicy.llmCompaction = false;
+        ctxBuilder.setContextPolicy(contextPolicy);
         PermissionPolicy policy(AutonomyLevel::AskAtMajorDecisions, PrivacySettings{});
         AgentEventQueue queue;
         AgentLimits limits;
@@ -1741,10 +1748,15 @@ namespace gladius::agent::tests
                                                            "b",
                                                            "bool",
                                                            "box_4",
+                                                           "boxAnchored_52",
+                                                           "bossBox_71",
+                                                           "bossCylinder_69",
                                                            "ceil",
                                                            "clamp",
                                                            "cos",
                                                            "cross",
+                                                           "cylinderAnchored_54",
+                                                           "coneAnchored_68",
                                                            "dot",
                                                            "envelope",
                                                            "exp",
@@ -1753,6 +1765,8 @@ namespace gladius::agent::tests
                                                            "floor",
                                                            "for",
                                                            "fract",
+                                                           "holeBox_72",
+                                                           "holeCylinder_70",
                                                            "fmod",
                                                            "if",
                                                            "in_name",
@@ -1766,18 +1780,24 @@ namespace gladius::agent::tests
                                                            "mod",
                                                            "name",
                                                            "pow",
+                                                           "pos",
+                                                           "roundedBoxAnchored_53",
                                                            "round",
                                                            "shape",
                                                            "sign",
                                                            "sin",
                                                            "sphere_5",
+                                                           "sphereAnchored_56",
                                                            "sqrt",
                                                            "step",
                                                            "tan",
+                                                           "torusAnchored_55",
                                                            "vec2",
                                                            "vec3",
                                                            "vec4",
-                                                           "while"};
+                                                           "while",
+                                                           "X",
+                                                           "Y"};
 
         /// @brief Extracts every backtick-quoted token that looks like a tool reference
         /// @details Tokens of the form `name` or `name(arguments)`; parenthesised arguments are

@@ -17,7 +17,15 @@ namespace gladius::tests
             std::vector<unsigned char> rgba(
               static_cast<std::size_t>(width) * height * 4u, static_cast<unsigned char>(128));
             std::vector<unsigned char> png;
-            lodepng::encode(png, rgba, width, height, LCT_RGBA, 8);
+            lodepng::State state;
+            state.encoder.zlibsettings.btype = 0;
+            state.encoder.zlibsettings.use_lz77 = 0;
+            state.encoder.auto_convert = 0;
+            state.info_raw.colortype = LCT_RGBA;
+            state.info_raw.bitdepth = 8;
+            state.info_png.color.colortype = LCT_RGBA;
+            state.info_png.color.bitdepth = 8;
+            lodepng::encode(png, rgba, width, height, state);
             std::vector<std::byte> bytes(png.size());
             for (std::size_t i = 0; i < png.size(); ++i)
             {

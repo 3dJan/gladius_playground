@@ -724,15 +724,15 @@ namespace gladius::design::tests
         // Arrange
         DocumentHarness harness{true, DesignToolSurface::Full};
         harness.seedTemplate();
-        ASSERT_EQ(harness.document->getAssembly()->findModel(61), nullptr);
+        ASSERT_EQ(harness.document->getAssembly()->findModel(1001), nullptr);
         auto const functionCount = harness.document->getAssembly()->getFunctions().size();
 
         // Act
         auto const result = harness.executor.executeSync(
           "set_program_snippet",
           {{"snippet",
-            "// Function: fresh_fn (ID: 61)\n"
-            "float fresh_fn_61(vec3 pos) {\n"
+            "// Function: fresh_fn (ID: 1001)\n"
+            "float fresh_fn_1001(vec3 pos) {\n"
             "  return unknown_helper(pos);\n"
             "}"}},
           harness.cancellation);
@@ -740,7 +740,7 @@ namespace gladius::design::tests
         // Assert: the partial application is discarded
         EXPECT_FALSE(result.value("success", true)) << result.dump();
         EXPECT_TRUE(result.value("rolledBack", false)) << result.dump();
-        EXPECT_EQ(harness.document->getAssembly()->findModel(61), nullptr);
+        EXPECT_EQ(harness.document->getAssembly()->findModel(1001), nullptr);
         EXPECT_EQ(harness.document->getAssembly()->getFunctions().size(), functionCount);
     }
 
@@ -849,8 +849,8 @@ namespace gladius::design::tests
         auto const result = harness.executor.executeSync(
           "validate_program_snippet",
           {{"snippet",
-            "// Function: dry_fn (ID: 62)\n"
-            "float dry_fn_62(vec3 pos) {\n"
+            "// Function: dry_fn (ID: 1002)\n"
+            "float dry_fn_1002(vec3 pos) {\n"
             "  return length(pos) - 1.0;\n"
             "}"}},
           harness.cancellation);
@@ -858,7 +858,7 @@ namespace gladius::design::tests
         // Assert: the dry run answers without adding anything
         EXPECT_TRUE(result.value("success", false)) << result.dump();
         EXPECT_TRUE(result.value("dryRun", false)) << result.dump();
-        EXPECT_EQ(harness.document->getAssembly()->findModel(62), nullptr);
+        EXPECT_EQ(harness.document->getAssembly()->findModel(1002), nullptr);
         EXPECT_EQ(harness.document->getAssembly()->getFunctions().size(), functionCount);
     }
 
@@ -867,20 +867,20 @@ namespace gladius::design::tests
         // Arrange: a known good state, then a mutation on top of it
         DocumentHarness harness{true, DesignToolSurface::Full};
         harness.seedTemplate();
-        auto const keptId = harness.addShapeFunction("kept_fn", 70);
+        auto const keptId = harness.addShapeFunction("kept_fn", 1000);
         ASSERT_NE(harness.document->getAssembly()->findModel(keptId), nullptr);
         std::string const checkpointId = harness.checkpoints.createCheckpoint(
           "valid state", 0, *harness.document->getAssembly());
         auto const applied = harness.executor.executeSync(
           "set_program_snippet",
           {{"snippet",
-            "// Function: temp_fn (ID: 71)\n"
-            "float temp_fn_71(vec3 pos) {\n"
+            "// Function: temp_fn (ID: 1001)\n"
+            "float temp_fn_1001(vec3 pos) {\n"
             "  return length(pos) - 2.0;\n"
             "}"}},
           harness.cancellation);
         ASSERT_TRUE(applied.value("success", false)) << applied.dump();
-        ASSERT_NE(harness.document->getAssembly()->findModel(71), nullptr);
+        ASSERT_NE(harness.document->getAssembly()->findModel(1001), nullptr);
 
         // Act
         auto const restored = harness.executor.executeSync(
@@ -889,7 +889,7 @@ namespace gladius::design::tests
         // Assert: the restored assembly is live and the diff names what changed
         EXPECT_TRUE(restored.value("success", false)) << restored.dump();
         EXPECT_TRUE(restored.contains("diff")) << restored.dump();
-        EXPECT_EQ(harness.document->getAssembly()->findModel(71), nullptr);
+        EXPECT_EQ(harness.document->getAssembly()->findModel(1001), nullptr);
         EXPECT_NE(harness.document->getAssembly()->findModel(keptId), nullptr);
     }
 

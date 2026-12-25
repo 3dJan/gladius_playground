@@ -464,8 +464,11 @@ namespace gladius::agent::tests
         auto const result = orchestrator.run({ComponentTask{.nodeId = nodeId}}, config, cancellation);
 
         EXPECT_FALSE(result.completed);
-        EXPECT_NE(result.error.find("declares interfaces but has no active configuration"),
-                  std::string::npos) << result.error;
+        ASSERT_TRUE(result.verdicts.contains(nodeId));
+        EXPECT_NE(result.verdicts.at(nodeId).reason.find(
+                    "declares interfaces but has no active configuration"),
+                  std::string::npos)
+          << result.error;
         EXPECT_FALSE(graph.isNodeFrozen(nodeId));
     }
 
