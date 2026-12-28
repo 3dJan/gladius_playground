@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../nodes/Assembly.h"
+#include "../nodes/PickAttribution.h"
 #include "FileDialogService.h"
 #include "LinkColors.h"
 #include "NumericInputOverlay.h"
@@ -10,6 +11,7 @@
 #include <imgui.h>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <typeindex>
 #include <typeinfo>
@@ -73,6 +75,14 @@ namespace gladius::ui
         void reset();
 
         void setCurrentModel(nodes::SharedModel model);
+        void setPickHighlights(std::span<nodes::PickContribution const> highlights)
+        {
+            m_pickHighlights.assign(highlights.begin(), highlights.end());
+        }
+        void setSurfaceProbe(std::shared_ptr<nodes::CpuSurfaceTrace const> trace)
+        {
+            m_surfaceProbe = std::move(trace);
+        }
 
         void setResourceNodesVisible(bool visible);
         [[nodiscard]] bool areResourceNodesVisible() const;
@@ -345,6 +355,8 @@ namespace gladius::ui
         bool m_showLinkAssignmentMenu{false};
         bool m_showOutputLinkAssignmentMenu{false};
         bool m_popStyle{false};
+        std::vector<nodes::PickContribution> m_pickHighlights;
+        std::shared_ptr<nodes::CpuSurfaceTrace const> m_surfaceProbe;
 
         bool m_resoureIdNodesVisible{false};
 

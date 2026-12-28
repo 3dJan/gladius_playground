@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <vector>
 
 namespace gladius
 {
@@ -39,6 +40,12 @@ namespace gladius
         float invVoxelSize; ///< 1.0 / voxelSize (precomputed for GPU)
         float threshold;    ///< Distance threshold for BVH fallback
         float padding;      ///< Padding for alignment (16-byte aligned)
+    };
+
+    struct MeshVoxelGridSnapshot
+    {
+        MeshVoxelGridHeader header;
+        std::vector<MeshVoxelData> cells;
     };
 
     /// Grid dimensions (3 integers)

@@ -1,6 +1,7 @@
 #include "io/MeshExportJob.h"
 #include "io/ViewportImageExport.h"
 #include "kernel/types.h"
+#include "ui/ViewportPickComment.h"
 
 #include <gtest/gtest.h>
 #include <lodepng.h>
@@ -39,6 +40,86 @@ namespace gladius::io::tests
             return std::filesystem::temp_directory_path() /
                    ("gladius_viewport_image_" + std::to_string(uniqueSuffix) + ".png");
         }
+    }
+
+    TEST(ViewportPickComment, MakeSurfacePickRay_OffsetWideImage_HitsExpectedWorldPoint)
+    {
+        ImVec2 const min{100.f, 50.f};
+        ImVec2 const max{500.f, 250.f};
+        ImVec2 const pixel{400.f, 100.f};
+        compute::RenderBounds const bounds{{-10.f, -10.f, -1.f}, {10.f, 10.f, 1.f}};
+        compute::RenderCamera camera{.eyePosition = {0.f, 0.f, 10.f},
+                                     .forwardDirection = {0.f, 0.f, -1.f},
+                                     .rightDirection = {1.f, 0.f, 0.f},
+                                     .upDirection = {0.f, 1.f, 0.f}};
+        nodes::ShapeField const plane = [](nodes::float3 const p) { return p.z; };
+        for (auto const mode : {compute::ProjectionMode::Perspective,
+                                compute::ProjectionMode::Orthographic})
+        {
+            camera.projection = mode;
+            auto const ray = ui::makeSurfacePickRay(pixel, min, max, camera, 2.f, bounds);
+            ASSERT_TRUE(ray);
+            auto const hit = nodes::findSurfaceCrossing(plane, *ray);
+            ASSERT_TRUE(hit.crossing);
+            auto const expected = mode == compute::ProjectionMode::Perspective ? 5.f : 0.5f;
+            EXPECT_NEAR(hit.crossing->point.x, expected, 0.001f);
+            EXPECT_NEAR(hit.crossing->point.y, expected * 0.5f, 0.001f);
+            EXPECT_NEAR(hit.crossing->point.z, 0.f, 0.001f);
+        }
+
+        EXPECT_FALSE(ui::makeSurfacePickRay(max, min, max, camera, 2.f, bounds));
+        camera.projection = compute::ProjectionMode::Perspective;
+        compute::RenderBounds const narrow{{-1.f, -1.f, -1.f}, {1.f, 1.f, 1.f}};
+        EXPECT_FALSE(ui::makeSurfacePickRay(pixel, min, max, camera, 2.f, narrow));
+    }
+
+    TEST(ViewportPickComment, ProjectSurfacePointToImage_OffsetWideImage_RoundTripsPickRay)
+    {
+        ImVec2 const min{100.f, 50.f};
+        ImVec2 const max{500.f, 250.f};
+        ImVec2 const pixel{400.f, 100.f};
+        compute::RenderBounds const bounds{{-10.f, -10.f, -1.f}, {10.f, 10.f, 1.f}};
+        compute::RenderCamera camera{.eyePosition = {0.f, 0.f, 10.f},
+                                     .forwardDirection = {0.f, 0.f, -1.f},
+                                     .rightDirection = {1.f, 0.f, 0.f},
+                                     .upDirection = {0.f, 1.f, 0.f}};
+        nodes::ShapeField const plane = [](nodes::float3 const p) { return p.z; };
+        for (auto const mode : {compute::ProjectionMode::Perspective,
+                                compute::ProjectionMode::Orthographic})
+        {
+            camera.projection = mode;
+            auto const ray = ui::makeSurfacePickRay(pixel, min, max, camera, 2.f, bounds);
+            ASSERT_TRUE(ray);
+            auto const hit = nodes::findSurfaceCrossing(plane, *ray);
+            ASSERT_TRUE(hit.crossing);
+            auto const projected = ui::projectSurfacePointToImage(
+              hit.crossing->point, min, max, camera, 2.f);
+            ASSERT_TRUE(projected);
+            EXPECT_NEAR(projected->x, pixel.x, 1.e-3f);
+            EXPECT_NEAR(projected->y, pixel.y, 1.e-3f);
+
+            ImVec2 const resizedMin{50.f, 20.f};
+            ImVec2 const resizedMax{650.f, 320.f};
+            auto const reprojected = ui::projectSurfacePointToImage(
+              hit.crossing->point, resizedMin, resizedMax, camera, 2.f);
+            ASSERT_TRUE(reprojected);
+            auto const reprojectedRay =
+              ui::makeSurfacePickRay(*reprojected, resizedMin, resizedMax, camera, 2.f, bounds);
+            ASSERT_TRUE(reprojectedRay);
+            auto const reprojectedHit = nodes::findSurfaceCrossing(plane, *reprojectedRay);
+            ASSERT_TRUE(reprojectedHit.crossing);
+            EXPECT_NEAR(reprojectedHit.crossing->point.x, hit.crossing->point.x, 1.e-3f);
+            EXPECT_NEAR(reprojectedHit.crossing->point.y, hit.crossing->point.y, 1.e-3f);
+            EXPECT_NEAR(reprojectedHit.crossing->point.z, hit.crossing->point.z, 1.e-3f);
+        }
+
+        camera.projection = compute::ProjectionMode::Perspective;
+        EXPECT_FALSE(ui::projectSurfacePointToImage({20.f, 0.f, 0.f}, min, max, camera, 2.f));
+        EXPECT_FALSE(ui::projectSurfacePointToImage({0.f, 0.f, 11.f}, min, max, camera, 2.f));
+        camera.projection = compute::ProjectionMode::Orthographic;
+        EXPECT_FALSE(ui::projectSurfacePointToImage({0.f, 0.f, 11.f}, min, max, camera, 2.f));
+        EXPECT_TRUE(ui::projectSurfacePointToImage({0.f, 0.f, 0.f}, min, max, camera, 2.f));
+        EXPECT_FALSE(ui::projectSurfacePointToImage({0.f, 0.f, 0.f}, min, max, camera, 0.f));
     }
 
     TEST(ViewportImageExport, Dimensions_EnforcesResolutionLimit)

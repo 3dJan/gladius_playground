@@ -5,6 +5,7 @@
 #include "kernel/types.h"
 
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace gladius
@@ -83,6 +84,12 @@ namespace gladius
             return m_buildStats;
         }
 
+        /// Parameters used when building the OpenCL beam BVH.
+        [[nodiscard]] BeamBVHBuilder::BuildParams const & getBuildParams() const
+        {
+            return m_bvhParams;
+        }
+
         /// @brief Get total number of primitives (beams + balls)
         /// @return Total primitive count
         size_t getTotalPrimitiveCount() const
@@ -124,6 +131,9 @@ namespace gladius
         {
             return m_acceleration == BeamLatticeAcceleration::Voxel;
         }
+
+        /// Prepared OpenCL voxel header and indices, or empty for a BVH payload.
+        [[nodiscard]] std::span<float const> getVoxelPayload() const;
 
         /// @brief Write beam lattice data to primitives collection
         /// @details Implements the ResourceBase::write interface to add BVH hierarchy

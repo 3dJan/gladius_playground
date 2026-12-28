@@ -6,6 +6,8 @@
 
 #include <openvdb/Grid.h>
 
+#include <functional>
+
 namespace gladius
 {
     class VdbResource : public ResourceBase
@@ -16,6 +18,9 @@ namespace gladius
         ~VdbResource() = default;
 
         nodes::float3 getGridSize() const;
+
+        /// Return an index-space sampler that owns a detached copy of the float grid.
+        [[nodiscard]] std::function<float(int, int, int)> createVoxelSampler() const;
 
       private:
         openvdb::GridBase::Ptr m_grid;

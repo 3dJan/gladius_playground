@@ -83,6 +83,8 @@ namespace gladius::ui
                                            unsigned & heightOut);
 
     /// @brief Hosts the embedded Dear ImGui panels for the Gladius Native Design Agent
+    struct StagedSurfaceComment;
+
     class AgentPanels
     {
       public:
@@ -110,6 +112,7 @@ namespace gladius::ui
 
         /// @brief Attach an image file (e.g. from drag-and-drop) to the pending prompt attachments
         bool attachImageFile(std::filesystem::path const & path);
+        bool stageSurfaceComment(std::string const & text, StagedSurfaceComment const & comment);
 
         /**
          * @brief Attach already-loaded image bytes to the pending prompt attachments
@@ -656,6 +659,7 @@ namespace gladius::ui
         /// @brief Profile id (or kImageCredentialRequest) the open browser credential form belongs to
         std::string m_credentialRequestId;
         PromptInput m_prompt;
+        std::shared_ptr<StagedSurfaceComment const> m_surfaceComment;
         /// @brief Last submitted prompts, newest first, restored with the session state
         std::vector<std::string> m_promptHistory;
         std::size_t m_nextAttachmentId = 1;

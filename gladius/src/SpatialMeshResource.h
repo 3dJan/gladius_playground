@@ -10,14 +10,19 @@
 /// @see MeshResourceBase.h for the common mesh resource interface
 
 #include "MeshBVH.h"
+#include "MeshFwn.h"
 #include "MeshResourceBase.h"
 #include "MeshSdfMethod.h"
+#include "MeshVoxelGrid.h"
 #include "MeshVoxelGridManager.h"
 
+#include <memory>
+#include <mutex>
 #include <span>
 
 namespace gladius
 {
+    struct MeshNanoVdbSnapshot;
     /// Resource containing mesh geometry with BVH for SDF queries
     /// @details Follows the ResourceBase pattern (same as VdbResource).
     ///          Serializes BVH nodes, triangles, and vertex normals to PrimitiveBuffer
@@ -192,14 +197,29 @@ namespace gladius
         /// Check if FWN aggregate build is needed
         [[nodiscard]] bool needsFwnAggregateBuild() const { return m_needsFwnAggregateBuild; }
 
-        /// Mark FWN aggregates as built in the GPU primitive buffer
-        void markFwnAggregatesBuilt() { m_needsFwnAggregateBuild = false; }
+        /// Mark FWN aggregates as built and publish the immutable host snapshot.
+        /// When @p primitiveData is provided, copy the GPU-built records from the
+        /// read-back primitive buffer; otherwise compute the equivalent layout from
+        /// the host BVH for direct callers and tests.
+        void markFwnAggregatesBuilt(std::span<float const> primitiveData = {});
+
+        /// Immutable FWN data for the current payload, or null when unavailable.
+        [[nodiscard]] std::shared_ptr<MeshFwnSnapshot const> getFwnSnapshot() const;
+
+        /// Immutable NanoVDB grids for the current payload, or null when not built.
+        [[nodiscard]] std::shared_ptr<MeshNanoVdbSnapshot const> getNanoVdbSnapshot() const;
         
         /// Check if voxel grid build is needed
         [[nodiscard]] bool needsVoxelGridBuild() const { return m_needsVoxelGridBuild; }
         
-        /// Mark voxel grid as built
-        void markVoxelGridBuilt() { m_needsVoxelGridBuild = false; }
+        /// Publish the completed GPU cache from the host primitive buffer.
+        void markVoxelGridBuilt(std::span<float const> primitiveData);
+
+        [[nodiscard]] std::shared_ptr<MeshVoxelGridSnapshot const> getVoxelGridSnapshot() const
+        {
+            std::lock_guard const lock{m_voxelGridMutex};
+            return m_voxelGridSnapshot;
+        }
 
         /// Get FWN sign-cache build parameters (valid after write)
         /// @return Build parameters with adjusted offsets, or nullopt if not ready
@@ -224,7 +244,8 @@ namespace gladius
         /// The final step queues markMeshSignCacheReady, which patches
         /// @ref signCacheReadyHostOffset() on the GPU buffer once the bitmap is
         /// fully populated.
-        void markSignCacheBuildQueued(MeshSignCacheBuildParams const & params);
+        void markSignCacheBuildQueued(MeshSignCacheBuildParams const & params,
+                                       std::span<float const> primitiveData = {});
 
         /// Absolute primitive-data index of the header slot that holds the
         /// sign-cache data offset. Writing the absolute sign-cache data offset
@@ -241,6 +262,7 @@ namespace gladius
         void loadImpl() override;
 
       private:
+        void setVoxelGridSnapshot(std::shared_ptr<MeshVoxelGridSnapshot const> snapshot);
         SpatialMeshData m_data;
         bool m_needsRebuild = false;
         
@@ -250,6 +272,12 @@ namespace gladius
         ///       The flag is only modified during single-threaded resource loading
         ///       (loadImpl, write) or under the compute mutex (markVoxelGridBuilt).
         bool m_needsVoxelGridBuild = true;
+        mutable std::mutex m_voxelGridMutex;
+        std::shared_ptr<MeshVoxelGridSnapshot const> m_voxelGridSnapshot;
+        mutable std::mutex m_fwnSnapshotMutex;
+        std::shared_ptr<MeshFwnSnapshot const> m_fwnSnapshot;
+        mutable std::mutex m_nanoVdbSnapshotMutex;
+        mutable std::shared_ptr<MeshNanoVdbSnapshot const> m_nanoVdbSnapshot;
         int m_dataBaseOffset = 0;  ///< Base offset in primitives.data when written
         
         /// Cached local offsets (relative to m_payloadData.data start)
@@ -264,13 +292,21 @@ namespace gladius
         size_t m_voxelCount = 0;
         size_t m_signCacheDataOffset = 0;
         size_t m_nanovdbGridOffset = 0;  ///< Local float offset of the NanoVDB grid in m_payloadData (0 = not built)
+        size_t m_nanovdbNearSdfCount = 0;
+        size_t m_nanovdbFarFaceIndexStart = 0;
+        size_t m_nanovdbFarFaceIndexCount = 0;
+        size_t m_nanovdbNearFaceIndexStart = 0;
+        size_t m_nanovdbNearFaceIndexCount = 0;
+        float m_nanovdbNearSdfScaling = 0.f;
+        float m_nanovdbFarFaceIndexScaling = 0.f;
+        float m_nanovdbNearFaceIndexScaling = 0.f;
         NanoVdbBuildPolicy m_nanovdbBuildPolicy{};
         NanoVdbBuildInfo m_nanovdbBuildInfo{};
         bool m_needsFwnAggregateBuild = false;
         bool m_needsSignCacheBuild = true;
         int m_signCacheNextWord = 0;
 
-        void resetSignCacheBuildProgress() noexcept;
+        void resetSignCacheBuildProgress();
 
         /// Active evaluation configuration. Determines whether a voxel grid is
         /// allocated during loadImpl() and at what resolution.

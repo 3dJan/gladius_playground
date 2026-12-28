@@ -13,6 +13,7 @@
 #include "EventLogger.h"
 #include "compute/ComputeCore.h"
 #include "compute/ManifoldDualContouringProgram.h"
+#include "nodes/CpuBeamLattice.h"
 #include "webgpu/WebGPUSdfEvaluator.h"
 #include "webgpu/WebGPUSdfShaderComposer.h"
 
@@ -23,8 +24,10 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(GLADIUS_ENABLE_OPENCL) && defined(GLADIUS_ENABLE_WEBGPU)
@@ -128,6 +131,17 @@ namespace gladius::tests
           std::vector<BeamData> const & beams,
           std::vector<BallData> const & balls) const
         {
+            BeamLatticeResource resource(ResourceKey{3000u, ResourceType::BeamLattice},
+                                         std::vector<BeamData>{beams},
+                                         std::vector<BallData>{balls}, {});
+            resource.load();
+            return evaluateOnOpenCl(points, resource);
+        }
+
+        [[nodiscard]] std::vector<float> evaluateOnOpenCl(
+          std::vector<Eigen::Vector3f> const & points,
+          BeamLatticeResource & resource) const
+        {
             auto core = std::make_shared<ComputeCore>(
               m_context, RequiredCapabilities::ComputeOnly, m_logger);
             auto primitives = core->getPrimitives();
@@ -143,11 +157,6 @@ namespace gladius::tests
         return (float4)(0.0f, 0.0f, 0.0f, distance);
     }
     )CLC");
-
-            ResourceKey key(ResourceId{3000}, ResourceType::BeamLattice);
-            BeamLatticeResource resource(
-              key, std::vector<BeamData>(beams), std::vector<BallData>(balls), {});
-            resource.load();
 
             primitives->clear();
             resource.write(*primitives);
@@ -285,6 +294,141 @@ fn evaluateModel(pos: vec3<f32>) -> vec4<f32> {
               << "WebGPU analytic mismatch at point " << index << ": got " << webGpuValues[index];
         }
     }
+
+    TEST_F(BeamLatticeSdfBackendParityTest, SurfaceInspector_MatchesBackendFieldAndNormal)
+    {
+        auto const beams = createTestBeams();
+        auto const balls = createTestBalls();
+        auto points = createTestPoints();
+        auto const firstGradientSample = points.size();
+        constexpr float step = 0.0625f;
+        for (auto const & point : {Eigen::Vector3f{5.f, 1.5f, 0.f},
+                                    Eigen::Vector3f{0.f, 5.f, 1.5f},
+                                    Eigen::Vector3f{15.f, 15.f, 17.5f}})
+        {
+            points.push_back(point);
+            for (Eigen::Index axis = 0; axis < 3; ++axis)
+            {
+                auto const delta = Eigen::Vector3f::Unit(axis) * step;
+                points.push_back(point + delta);
+                points.push_back(point - delta);
+            }
+        }
+
+        auto const openCl = evaluateOnOpenCl(points, beams, balls);
+        bool skipped = false;
+        auto const webGpu = evaluateOnWebGpu(points, beams, balls, &skipped);
+        if (skipped)
+        {
+            GTEST_SKIP() << "WebGPU device unavailable";
+        }
+
+        BeamLatticeResource const resource{
+          ResourceKey{3000u, ResourceType::BeamLattice},
+          std::vector<BeamData>{beams}, std::vector<BallData>{balls}, {}};
+        for (auto const * backend : {&openCl, &webGpu})
+        {
+            ASSERT_EQ(backend->size(), points.size());
+            nodes::CpuBeamLattice const lattice{resource, backend == &webGpu};
+            for (std::size_t sample = 0; sample < points.size(); ++sample)
+            {
+                auto const & point = points[sample];
+                EXPECT_LT(std::abs(lattice.evaluate({point.x(), point.y(), point.z()}, false)[0] -
+                                   backend->at(sample)), 1.e-5f) << sample;
+            }
+            for (std::size_t sample = firstGradientSample; sample < points.size(); sample += 7)
+            {
+                auto const & point = points[sample];
+                auto const [value, x, y, z] = lattice.evaluate({point.x(), point.y(), point.z()}, true);
+                Eigen::Vector3f const gradient{x, y, z};
+                Eigen::Vector3f const numerical{backend->at(sample + 1) - backend->at(sample + 2),
+                                                backend->at(sample + 3) - backend->at(sample + 4),
+                                                backend->at(sample + 5) - backend->at(sample + 6)};
+                ASSERT_GT(gradient.norm(), 0.f);
+                ASSERT_GT(numerical.norm(), 0.f);
+                EXPECT_LT((gradient.normalized() - numerical.normalized()).norm(), 1.e-4f) << sample;
+            }
+        }
+    }
+
+#if defined(GLADIUS_ENABLE_OPENVDB)
+    TEST_F(BeamLatticeSdfBackendParityTest, SurfaceInspector_VoxelBeamAndBallMatchOpenCl)
+    {
+        for (auto const & [withBeam, withBall] :
+             {std::pair{true, false}, std::pair{true, true}, std::pair{false, true}})
+        {
+            auto beams = createTestBeams();
+            beams.resize(withBeam ? 1u : 0u);
+            auto balls = createTestBalls();
+            balls.resize(withBall ? 1u : 0u);
+            BeamLatticeResource resource{ResourceKey{3000u, ResourceType::BeamLattice},
+                                         std::move(beams),
+                                         std::move(balls),
+                                         {},
+                                         BeamLatticeAcceleration::Voxel};
+            ASSERT_TRUE(resource.load());
+            ASSERT_FALSE(resource.getVoxelPayload().empty());
+            nodes::CpuBeamLattice const lattice{resource, false};
+
+            Eigen::Vector3f const boundary = withBeam ? Eigen::Vector3f{5.f, 1.125f, 0.125f}
+                                                      : Eigen::Vector3f{15.f, 15.125f, 17.125f};
+            std::vector<Eigen::Vector3f> points{{50.f, 50.f, 50.f}, boundary};
+            constexpr float step = 0.03125f;
+            auto const append = [&](Eigen::Vector3f const & point)
+            {
+                points.push_back(point);
+                for (Eigen::Index axis = 0; axis < 3; ++axis)
+                {
+                    auto const offset = Eigen::Vector3f::Unit(axis) * step;
+                    points.push_back(point + offset);
+                    points.push_back(point - offset);
+                }
+            };
+            if (withBeam)
+            {
+                append({5.125f, 1.125f, 0.125f});
+            }
+            auto const ballSample = points.size();
+            if (withBall)
+            {
+                append({15.125f, 15.125f, 17.125f});
+            }
+
+            auto const gpu = evaluateOnOpenCl(points, resource);
+            ASSERT_EQ(gpu.size(), points.size());
+            EXPECT_EQ(gpu[0], std::numeric_limits<float>::max());
+            if (withBeam)
+            {
+                EXPECT_NEAR(gpu[1], std::hypot(1.125f, 0.125f) - 1.f, 1.e-5f);
+            }
+            if (withBall)
+            {
+                EXPECT_NEAR(
+                  gpu[ballSample], Eigen::Vector3f(0.125f, 0.125f, 2.125f).norm() - 2.f, 1.e-5f);
+            }
+            EXPECT_TRUE(
+              std::isnan(lattice.evaluate({boundary.x(), boundary.y(), boundary.z()}, true)[1]));
+            for (std::size_t i = 0; i < points.size(); ++i)
+            {
+                auto const & p = points[i];
+                EXPECT_LT(std::abs(lattice.evaluate({p.x(), p.y(), p.z()}, false)[0] - gpu[i]),
+                          1.e-5f)
+                  << i;
+            }
+            for (std::size_t i = 2; i < points.size(); i += 7)
+            {
+                auto const & p = points[i];
+                auto const sample = lattice.evaluate({p.x(), p.y(), p.z()}, true);
+                Eigen::Vector3f const cpu{sample[1], sample[2], sample[3]};
+                Eigen::Vector3f const numerical{
+                  gpu[i + 1] - gpu[i + 2], gpu[i + 3] - gpu[i + 4], gpu[i + 5] - gpu[i + 6]};
+                ASSERT_GT(cpu.norm(), 0.f);
+                ASSERT_GT(numerical.norm(), 0.f);
+                EXPECT_LT((cpu.normalized() - numerical.normalized()).norm(), 1.e-4f);
+            }
+        }
+    }
+#endif
 }
 
 #endif // GLADIUS_ENABLE_OPENCL && GLADIUS_ENABLE_WEBGPU

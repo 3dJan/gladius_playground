@@ -620,9 +620,12 @@ namespace gladius::ui
 
         const auto colorIter = m_nodeTypeToColor.find(typeid(baseNode));
         m_popStyle = false;
-        if (colorIter != std::end(m_nodeTypeToColor))
+        bool const picked = m_currentModel && std::ranges::any_of(
+          m_pickHighlights, [this, &baseNode](nodes::PickContribution const & item)
+          { return item.model == m_currentModel->getResourceId() && item.node == baseNode.getId(); });
+        if (picked || colorIter != std::end(m_nodeTypeToColor))
         {
-            const auto color = colorIter->second;
+            auto const color = picked ? ImVec4{1.f, 0.72f, 0.24f, 1.f} : colorIter->second;
             ed::PushStyleColor(ed::StyleColor_NodeBorder, color);
             ed::PushStyleColor(ed::StyleColor_NodeBg,
                                ImColor(color.x * 0.18f, color.y * 0.18f, color.z * 0.18f, 0.92f));
@@ -655,6 +658,55 @@ namespace gladius::ui
         ImGui::Indent(20.f * m_uiScale);
         ImGui::SetWindowFontScale(0.8f);
         ImGui::TextUnformatted(baseNode.name().c_str());
+        if (m_surfaceProbe && m_currentModel && ImGui::IsItemHovered())
+        {
+            std::size_t shown = 0;
+            std::size_t remaining = 0;
+            for (auto const & port : m_surfaceProbe->ports)
+            {
+                if (port.model != m_currentModel->getResourceId() || port.node != baseNode.getId())
+                {
+                    continue;
+                }
+                if (shown == 16)
+                {
+                    ++remaining;
+                    continue;
+                }
+                if (shown == 0)
+                {
+                    ImGui::BeginTooltip();
+                    ImGui::TextUnformatted("Surface probe");
+                }
+                ++shown;
+                std::string instance = "root";
+                for (auto const call : port.callStack)
+                {
+                    instance += '/' + std::to_string(call);
+                }
+                ImGui::Text("%s %s [%s]", port.isInput ? "Input" : "Output",
+                            port.name.c_str(), instance.c_str());
+                for (std::size_t i = 0; i < port.value.size(); ++i)
+                {
+                    if (std::isfinite(port.sensitivity[i]))
+                    {
+                        ImGui::Text("  %.6g   sensitivity %.6g", port.value[i], port.sensitivity[i]);
+                    }
+                    else
+                    {
+                        ImGui::Text("  %.6g   sensitivity unavailable", port.value[i]);
+                    }
+                }
+            }
+            if (shown != 0)
+            {
+                if (remaining != 0)
+                {
+                    ImGui::Text("%zu more ports", remaining);
+                }
+                ImGui::EndTooltip();
+            }
+        }
         ImGui::SetWindowFontScale(1.f);
         ImGui::Unindent(20.f * m_uiScale);
     }

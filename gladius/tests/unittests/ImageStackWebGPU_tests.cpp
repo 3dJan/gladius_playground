@@ -2,6 +2,7 @@
 #include "ImagePayloadSerializer.h"
 #include "ResourceManager.h"
 #include "compute/AnalyticRenderSceneSnapshotFactory.h"
+#include "nodes/CpuImageSampling.h"
 #include "nodes/DerivedNodes.h"
 #include "nodes/Model.h"
 #include "nodes/ToWgslVisitor.h"
@@ -16,6 +17,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -258,6 +260,57 @@ namespace gladius::webgpu::tests
     }
 
 #if defined(GLADIUS_ENABLE_WEBGPU)
+    TEST(ImageStackWebGPU, DenseCpuSampler_MatchesWebGpuValuesAndNormal)
+    {
+        if (std::getenv("GLADIUS_RUN_WEBGPU_TESTS") == nullptr)
+        {
+            GTEST_SKIP() << "WebGPU tests disabled; set GLADIUS_RUN_WEBGPU_TESTS=1 to enable";
+        }
+
+        auto const payload = io::serializeImageStackPayload(createTestImageStack());
+        std::array<float, 3> const point{0.25f, 0.25f, 0.25f};
+        constexpr float step = 0.0625f;
+        std::vector<std::array<float, 3>> positions{point};
+        for (std::size_t axis = 0; axis < point.size(); ++axis)
+        {
+            auto above = point;
+            auto below = point;
+            above[axis] += step;
+            below[axis] -= step;
+            positions.push_back(above);
+            positions.push_back(below);
+        }
+        auto const gpu = evaluateImageChannel(positions, payload, "w", SF_LINEAR);
+        if (gpu.empty())
+        {
+            GTEST_SKIP() << "WebGPU device unavailable";
+        }
+        ASSERT_EQ(gpu.size(), positions.size());
+
+        std::array<int, 3> const tiles{TTS_CLAMP, TTS_CLAMP, TTS_CLAMP};
+        for (std::size_t sample = 0; sample < positions.size(); ++sample)
+        {
+            auto const [x, y, z] = positions[sample];
+            auto const cpu = nodes::sampleCpuImage(payload, tiles, true, 3, {x, y, z}, false);
+            EXPECT_LT(std::abs(cpu[0] - gpu[sample]), 1.e-5f);
+        }
+        auto const [value, dx, dy, dz] =
+          nodes::sampleCpuImage(payload, tiles, true, 3, {point[0], point[1], point[2]}, true);
+        auto const cpuLength = std::hypot(dx, dy, dz);
+        std::array<float, 3> gpuGradient{};
+        for (std::size_t axis = 0; axis < point.size(); ++axis)
+        {
+            gpuGradient[axis] = (gpu[axis * 2 + 1] - gpu[axis * 2 + 2]) / (2.f * step);
+        }
+        auto const gpuLength = std::hypot(gpuGradient[0], gpuGradient[1], gpuGradient[2]);
+        ASSERT_GT(cpuLength, 0.f);
+        ASSERT_GT(gpuLength, 0.f);
+        EXPECT_LT(std::hypot(dx / cpuLength - gpuGradient[0] / gpuLength,
+                             dy / cpuLength - gpuGradient[1] / gpuLength,
+                             dz / cpuLength - gpuGradient[2] / gpuLength),
+                  1.e-4f);
+    }
+
     TEST(ImageStackWebGPU, NearestAndLinearSampling_MatchKnownValues)
     {
         if (std::getenv("GLADIUS_RUN_WEBGPU_TESTS") == nullptr)

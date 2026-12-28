@@ -2319,6 +2319,7 @@ namespace gladius::ui
                 }
                 else
                 {
+                    m_nodeViewVisitor.setSurfaceProbe(m_coordinateProbe.render(m_doc, m_viewportProbe));
                     // Normal graph view
                     auto * currentCtx = getCurrentEditorContext();
                     ed::SetCurrentEditor(currentCtx);
@@ -2776,6 +2777,11 @@ namespace gladius::ui
         if (!document)
         {
             return;
+        }
+        if (m_doc != document)
+        {
+            m_coordinateProbe.reset();
+            m_viewportProbe.reset();
         }
         m_doc = std::move(document);
         setAssembly(m_doc->getAssembly());

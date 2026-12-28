@@ -201,11 +201,13 @@ namespace gladius::nodes::tests
         EXPECT_NE(shader.find("atan2("), std::string::npos);
         EXPECT_NE(shader.find("trunc("), std::string::npos);
         EXPECT_NE(shader.find("floor("), std::string::npos);
-        EXPECT_NE(shader.find("asin("), std::string::npos);
-        EXPECT_NE(shader.find("acos("), std::string::npos);
+        EXPECT_EQ(shader.find("asin("), std::string::npos);
+        EXPECT_EQ(shader.find("acos("), std::string::npos);
+        EXPECT_NE(shader.find("sqrt(1.0 - "), std::string::npos);
         EXPECT_NE(shader.find("atan("), std::string::npos);
         EXPECT_NE(shader.find("exp("), std::string::npos);
-        EXPECT_NE(shader.find("log10("), std::string::npos);
+        EXPECT_NE(shader.find("log("), std::string::npos);
+        EXPECT_EQ(shader.find("log10("), std::string::npos);
         EXPECT_NE(shader.find("sinh("), std::string::npos);
         EXPECT_NE(shader.find("round("), std::string::npos);
         EXPECT_NE(shader.find("fract("), std::string::npos);

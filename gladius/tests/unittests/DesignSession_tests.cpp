@@ -770,6 +770,9 @@ namespace gladius::agent::tests
 
         DesignSessionConfig config;
         config.orchestrator.conversationReuse = ConversationReuse::SharedAcrossAllRuns;
+        std::vector<std::byte> const section{std::byte{0x89}, std::byte{0x50}};
+        config.requirementsImages.push_back({section, "image/png"});
+        harness.ctx.supportsVision = true;
         config.runDecomposition = false;
         config.runComponents = false;
 
@@ -781,6 +784,7 @@ namespace gladius::agent::tests
         // Assert: the shared timeline carries the phase prompt
         EXPECT_FALSE(recordingRequests->empty());
         bool sawRequirementsPrompt = false;
+        bool sawSectionWithPrompt = false;
         for (auto const & request : *recordingRequests)
         {
             for (auto const & message : request.messages)
@@ -791,11 +795,18 @@ namespace gladius::agent::tests
                     if (text != nullptr && text->text.find("PHASE: REQUIREMENTS") != std::string::npos)
                     {
                         sawRequirementsPrompt = true;
+                        sawSectionWithPrompt |= std::ranges::any_of(message.parts,
+                          [&section](Content const & candidate)
+                          {
+                              auto const * image = std::get_if<ImageContent>(&candidate);
+                              return image && image->mimeType == "image/png" && image->data == section;
+                          });
                     }
                 }
             }
         }
         EXPECT_TRUE(sawRequirementsPrompt);
+        EXPECT_TRUE(sawSectionWithPrompt);
     }
 
     TEST(DesignSession_ContinuousDevelop, RunsRequirementsThenSingleDevelopAndFinishes)

@@ -157,8 +157,10 @@ namespace gladius
 
         std::istringstream stream(program);
         std::string line;
+        std::size_t lineNumber = 0;
         while (std::getline(stream, line))
         {
+            ++lineNumber;
             std::smatch match;
             if (std::regex_search(line, match, headerRegex()))
             {
@@ -166,6 +168,7 @@ namespace gladius
                 current.resourceId = static_cast<nodes::ResourceId>(std::stoul(match[2].str()));
                 current.args.clear();
                 current.outputs.clear();
+                current.bodyStartLine = 0;
                 inFunction = false;
                 braceDepth = 0;
                 bodyAccum.clear();
@@ -201,18 +204,16 @@ namespace gladius
                         {
                             afterBrace = afterBrace.substr(0, bodyEnd);
                         }
-                        current.body = trimmed(afterBrace);
+                        current.body = std::move(afterBrace);
+                        current.bodyStartLine = lineNumber;
                         blocks.push_back(current);
                         current = {};
                         inFunction = false;
                     }
                     else
                     {
-                        auto const first = afterBrace.find_first_not_of(" \t");
-                        if (first != std::string::npos)
-                        {
-                            bodyAccum = afterBrace.substr(first);
-                        }
+                        bodyAccum = std::move(afterBrace);
+                        current.bodyStartLine = lineNumber;
                     }
                     continue;
                 }
@@ -244,15 +245,7 @@ namespace gladius
                 continue;
             }
 
-            // Strip the leading 2-space indent used by generated listings.
-            if (line.size() >= 2 && line[0] == ' ' && line[1] == ' ')
-            {
-                line = line.substr(2);
-            }
-            if (!bodyAccum.empty())
-            {
-                bodyAccum += "\n";
-            }
+            bodyAccum += '\n';
             bodyAccum += line;
         }
 
@@ -276,7 +269,7 @@ namespace gladius
         try
         {
             auto const nodeId = ExpressionToGraphConverter::convertSnippetToGraph(
-              block.body, candidate, parser, block.args, outputs, &assembly);
+              block.body, candidate, parser, block.args, outputs, &assembly, block.bodyStartLine);
             if (nodeId == 0)
             {
                 error = "convertSnippetToGraph returned 0";

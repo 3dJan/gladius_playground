@@ -1,5 +1,6 @@
 #include "DesignTools.h"
 #include "DesignToolsInternal.h"
+#include "SurfaceInspection.h"
 
 #include <algorithm>
 #include <string>
@@ -25,6 +26,10 @@ namespace gladius::design
                                                               "get_library_item",
                                                               "import_library_item",
                                                               "inspect_plane_intersection",
+                                                              "inspect_surface_point",
+                                                              "measure_wall_thickness",
+                                                              "scan_wall_thickness",
+                                                              "scan_wall_thickness",
                                                               "remove_part",
                                                               "list_skills",
                                                               "load_skill",
@@ -51,10 +56,13 @@ namespace gladius::design
                                                                     "get_program_snippet",
                                                                     "import_library_item",
                                                                     "inspect_plane_intersection",
+                                                                    "inspect_surface_point",
                                                                     "list_skills",
                                                                     "list_todos",
                                                                     "load_skill",
                                                                     "measure_thickness",
+                                                                    "measure_wall_thickness",
+                                                                    "scan_wall_thickness",
                                                                     "remove_part",
                                                                     "request_visual_review",
                                                                     "reclassify_checklist_entry",
@@ -128,7 +136,9 @@ namespace gladius::design
                                                             "get_program_snippet",
                                                             "import_library_item",
                                                             "inspect_plane_intersection",
+                                                            "inspect_surface_point",
                                                             "measure_thickness",
+                                                            "measure_wall_thickness",
                                                             "preview_component",
                                                             "request_visual_review",
                                                             "restore_main",
@@ -185,7 +195,9 @@ namespace gladius::design
                                                          "get_node",
                                                          "get_program_snippet",
                                                          "inspect_plane_intersection",
+                                                         "inspect_surface_point",
                                                          "measure_thickness",
+                                                         "measure_wall_thickness",
                                                          "reject_variant",
                                                          "set_component_evaluation",
                                                          "set_preview_target",
@@ -249,6 +261,10 @@ namespace gladius::design
         detail::registerDesignLibraryTools(registry, ctx);
         detail::registerDesignPlanningTools(registry, ctx);
         detail::registerDesignValidationTools(registry, ctx);
+        if (ctx.document)
+        {
+            registerSurfaceInspectionTools(registry, *ctx.document);
+        }
 
         // A tool the host cannot serve is worse than no tool: the agent spends turns on calls
         // that always fail. Viewport capture needs a callback attached to this context.

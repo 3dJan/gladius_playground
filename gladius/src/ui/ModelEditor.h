@@ -20,6 +20,7 @@
 #include "ValidationOverlay.h"
 #include "NodeLayoutEngine.h"
 #include "NodeView.h"
+#include "SurfaceProbe.h"
 #include "imguinodeeditor.h"
 
 #include <filesystem>
@@ -64,6 +65,16 @@ namespace gladius::ui
     class ModelEditor
     {
       public:
+        void setPickHighlights(std::span<nodes::PickContribution const> highlights)
+        {
+            m_nodeViewVisitor.setPickHighlights(highlights);
+            m_codeView.setPickHighlights(highlights);
+        }
+
+        void setSurfaceProbe(std::shared_ptr<nodes::CpuSurfaceTrace const> trace)
+        {
+            m_viewportProbe = std::move(trace);
+        }
         ModelEditor();
         ~ModelEditor();
         void resetEditorContext();
@@ -384,6 +395,8 @@ namespace gladius::ui
         static void noOp() {};
         PopupMenuFunction m_popupMenuFunction = noOp;
         NodeView m_nodeViewVisitor;
+        SurfaceProbe m_coordinateProbe;
+        std::shared_ptr<nodes::CpuSurfaceTrace const> m_viewportProbe;
         LinkDragState m_linkDragState;
         SceneTreeView m_sceneTreeView;
 

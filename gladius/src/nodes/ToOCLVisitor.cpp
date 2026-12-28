@@ -1161,6 +1161,11 @@ namespace gladius::nodes
             typeName = "float3";
             expression = fmt::format("({} + {})", aExpr, bExpr);
         }
+        else if (addition.getResultOutputPort().getTypeIndex() == ParameterTypeIndex::Matrix4)
+        {
+            typeName = "float16";
+            expression = fmt::format("({} + {})", aExpr, bExpr);
+        }
         else
         {
             // Unknown type, skip
@@ -1209,6 +1214,11 @@ namespace gladius::nodes
         {
             typeName = "float3";
             expression = fmt::format("((float3)({}) - (float3)({}))", aExpr, bExpr);
+        }
+        else if (subtraction.getResultOutputPort().getTypeIndex() == ParameterTypeIndex::Matrix4)
+        {
+            typeName = "float16";
+            expression = fmt::format("({} - {})", aExpr, bExpr);
         }
         else
         {
@@ -1259,6 +1269,11 @@ namespace gladius::nodes
             typeName = "float3";
             expression = fmt::format("((float3)({}) * (float3)({}))", aExpr, bExpr);
         }
+        else if (multiplication.getResultOutputPort().getTypeIndex() == ParameterTypeIndex::Matrix4)
+        {
+            typeName = "float16";
+            expression = fmt::format("({} * {})", aExpr, bExpr);
+        }
         else
         {
             return;
@@ -1308,6 +1323,11 @@ namespace gladius::nodes
         {
             typeName = "float3";
             expression = fmt::format("((float3)({}) / (float3)({}))", aExpr, bExpr);
+        }
+        else if (division.getResultOutputPort().getTypeIndex() == ParameterTypeIndex::Matrix4)
+        {
+            typeName = "float16";
+            expression = fmt::format("({} / {})", aExpr, bExpr);
         }
         else
         {
@@ -1407,7 +1427,7 @@ namespace gladius::nodes
         m_definition << fmt::format(
           fmt::runtime("float16 const {0} = transpose((float16)({1}));\n"),
           transpose.getOutputs()[FieldNames::Matrix].getUniqueName(),
-          resolveParameter(transpose.parameter()[FieldNames::Matrix]));
+          resolveParameter(transpose.parameter().at(FieldNames::A)));
     }
 
     void ToOclVisitor::visit(Sine & sine)
@@ -1697,8 +1717,8 @@ namespace gladius::nodes
         }
 
         m_definition << fmt::format("float16 const {0} = inverse((float16)({1}));\n",
-                                    inverse.getOutputs()[FieldNames::Result].getUniqueName(),
-                                    resolveParameter(inverse.parameter()[FieldNames::Matrix]));
+                                    inverse.getOutputs().at(FieldNames::Matrix).getUniqueName(),
+                                    resolveParameter(inverse.parameter().at(FieldNames::A)));
     }
 
     void ToOclVisitor::visit(ArcTan2 & arcTan2)
@@ -1796,7 +1816,19 @@ namespace gladius::nodes
 
     void ToOclVisitor::visit(Fract & fract)
     {
-        emitUnaryOperation(fract, "fract", FieldNames::Result);
+        if (!isOutPutOfNodeValid(fract))
+        {
+            return;
+        }
+
+        auto const & output = fract.getOutputs().at(FieldNames::Result);
+        auto const type = typeIndexToOpenCl(output.getTypeIndex());
+        auto const & name = output.getUniqueName();
+        m_definition << fmt::format("{0} {1}_integer;\n"
+                                    "{0} const {1} = fract(({0})({2}), &{1}_integer);\n",
+                                    type,
+                                    name,
+                                    resolveParameter(fract.parameter().at(FieldNames::A)));
     }
 
     void ToOclVisitor::visit(VectorFromScalar & vectorFromScalar)

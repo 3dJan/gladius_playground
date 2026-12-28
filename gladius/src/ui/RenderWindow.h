@@ -4,6 +4,7 @@
 #include "GLView.h"
 #include "OrbitalCamera.h"
 #include "UiFpsBenchmark.h"
+#include "ViewportPickComment.h"
 #include "compute/ApplicationComputeRuntime.h"
 #include "compute/FieldConfig.h"
 #include "compute/RenderQualityTier.h"
@@ -69,6 +70,7 @@ namespace gladius::ui
     {
       public:
         explicit RenderWindow() = default;
+        [[nodiscard]] ViewportPickComment & getPickComment() { return m_pickComment; }
         void initialize(ComputeCore * core,
                         GLView * view,
                         std::shared_ptr<ShortcutManager> shortcutManager,
@@ -557,6 +559,7 @@ namespace gladius::ui
 
         ui::OrbitalCamera m_camera;
         int m_cameraDragButton{-1};
+        ViewportPickComment m_pickComment;
 
         float2 m_renderWindowSize_px{128, 128};
 

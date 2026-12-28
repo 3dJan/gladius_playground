@@ -2,7 +2,9 @@
 
 #include "../nodes/nodesfwd.h"
 #include "../nodes/types.h"
+#include "../nodes/PickAttribution.h"
 
+#include <span>
 #include <string>
 #include <unordered_map>
 
@@ -40,6 +42,10 @@ namespace gladius::ui
 
         /// Discard unsaved changes (revert to last synced text).
         void discardChanges();
+        void setPickHighlights(std::span<nodes::PickContribution const> highlights)
+        {
+            m_pickHighlights.assign(highlights.begin(), highlights.end());
+        }
 
       private:
         bool syncToGraph(CodeBuffer & buf);
@@ -49,6 +55,7 @@ namespace gladius::ui
         nodes::Model * m_currentModel{nullptr};
         nodes::Assembly * m_currentAssembly{nullptr};
         std::string m_lastError;
+        std::vector<nodes::PickContribution> m_pickHighlights;
     };
 
 } // namespace gladius::ui

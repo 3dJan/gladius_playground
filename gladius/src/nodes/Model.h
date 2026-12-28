@@ -14,6 +14,7 @@
 #include "EventLogger.h"
 #include "Parameter.h"
 #include "Port.h"
+#include "SnippetProvenance.h"
 #include "graph/AdjacencyListDirectedGraph.h"
 #include "graph/GraphAlgorithms.h"
 #include "nodesfwd.h"
@@ -63,6 +64,14 @@ namespace gladius::nodes
         void createBeginEnd();
         void createBeginEndWithDefaultInAndOuts();
         void createValidVoid();
+
+        [[nodiscard]] NodeId getNextNodeId() const { return m_lastId; }
+        [[nodiscard]] SnippetProvenance const & getSnippetProvenance() const
+        {
+            return m_snippetProvenance;
+        }
+        void setSnippetProvenance(SnippetProvenance provenance);
+        [[nodiscard]] bool hasCurrentSnippetProvenance() const;
 
         auto begin()
         {
@@ -325,6 +334,9 @@ namespace gladius::nodes
         PortId m_maxOutPortId{9999};
 
         NodeId m_lastId = {1};
+        SnippetProvenance m_snippetProvenance;
+        std::optional<std::string> m_snippetGraphIdentity;
+        [[nodiscard]] std::optional<std::string> captureSnippetGraphIdentity() const;
 
         graph::AdjacencyListDirectedGraph m_graph{0};
         graph::VertexList m_outputOrder;

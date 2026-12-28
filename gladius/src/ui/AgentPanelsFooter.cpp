@@ -7,6 +7,7 @@
 #include "AgentPanelText.h"
 #include "AgentPanelWidgets.h"
 #include "AgentPanels.h"
+#include "ViewportPickComment.h"
 #include "SignalColors.h"
 
 #include <IconsFontAwesome5.h>
@@ -884,6 +885,41 @@ namespace gladius::ui
 
     void AgentPanels::renderComposer(PromptInput::CardMetrics const & metrics)
     {
+        if (m_surfaceComment)
+        {
+            bool const current = m_document && m_surfaceComment->isCurrent(*m_document);
+            ImGui::TextUnformatted(current ? "Surface pick attached" : "Surface pick is stale");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Remove##surface-pick"))
+            {
+                m_surfaceComment.reset();
+            }
+            if (m_surfaceComment && current)
+            {
+                auto const * status = m_surfaceComment->sectionStatus.c_str();
+                if (!m_surfaceComment->sectionPng.empty())
+                {
+                    if (!m_policy.privacy().allowReferenceImages)
+                    {
+                        status = "Cross-section image will not be sent: reference images are disabled";
+                    }
+                    else if (!primaryModelSupportsVision())
+                    {
+                        status = "Cross-section image will not be sent: selected model does not support images";
+                    }
+                }
+                ImGui::TextDisabled("%s", status);
+                if (!m_surfaceComment->sectionPng.empty() &&
+                    ImGui::SmallButton("Preview Cross-section"))
+                {
+                    m_imageViewer.open({
+                      "surface_" + std::to_string(m_nextAttachmentId++),
+                      "Surface cross-section",
+                      m_surfaceComment->sectionPng,
+                      "image/png"});
+                }
+            }
+        }
         PromptInput::SlotRenderer const attachments
           = [this](float) { renderPendingAttachments(); };
         PromptInput::ToolbarRenderer const toolbar

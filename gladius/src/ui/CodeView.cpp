@@ -10,6 +10,7 @@
 #include "../nodes/Parameter.h"
 
 #include <imgui.h>
+#include <set>
 
 namespace gladius::ui
 {
@@ -131,12 +132,14 @@ namespace gladius::ui
         // Regenerate snippet from graph when the buffer has no unsaved user edits.
         // This ensures graph changes made in the Graph tab are always reflected.
         bool const dirty = (buf.generated && buf.buffer != buf.syncedText);
+        GeneratedSnippetMap sources;
         if (!dirty)
         {
             auto args = extractArguments(*m_currentModel);
             auto outputs = extractOutputs(*m_currentModel);
             auto snippet = ExpressionToGraphConverter::convertGraphToSnippet(
-              *m_currentModel, args, outputs, m_currentAssembly);
+              *m_currentModel, args, outputs, m_currentAssembly,
+              m_pickHighlights.empty() ? nullptr : &sources);
             if (snippet.empty())
             {
                 snippet = "return 0;";
@@ -144,6 +147,34 @@ namespace gladius::ui
             buf.buffer = snippet;
             buf.syncedText = snippet;
             buf.generated = true;
+        }
+
+        std::set<std::size_t> highlightedLines;
+        bool hasUnmappedHighlight = false;
+        for (auto const & item : m_pickHighlights)
+        {
+            if (item.model == m_currentFunctionId)
+            {
+                if (dirty)
+                {
+                    ImGui::TextDisabled("Surface source locations are hidden while this draft has unsaved edits.");
+                    break;
+                }
+                auto const span = sources.find(item.node);
+                if (span == sources.end())
+                {
+                    hasUnmappedHighlight = true;
+                }
+                else if (highlightedLines.insert(span->second.line).second)
+                {
+                    ImGui::TextColored({1.f, 0.72f, 0.24f, 1.f}, "Line %zu: %s", span->second.line,
+                                       span->second.statement.c_str());
+                }
+            }
+        }
+        if (hasUnmappedHighlight)
+        {
+            ImGui::TextDisabled("Some surface contributors have no matching Code location.");
         }
 
         // Editable text area with dynamic resizing

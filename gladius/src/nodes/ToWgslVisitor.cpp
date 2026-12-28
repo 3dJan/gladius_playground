@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 
 namespace gladius::nodes
 {
@@ -627,37 +628,62 @@ namespace gladius::nodes
                            values[12], values[13], values[14], values[15]);
     }
 
-    void ToWgslVisitor::emitUnaryOperation(NodeBase & node, std::string const & operation)
+    template <typename Formatter, typename... Inputs>
+    void ToWgslVisitor::emitComponentWiseOperation(NodeBase & node,
+                                                  std::string const & outputName,
+                                                  Formatter const & formatExpression,
+                                                  Inputs const &... inputs)
     {
         if (!beginNode(node))
         {
             return;
         }
 
-        auto const & output = node.getOutputs().at(FieldNames::Result);
+        auto const & output = node.getOutputs().at(outputName);
         auto const typeName = typeIndexToWgsl(output.getTypeIndex());
-        emitValue(node,
-                  FieldNames::Result,
-                  typeName,
-                  fmt::format("{}({})", operation, resolveParameter(node.parameter().at(FieldNames::A))));
+        auto const arguments = std::tuple{
+          materializeExpression(typeName,
+                                resolveParameter(node.parameter().at(inputs)),
+                                output.getUniqueName() + "_" + inputs)...};
+        if (output.getTypeIndex() == ParameterTypeIndex::Matrix4)
+        {
+            auto const formatColumn = [&](char const * suffix)
+            {
+                return std::apply(
+                  [&](auto const &... argument) { return formatExpression((argument + suffix)...); },
+                  arguments);
+            };
+            emitValue(node,
+                      outputName,
+                      typeName,
+                      fmt::format("mat4x4<f32>({}, {}, {}, {})",
+                                  formatColumn("[0]"),
+                                  formatColumn("[1]"),
+                                  formatColumn("[2]"),
+                                  formatColumn("[3]")));
+            return;
+        }
+        emitValue(node, outputName, typeName, std::apply(formatExpression, arguments));
+    }
+
+    void ToWgslVisitor::emitUnaryOperation(NodeBase & node, std::string const & operation, float const scale)
+    {
+        emitComponentWiseOperation(
+          node, FieldNames::Result,
+          [&](std::string const & value)
+          {
+              auto const result = fmt::format("{}({})", operation, value);
+              return scale == 1.f ? result : fmt::format("({} * {})", result, formatFloat(scale));
+          },
+          FieldNames::A);
     }
 
     void ToWgslVisitor::emitBinaryOperation(NodeBase & node, std::string const & operation)
     {
-        if (!beginNode(node))
-        {
-            return;
-        }
-
-        auto const & output = node.getOutputs().at(FieldNames::Result);
-        auto const typeName = typeIndexToWgsl(output.getTypeIndex());
-        emitValue(node,
-                  FieldNames::Result,
-                  typeName,
-                  fmt::format("{}({}, {})",
-                              operation,
-                              resolveParameter(node.parameter().at(FieldNames::A)),
-                              resolveParameter(node.parameter().at(FieldNames::B))));
+        emitComponentWiseOperation(
+          node, FieldNames::Result,
+          [&](std::string const & a, std::string const & b) { return fmt::format("{}({}, {})", operation, a, b); },
+          FieldNames::A, FieldNames::B);
     }
 
     void ToWgslVisitor::visit(Begin & beginning)
@@ -964,13 +990,37 @@ namespace gladius::nodes
     {
         if (beginNode(division))
         {
-            auto const & output = division.getOutputs().at(FieldNames::Result);
-            emitValue(division,
-                      FieldNames::Result,
-                      typeIndexToWgsl(output.getTypeIndex()),
-                      fmt::format("({} / {})",
-                                  resolveParameter(division.parameter().at(FieldNames::A)),
-                                  resolveParameter(division.parameter().at(FieldNames::B))));
+            auto const & a = division.parameter().at(FieldNames::A);
+            auto const & b = division.parameter().at(FieldNames::B);
+            auto const & output = division.outputs().at(FieldNames::Result);
+            auto const outputType = output.getTypeIndex();
+            auto const type = typeIndexToWgsl(outputType);
+            auto left = resolveParameter(a);
+            auto right = resolveParameter(b);
+            if (outputType == ParameterTypeIndex::Matrix4)
+            {
+                left = materializeExpression(type, std::move(left), output.getUniqueName() + "_a");
+                right = materializeExpression(type, std::move(right), output.getUniqueName() + "_b");
+                emitValue(division,
+                          FieldNames::Result,
+                          type,
+                          fmt::format("mat4x4<f32>({0}[0] / {1}[0], {0}[1] / {1}[1], "
+                                      "{0}[2] / {1}[2], {0}[3] / {1}[3])",
+                                      left, right));
+                return;
+            }
+            if (outputType == ParameterTypeIndex::Float3)
+            {
+                if (a.getTypeIndex() == ParameterTypeIndex::Float)
+                {
+                    left = fmt::format("vec3<f32>({})", left);
+                }
+                if (b.getTypeIndex() == ParameterTypeIndex::Float)
+                {
+                    right = fmt::format("vec3<f32>({})", right);
+                }
+            }
+            emitValue(division, FieldNames::Result, type, fmt::format("({} / {})", left, right));
         }
     }
 
@@ -1037,10 +1087,9 @@ namespace gladius::nodes
         {
             return;
         }
-
         emitValue(pow,
                   FieldNames::Value,
-                  typeIndexToWgsl(pow.getOutputs().at(FieldNames::Value).getTypeIndex()),
+                  "f32",
                   fmt::format("pow({}, {})",
                               resolveParameter(pow.parameter().at(FieldNames::Base)),
                               resolveParameter(pow.parameter().at(FieldNames::Exponent))));
@@ -1048,30 +1097,28 @@ namespace gladius::nodes
 
     void ToWgslVisitor::visit(Mix & mix)
     {
-        if (beginNode(mix))
+        if (!beginNode(mix))
         {
-            emitValue(mix,
-                      FieldNames::Result,
-                      typeIndexToWgsl(mix.getOutputs().at(FieldNames::Result).getTypeIndex()),
-                      fmt::format("mix({}, {}, {})",
-                                  resolveParameter(mix.parameter().at(FieldNames::A)),
-                                  resolveParameter(mix.parameter().at(FieldNames::B)),
-                                  resolveParameter(mix.parameter().at(FieldNames::Ratio))));
+            return;
         }
+
+        auto const & output = mix.getOutputs().at(FieldNames::Result);
+        auto const a = resolveParameter(mix.parameter().at(FieldNames::A));
+        auto const b = resolveParameter(mix.parameter().at(FieldNames::B));
+        auto const ratio = resolveParameter(mix.parameter().at(FieldNames::Ratio));
+        auto const expression = output.getTypeIndex() == ParameterTypeIndex::Matrix4
+                                  ? fmt::format("({0} + ({1} - {0}) * {2})", a, b, ratio)
+                                  : fmt::format("mix({}, {}, {})", a, b, ratio);
+        emitValue(mix, FieldNames::Result, typeIndexToWgsl(output.getTypeIndex()), expression);
     }
 
     void ToWgslVisitor::visit(Clamp & clamp)
     {
-        if (beginNode(clamp))
-        {
-            emitValue(clamp,
-                      FieldNames::Result,
-                      typeIndexToWgsl(clamp.getOutputs().at(FieldNames::Result).getTypeIndex()),
-                      fmt::format("clamp({}, {}, {})",
-                                  resolveParameter(clamp.parameter().at(FieldNames::A)),
-                                  resolveParameter(clamp.parameter().at(FieldNames::Min)),
-                                  resolveParameter(clamp.parameter().at(FieldNames::Max))));
-        }
+        emitComponentWiseOperation(
+          clamp, FieldNames::Result,
+          [](std::string const & a, std::string const & lo, std::string const & hi)
+          { return fmt::format("clamp({}, {}, {})", a, lo, hi); },
+          FieldNames::A, FieldNames::Min, FieldNames::Max);
     }
 
     void ToWgslVisitor::visit(Sine & sine)
@@ -1091,12 +1138,20 @@ namespace gladius::nodes
 
     void ToWgslVisitor::visit(ArcSin & arcSin)
     {
-        emitUnaryOperation(arcSin, "asin");
+        emitComponentWiseOperation(
+          arcSin, FieldNames::Result,
+          [](std::string const & a)
+          { return fmt::format("atan2({0}, sqrt(1.0 - ({0}) * ({0})))", a); },
+          FieldNames::A);
     }
 
     void ToWgslVisitor::visit(ArcCos & arcCos)
     {
-        emitUnaryOperation(arcCos, "acos");
+        emitComponentWiseOperation(
+          arcCos, FieldNames::Result,
+          [](std::string const & a)
+          { return fmt::format("atan2(sqrt(1.0 - ({0}) * ({0})), {0})", a); },
+          FieldNames::A);
     }
 
     void ToWgslVisitor::visit(ArcTan & arcTan)
@@ -1106,40 +1161,18 @@ namespace gladius::nodes
 
     void ToWgslVisitor::visit(Fmod & fmod)
     {
-        if (!beginNode(fmod))
-        {
-            return;
-        }
-
-        auto const & output = fmod.getOutputs().at(FieldNames::Result);
-        auto const typeName = typeIndexToWgsl(output.getTypeIndex());
-        auto const a = materializeExpression(
-          typeName, resolveParameter(fmod.parameter().at(FieldNames::A)), fmt::format("fmod_a_{}", fmod.getId()));
-        auto const b = materializeExpression(
-          typeName, resolveParameter(fmod.parameter().at(FieldNames::B)), fmt::format("fmod_b_{}", fmod.getId()));
-        emitValue(fmod,
-                  FieldNames::Result,
-                  typeName,
-                  fmt::format("({0} - {1} * trunc({0} / {1}))", a, b));
+        emitComponentWiseOperation(
+          fmod, FieldNames::Result,
+          [](std::string const & a, std::string const & b) { return fmt::format("({0} - {1} * trunc({0} / {1}))", a, b); },
+          FieldNames::A, FieldNames::B);
     }
 
     void ToWgslVisitor::visit(Mod & mod)
     {
-        if (!beginNode(mod))
-        {
-            return;
-        }
-
-        auto const & output = mod.getOutputs().at(FieldNames::Result);
-        auto const typeName = typeIndexToWgsl(output.getTypeIndex());
-        auto const a = materializeExpression(
-          typeName, resolveParameter(mod.parameter().at(FieldNames::A)), fmt::format("mod_a_{}", mod.getId()));
-        auto const b = materializeExpression(
-          typeName, resolveParameter(mod.parameter().at(FieldNames::B)), fmt::format("mod_b_{}", mod.getId()));
-        emitValue(mod,
-                  FieldNames::Result,
-                  typeName,
-                  fmt::format("({0} - {1} * floor({0} / {1}))", a, b));
+        emitComponentWiseOperation(
+          mod, FieldNames::Result,
+          [](std::string const & a, std::string const & b) { return fmt::format("({0} - {1} * floor({0} / {1}))", a, b); },
+          FieldNames::A, FieldNames::B);
     }
 
     void ToWgslVisitor::visit(DecomposeVector & decomposeVector)
@@ -1204,25 +1237,17 @@ namespace gladius::nodes
 
     void ToWgslVisitor::visit(Log10 & log10)
     {
-        emitUnaryOperation(log10, "log10");
+        constexpr float LOG10_E = 0.4342944819f;
+        emitUnaryOperation(log10, "log", LOG10_E);
     }
 
     void ToWgslVisitor::visit(Select & select)
     {
-        if (!beginNode(select))
-        {
-            return;
-        }
-
-        auto const & output = select.getOutputs().at(FieldNames::Result);
-        emitValue(select,
-                  FieldNames::Result,
-                  typeIndexToWgsl(output.getTypeIndex()),
-                  fmt::format("select({}, {}, {} < {})",
-                              resolveParameter(select.parameter().at(FieldNames::D)),
-                              resolveParameter(select.parameter().at(FieldNames::C)),
-                              resolveParameter(select.parameter().at(FieldNames::A)),
-                              resolveParameter(select.parameter().at(FieldNames::B))));
+        emitComponentWiseOperation(
+          select, FieldNames::Result,
+          [](std::string const & a, std::string const & b, std::string const & c, std::string const & d)
+          { return fmt::format("select({}, {}, {} < {})", d, c, a, b); },
+          FieldNames::A, FieldNames::B, FieldNames::C, FieldNames::D);
     }
 
     void ToWgslVisitor::visit(SinH & sinh)

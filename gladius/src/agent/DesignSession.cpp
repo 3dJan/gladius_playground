@@ -712,7 +712,8 @@ namespace gladius::agent
                                                     AgentLimits const & limits,
                                                     AutonomyLevel autonomy,
                                                     io::CancellationToken const & cancellation,
-                                                    trace::AgentTraceRecorder * trace)
+                                                    trace::AgentTraceRecorder * trace,
+                                                    std::span<ImageContent const> images)
     {
         SessionPhaseOutcome outcome;
         if (!m_providerFactory)
@@ -746,7 +747,12 @@ namespace gladius::agent
         Conversation localConversation;
         Conversation & conversation =
           m_sharedRunConversation != nullptr ? *m_sharedRunConversation : localConversation;
-        conversation.appendUserText(prompt);
+        Message message{MessageRole::User, {TextContent{prompt}}};
+        for (auto const & image : images)
+        {
+            message.parts.emplace_back(image);
+        }
+        conversation.append(std::move(message));
 
         m_ctx.subtaskReports = 0;
         m_ctx.lastSubtaskSummary.clear();
@@ -1137,7 +1143,8 @@ namespace gladius::agent
                                config.requirementsLimits,
                                effectiveAutonomy,
                                cancellation,
-                               trace);
+                               trace,
+                               config.requirementsImages);
             session.requirementsTurns = outcome.modelTurns;
             session.requirementsToolCalls = outcome.toolCalls;
             session.requirementsUsage = outcome.usage;

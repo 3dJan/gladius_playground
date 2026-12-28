@@ -1,4 +1,5 @@
 #include "AgentPanels.h"
+#include "ViewportPickComment.h"
 #include "../design/ManufacturingValidator.h"
 
 #include "AgentRequestTuning.h"
@@ -52,8 +53,57 @@
 
 namespace gladius::ui
 {
+    bool AgentPanels::stageSurfaceComment(std::string const & text, StagedSurfaceComment const & comment)
+    {
+        if (!m_document || !comment.isCurrent(*m_document) || !m_prompt.draft().empty() || m_surfaceComment)
+        {
+            return false;
+        }
+        m_surfaceComment = std::make_shared<StagedSurfaceComment>(comment);
+        m_prompt.setDraft(text);
+        setVisible(true);
+        return true;
+    }
+
     void AgentPanels::submitComposer()
     {
+        if (m_surfaceComment)
+        {
+            if (!m_document || !m_surfaceComment->isCurrent(*m_document))
+            {
+                m_lastError = "The staged surface pick is stale. Remove it or pick the surface again.";
+                return;
+            }
+            if (m_prompt.draft().find_first_not_of(" \t\r\n") == std::string::npos)
+            {
+                m_lastError = "Enter a comment before sending the surface pick.";
+                return;
+            }
+            if (!m_running.load() && !hasUsableModel())
+            {
+                m_lastError = "No provider or model is ready to answer";
+                m_lastProviderError = agent::classifyErrorText(m_lastError, true);
+                return;
+            }
+            if (m_running.load() && m_steering.size() >= m_steering.capacity())
+            {
+                m_lastError = "The steering queue is full. Send the surface pick after this run.";
+                return;
+            }
+            auto context = m_surfaceComment->context;
+            context["section_image_attached"] = false;
+            if (!m_surfaceComment->sectionPng.empty() && primaryModelSupportsVision() &&
+                m_policy.privacy().allowReferenceImages)
+            {
+                if (!attachImageBytes("surface-cross-section.png", m_surfaceComment->sectionPng, "image/png"))
+                {
+                    return;
+                }
+                context["section_image_attached"] = true;
+            }
+            m_prompt.setDraft(m_prompt.draft() + "\n\nSurface pick context:\n" + context.dump());
+            m_surfaceComment.reset();
+        }
         // Recorded before the draft is consumed: a prompt the user sent is worth recalling even
         // when a run is already active and the text becomes a steering message.
         recordPromptHistory(m_prompt.draft());

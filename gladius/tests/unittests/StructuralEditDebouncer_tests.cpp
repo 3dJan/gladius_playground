@@ -32,8 +32,9 @@ namespace gladius_tests
         auto const after = std::chrono::steady_clock::now();
 
         EXPECT_TRUE(m_debouncer.pending.load());
-        EXPECT_GE(m_debouncer.lastEditTime, before);
-        EXPECT_LE(m_debouncer.lastEditTime, after);
+        auto const editTime = m_debouncer.lastEditTime.load();
+        EXPECT_GE(editTime, before);
+        EXPECT_LE(editTime, after);
     }
 
     TEST_F(StructuralEditDebouncerTest, DebounceNotElapsed_StaysPending)
@@ -44,7 +45,7 @@ namespace gladius_tests
 
         // Immediately after — not enough time has passed.
         auto const now = std::chrono::steady_clock::now();
-        auto const elapsed = now - m_debouncer.lastEditTime;
+        auto const elapsed = now - m_debouncer.lastEditTime.load();
         EXPECT_LT(elapsed, m_debouncer.debounceDelay);
     }
 
@@ -58,7 +59,7 @@ namespace gladius_tests
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
         auto const now = std::chrono::steady_clock::now();
-        auto const elapsed = now - m_debouncer.lastEditTime;
+        auto const elapsed = now - m_debouncer.lastEditTime.load();
         EXPECT_GE(elapsed, m_debouncer.debounceDelay);
     }
 
@@ -76,7 +77,7 @@ namespace gladius_tests
         // After 30ms more (50ms total since first, 30ms since re-arm) — not ready.
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
         auto const now = std::chrono::steady_clock::now();
-        auto const elapsed = now - m_debouncer.lastEditTime;
+        auto const elapsed = now - m_debouncer.lastEditTime.load();
         EXPECT_LT(elapsed, m_debouncer.debounceDelay);
     }
 

@@ -160,7 +160,12 @@ namespace gladius::nodes
         [[nodiscard]] bool shouldInlineOutput(NodeBase const & node, std::string const & portName) const;
         [[nodiscard]] std::string resolveParameter(IParameter const & parameter);
         [[nodiscard]] std::string resolveStaticValue(IParameter const & parameter);
-        void emitUnaryOperation(NodeBase & node, std::string const & operation);
+        template <typename Formatter, typename... Inputs>
+        void emitComponentWiseOperation(NodeBase & node,
+                                        std::string const & outputName,
+                                        Formatter const & formatExpression,
+                                        Inputs const &... inputs);
+        void emitUnaryOperation(NodeBase & node, std::string const & operation, float scale = 1.f);
         void emitBinaryOperation(NodeBase & node, std::string const & operation);
         void emitValue(NodeBase const & node,
                        std::string const & portName,

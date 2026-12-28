@@ -500,13 +500,20 @@ namespace gladius
         }
 
         size_t successCount = 0;
+        bool completesBuild = false;
         for (auto const & params : buildParams)
         {
             if (!meshPreparationProgram->buildMeshSignCache(*m_primitives, params))
             {
                 break;
             }
+            completesBuild = completesBuild || params.completesBuild;
             ++successCount;
+        }
+        if (completesBuild && successCount > 0u)
+        {
+            CL_ERROR(m_ComputeContext->GetQueue().finish());
+            m_primitives->data.read();
         }
 
         logMsg(fmt::format("Queued {} mesh sign-cache build steps", successCount));

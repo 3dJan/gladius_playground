@@ -199,6 +199,9 @@ namespace gladius::ui
                             m_contoursDirty = true;
                     });
         m_renderWindow.setDocument(m_doc.get());
+        m_renderWindow.getPickComment().bind(m_doc,
+          [this](std::string const & text, StagedSurfaceComment const & comment)
+          { return m_agentPanels.stageSurfaceComment(text, comment); });
         m_renderWindow.setExportState(&m_exportState);
             #if defined(GLADIUS_ENABLE_OPENCL)
                 if (m_core)
@@ -2281,6 +2284,11 @@ namespace gladius::ui
         }
 
         m_renderWindow.renderWindow();
+        m_modelEditor.setPickHighlights(m_renderWindow.isVisible()
+                                          ? m_renderWindow.getPickComment().highlights()
+                                          : std::span<nodes::PickContribution const>{});
+        m_modelEditor.setSurfaceProbe(m_renderWindow.isVisible()
+                                        ? m_renderWindow.getPickComment().getProbe() : nullptr);
 
         // Process render window shortcuts after rendering so current-frame hover/focus state is
         // available. This lets mouse-wheel zoom work as soon as the cursor is over the preview.

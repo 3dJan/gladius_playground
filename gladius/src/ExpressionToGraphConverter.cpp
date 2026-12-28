@@ -212,7 +212,8 @@ namespace gladius
       ExpressionParser & parser,
       std::vector<FunctionArgument> const & arguments,
       std::vector<FunctionOutput> const & outputs,
-      nodes::Assembly * assembly)
+      nodes::Assembly * assembly,
+      std::size_t const programStartLine)
     {
         // @note if-else preprocessing only handles single-line bodies of the form:
         //   if (A op B) { var = C; } else { var = D; }
@@ -247,7 +248,8 @@ namespace gladius
         // Preprocess if blocks into select function calls
         std::regex if_regex(R"(if\s*\(\s*(.+?)\s*(<|>|<=|>=|==|!=)\s*(.+?)\s*\)\s*\{\s*(?:(?:float|vec2|vec3|vec4|int|bool)\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+?)\s*;\s*\}\s*else\s*\{\s*(?:(?:float|vec2|vec3|vec4|int|bool)\s+)?\4\s*=\s*(.+?)\s*;\s*\})");
         
-        std::string processedSnippet = stripComments(snippet);
+        std::vector<std::size_t> offsets;
+        std::string processedSnippet = stripComments(snippet, &offsets);
         std::smatch match;
         while (std::regex_search(processedSnippet, match, if_regex))
         {
@@ -276,7 +278,17 @@ namespace gladius
                 replacement = var + " = select(abs(" + A + " - " + B + "), 1e-6, " + D + ", " + C + ");";
             }
             
-            processedSnippet = match.prefix().str() + replacement + match.suffix().str();
+            auto const start = static_cast<std::size_t>(match.position());
+            auto const length = static_cast<std::size_t>(match.length());
+            auto const originalStart = offsets.at(start);
+            auto const originalEnd = offsets.at(start + length - 1);
+            offsets.erase(offsets.begin() + start, offsets.begin() + start + length);
+            offsets.insert(offsets.begin() + start, replacement.size(), originalStart);
+            if (!replacement.empty())
+            {
+                offsets[start + replacement.size() - 1] = originalEnd;
+            }
+            processedSnippet.replace(start, length, replacement);
         }
 
         // Names that the body declares or assigns to are locals, never implicit arguments.
@@ -370,12 +382,12 @@ namespace gladius
         }
 
         // Split snippet by semicolons
-        std::vector<std::string> statements;
+        std::vector<std::pair<std::size_t, std::size_t>> statements;
         size_t start = 0;
         size_t end = processedSnippet.find(';');
         while (end != std::string::npos)
         {
-            statements.push_back(processedSnippet.substr(start, end - start));
+            statements.emplace_back(start, end);
             start = end + 1;
             end = processedSnippet.find(';', start);
         }
@@ -384,7 +396,7 @@ namespace gladius
             std::string lastStmt = processedSnippet.substr(start);
             if (!removeWhitespace(lastStmt).empty())
             {
-                statements.push_back(lastStmt);
+                statements.emplace_back(start, processedSnippet.size());
             }
         }
 
@@ -401,22 +413,79 @@ namespace gladius
         }
 
         nodes::NodeId lastResult = 0;
-
-        for (std::string const & stmt : statements)
+        nodes::SnippetProvenance provenance;
+        provenance.isProgramBody = programStartLine != 0;
+        std::vector<std::size_t> lineStarts{0};
+        for (std::size_t pos = snippet.find('\n'); pos != std::string::npos;
+             pos = snippet.find('\n', pos + 1))
         {
-            std::string cleanStmt = stmt;
-            // Remove leading/trailing whitespace
-            cleanStmt.erase(0, cleanStmt.find_first_not_of(" \t\r\n"));
-            cleanStmt.erase(cleanStmt.find_last_not_of(" \t\r\n") + 1);
+            lineStarts.push_back(pos + 1);
+        }
+        auto const sourceLine = [&](std::size_t const offset)
+        {
+            return static_cast<std::size_t>(
+                     std::ranges::upper_bound(lineStarts, offset) - lineStarts.begin()) +
+                   (programStartLine == 0 ? 0 : programStartLine - 1);
+        };
+        auto storeProvenance = [&]
+        {
+            GeneratedSnippetMap generated;
+            auto canonicalOutputs = outputs;
+            std::ranges::sort(canonicalOutputs, {}, &FunctionOutput::name);
+            provenance.canonicalSnippet =
+              convertGraphToSnippet(model, {}, canonicalOutputs, assembly, &generated);
+            std::erase_if(provenance.spans,
+                          [&](auto const & item) { return !generated.contains(item.first); });
+            for (auto & [nodeId, span] : provenance.spans)
+            {
+                span.generatedLine = generated.at(nodeId).line;
+            }
+            model.setSnippetProvenance(std::move(provenance));
+        };
+
+        for (auto const & [statementStart, statementEnd] : statements)
+        {
+            constexpr auto whitespace = " \t\r\n";
+            auto const stmt = std::string_view(processedSnippet).substr(
+              statementStart, statementEnd - statementStart);
+            auto const first = stmt.find_first_not_of(whitespace);
+            if (first == std::string_view::npos)
+            {
+                continue;
+            }
+            auto const last = stmt.find_last_not_of(whitespace);
+            std::string cleanStmt(stmt.substr(first, last - first + 1));
+            auto const originalStart = offsets.at(statementStart + first);
+            auto const originalEnd = offsets.at(statementEnd < processedSnippet.size()
+                                                  ? statementEnd
+                                                  : statementStart + last);
+            auto const firstCreatedId = model.getNextNodeId();
+            auto const recordStatement = [&](std::string const & symbol)
+            {
+                if (firstCreatedId == model.getNextNodeId())
+                {
+                    return;
+                }
+                nodes::AuthoredSnippetSpan const span{
+                  sourceLine(originalStart),
+                  sourceLine(originalEnd),
+                  0,
+                  symbol,
+                  snippet.substr(originalStart,
+                                 std::min<std::size_t>(originalEnd - originalStart + 1, 512)),
+                  originalStart};
+                for (auto id = firstCreatedId; id < model.getNextNodeId(); ++id)
+                {
+                    if (model.getNode(id))
+                    {
+                        provenance.spans.emplace(id, span);
+                    }
+                }
+            };
             // Fold interior newlines: statements split on ';' may legally span lines, but the
             // expression sub-parsers are line-oriented, so parse a single-line copy.
             std::replace(cleanStmt.begin(), cleanStmt.end(), '\r', ' ');
             std::replace(cleanStmt.begin(), cleanStmt.end(), '\n', ' ');
-
-            if (cleanStmt.empty())
-            {
-                continue;
-            }
 
             std::smatch stmtMatch;
             if (std::regex_match(cleanStmt, stmtMatch, assign_regex))
@@ -481,6 +550,7 @@ namespace gladius
                 }
 
                 lastResult = exprNodeId;
+                recordStatement(varName);
             }
             else if (std::regex_match(cleanStmt, stmtMatch, return_regex))
             {
@@ -524,7 +594,9 @@ namespace gladius
                       "Failed to connect return value to end node in '" + cleanStmt + "'");
                 }
 
+                recordStatement(singleOutput.name);
                 (void) nodes::GraphOptimizer::optimize(model);
+                storeProvenance();
                 if (!model.getNode(exprNodeId).has_value())
                 {
                     if (auto * endNode = model.getEndNode(); endNode != nullptr)
@@ -553,6 +625,8 @@ namespace gladius
                           "Failed to parse single expression '" + cleanStmt + "'" +
                           (parserError.empty() ? "" : ": " + parserError));
                     }
+                    recordStatement(outputs.front().name);
+                    storeProvenance();
                     return result;
                 }
                 std::string hint;
@@ -575,6 +649,7 @@ namespace gladius
         if (lastResult != 0)
         {
             (void) nodes::GraphOptimizer::optimize(model);
+            storeProvenance();
             if (!model.getNode(lastResult).has_value())
             {
                 if (auto * endNode = model.getEndNode(); endNode != nullptr)
@@ -1674,8 +1749,10 @@ namespace gladius
 
             std::string arg2PortName = getOutputPortName(model, arg2NodeId);
 
-            connectNodes(model, arg1NodeId, arg1PortName, functionNodeId, nodes::FieldNames::A);
-            connectNodes(model, arg2NodeId, arg2PortName, functionNodeId, nodes::FieldNames::B);
+            auto const & firstInput = functionName == "pow" ? nodes::FieldNames::Base : nodes::FieldNames::A;
+            auto const & secondInput = functionName == "pow" ? nodes::FieldNames::Exponent : nodes::FieldNames::B;
+            connectNodes(model, arg1NodeId, arg1PortName, functionNodeId, firstInput);
+            connectNodes(model, arg2NodeId, arg2PortName, functionNodeId, secondInput);
         }
         else if (isTernaryFunction(functionName))
         {
@@ -1824,7 +1901,8 @@ namespace gladius
         return ternaryFunctions.find(functionName) != ternaryFunctions.end();
     }
 
-    std::string ExpressionToGraphConverter::stripComments(std::string const & text)
+    std::string ExpressionToGraphConverter::stripComments(
+      std::string const & text, std::vector<std::size_t> * const originalOffsets)
     {
         // Statements are split on ';' without any lexical awareness, so a comment that spans a
         // semicolon (or a "//" line comment swallowed into the next statement) would otherwise
@@ -1832,26 +1910,39 @@ namespace gladius
         // remove them before splitting. Quoted string literals are copied verbatim.
         std::string out;
         out.reserve(text.size());
+        if (originalOffsets)
+        {
+            originalOffsets->clear();
+            originalOffsets->reserve(text.size());
+        }
+        auto const append = [&](std::size_t const index)
+        {
+            out.push_back(text[index]);
+            if (originalOffsets)
+            {
+                originalOffsets->push_back(index);
+            }
+        };
         std::size_t i = 0;
         while (i < text.size())
         {
             auto const c = text[i];
             if (c == '"' || c == '\'')
             {
-                out.push_back(c);
+                append(i);
                 ++i;
                 auto const quote = c;
                 while (i < text.size() && text[i] != quote)
                 {
                     if (text[i] == '\\' && i + 1 < text.size())
                     {
-                        out.push_back(text[i++]);
+                        append(i++);
                     }
-                    out.push_back(text[i++]);
+                    append(i++);
                 }
                 if (i < text.size())
                 {
-                    out.push_back(text[i++]);
+                    append(i++);
                 }
                 continue;
             }
@@ -1873,7 +1964,7 @@ namespace gladius
                 i = end + 2;
                 continue;
             }
-            out.push_back(c);
+            append(i);
             ++i;
         }
         return out;
@@ -3045,13 +3136,20 @@ namespace gladius
         /// mutually recursive: nodeToExpression generates the expression for a
         /// node; sourceExpression follows the input link from a parameter to
         /// reach the source node.
+        struct SnippetStatement
+        {
+            std::string text;
+            std::string symbol;
+            nodes::NodeId root{};
+        };
+
         std::string nodeToExpression(
           nodes::Model & model,
           nodes::NodeId nodeId,
           std::string const & portName,
           std::map<nodes::NodeId, int> const & fanOut,
           std::map<std::string, std::string> & assignedVars,
-          std::vector<std::string> & statements,
+          std::vector<SnippetStatement> & statements,
           int & varCounter,
           int parentPrecedence,
           nodes::Assembly * assembly = nullptr);
@@ -3062,7 +3160,7 @@ namespace gladius
           nodes::VariantParameter const & param,
           std::map<nodes::NodeId, int> const & fanOut,
           std::map<std::string, std::string> & assignedVars,
-          std::vector<std::string> & statements,
+          std::vector<SnippetStatement> & statements,
           int & varCounter,
           int parentPrecedence,
           nodes::Assembly * assembly = nullptr)
@@ -3089,7 +3187,7 @@ namespace gladius
           std::string const & portName,
           std::map<nodes::NodeId, int> const & fanOut,
           std::map<std::string, std::string> & assignedVars,
-          std::vector<std::string> & statements,
+          std::vector<SnippetStatement> & statements,
           int & varCounter,
           int parentPrecedence,
           nodes::Assembly * assembly)
@@ -3595,7 +3693,7 @@ namespace gladius
             if (fanOutCount > 1)
             {
                 std::string varName = "v" + std::to_string(varCounter++);
-                statements.push_back("float " + varName + " = " + expr);
+                statements.push_back({"float " + varName + " = " + expr, varName, nodeId});
                 assignedVars[cacheKey] = varName;
                 return varName;
             }
@@ -3618,8 +3716,13 @@ namespace gladius
       nodes::Model & model,
       std::vector<FunctionArgument> const & arguments,
       std::vector<FunctionOutput> const & outputs,
-      nodes::Assembly * assembly)
+      nodes::Assembly * assembly,
+      GeneratedSnippetMap * sourceMap)
     {
+        if (sourceMap)
+        {
+            sourceMap->clear();
+        }
         nodes::End * endNode = model.getEndNode();
         if (!endNode)
         {
@@ -3629,7 +3732,7 @@ namespace gladius
         auto fanOut = countFanOut(model);
 
         std::map<std::string, std::string> assignedVars;
-        std::vector<std::string> statements;
+        std::vector<SnippetStatement> statements;
         int varCounter = 0;
 
         auto const & endParams = endNode->parameter();
@@ -3686,7 +3789,7 @@ namespace gladius
         }
 
         // Generate expressions for each output, sharing the variable namespace.
-        std::vector<std::pair<std::string, std::string>> outputExprs; // (paramName, expr)
+        std::vector<SnippetStatement> outputExprs;
         for (auto const & entry : connectedOutputs)
         {
             auto paramIt = endParams.find(entry.paramName);
@@ -3696,7 +3799,8 @@ namespace gladius
             }
             std::string expr = sourceExpression(
               model, paramIt->second, fanOut, assignedVars, statements, varCounter, 0, assembly);
-            outputExprs.emplace_back(entry.paramName, expr);
+            auto const & source = paramIt->second.getConstSource();
+            outputExprs.push_back({std::move(expr), entry.paramName, source ? source->nodeId : 0});
         }
 
         if (outputExprs.empty())
@@ -3704,30 +3808,74 @@ namespace gladius
             return {};
         }
 
-        // Build the final snippet
         std::string snippet;
+        std::set<nodes::NodeId> namedRoots;
+        if (sourceMap)
+        {
+            for (auto const & stmt : statements)
+            {
+                namedRoots.insert(stmt.root);
+            }
+        }
+        std::size_t line = 1;
+        auto const append = [&](std::string const & text, SnippetStatement const & stmt, bool const named)
+        {
+            if (sourceMap && stmt.root != 0 && text.find(UNSUPPORTED_NODE_MARKER) == std::string::npos)
+            {
+                std::vector<nodes::NodeId> pending;
+                if (named || !namedRoots.contains(stmt.root))
+                {
+                    pending.push_back(stmt.root);
+                }
+                while (!pending.empty())
+                {
+                    auto const id = pending.back();
+                    pending.pop_back();
+                    if (!sourceMap->try_emplace(id, GeneratedSnippetSpan{line, stmt.symbol, text}).second)
+                    {
+                        continue;
+                    }
+                    auto const node = model.getNode(id);
+                    if (node)
+                    {
+                        for (auto const & [name, parameter] : (*node)->constParameter())
+                        {
+                            auto const & source = parameter.getConstSource();
+                            if (source && !namedRoots.contains(source->nodeId))
+                            {
+                                pending.push_back(source->nodeId);
+                            }
+                        }
+                    }
+                }
+            }
+            snippet += text;
+            line += static_cast<std::size_t>(std::ranges::count(text, '\n'));
+        };
         for (auto const & stmt : statements)
         {
-            snippet += stmt + ";\n";
+            append(stmt.text + ";\n", stmt, true);
         }
 
         if (outputExprs.size() == 1)
         {
             // Single output: use return statement (backward compatible)
-            snippet += "return " + outputExprs.front().second + ";";
+            auto const & output = outputExprs.front();
+            append("return " + output.text + ";", output, false);
         }
         else
         {
             // Multiple outputs: use named assignments
             bool first = true;
-            for (auto const & [paramName, expr] : outputExprs)
+            for (auto const & output : outputExprs)
             {
                 if (!first)
                 {
                     snippet += "\n";
+                    ++line;
                 }
                 first = false;
-                snippet += paramName + " = " + expr + ";";
+                append(output.symbol + " = " + output.text + ";", output, false);
             }
         }
 

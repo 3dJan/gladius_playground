@@ -16,6 +16,7 @@
 #include "SpatialMeshResource.h"
 #include "compute/ComputeCore.h"
 #include "compute/ManifoldDualContouringProgram.h"
+#include "nodes/CpuMeshDistance.h"
 #include "webgpu/WebGPUSdfEvaluator.h"
 #include "webgpu/WebGPUSdfShaderComposer.h"
 
@@ -105,6 +106,18 @@ namespace gladius::tests
           std::vector<Eigen::Vector3f> const & points,
           SpatialMeshData meshData) const
         {
+            MeshSdfEvaluationConfig config{};
+            config.method = MeshSdfMethod::PureBVH;
+            config.useEarlyExit = false;
+            config.inflationDistance = 0.f;
+            SpatialMeshResource resource{ResourceKey{2000u, ResourceType::Mesh}, std::move(meshData), config};
+            return evaluateOnOpenCl(points, resource);
+        }
+
+        [[nodiscard]] std::vector<float> evaluateOnOpenCl(
+          std::vector<Eigen::Vector3f> const & points,
+          SpatialMeshResource & resource) const
+        {
             auto core = std::make_shared<ComputeCore>(
               m_context, RequiredCapabilities::ComputeOnly, m_logger);
             auto primitives = core->getPrimitives();
@@ -121,22 +134,70 @@ namespace gladius::tests
     }
     )CLC");
 
-            // Pure BVH: no acceleration structures, matching the WebGPU payload ABI.
-            MeshSdfEvaluationConfig cfg{};
-            cfg.method = MeshSdfMethod::PureBVH;
-            cfg.useEarlyExit = false;
-
-            ResourceKey key(ResourceId{2000}, ResourceType::Mesh);
-            SpatialMeshResource resource(key, std::move(meshData), cfg);
-
+            auto const & config = resource.evaluationConfig();
             auto & settings = core->getResourceContext()->getRenderingSettings();
-            settings.meshInflationDistance = 0.0f;
+            settings.meshInflationDistance = config.inflationDistance;
             settings.flags |= RF_DISABLE_MESH_EARLY_EXIT;
-            settings.flags &= ~RF_USE_MESH_FWN;
+            if (config.method == MeshSdfMethod::FastWindingNumber)
+            {
+                settings.flags |= RF_USE_MESH_FWN;
+                settings.meshFwnBeta = config.fwnBeta;
+                settings.meshFwnFarFieldFactor = config.fwnFarFieldFactor;
+            }
+            else
+            {
+                settings.flags &= ~RF_USE_MESH_FWN;
+            }
 
             primitives->clear();
             resource.write(*primitives);
-            primitives->write();
+            if (auto const params = resource.getVoxelGridBuildParams())
+            {
+                if (core->buildMeshVoxelGrids({*params}) != 1u)
+                {
+                    ADD_FAILURE() << "Could not prepare the OpenCL mesh voxel grid";
+                    return {};
+                }
+                resource.markVoxelGridBuilt(primitives->data.getData());
+            }
+            else
+            {
+                primitives->write();
+            }
+            if (config.method == MeshSdfMethod::FastWindingNumber)
+            {
+                auto const aggregateParams = resource.getFwnAggregateBuildParams();
+                if (!aggregateParams ||
+                    core->buildMeshFwnAggregates({*aggregateParams}) != 1u)
+                {
+                    ADD_FAILURE() << "Could not prepare the OpenCL FWN aggregates";
+                    return {};
+                }
+                resource.markFwnAggregatesBuilt(primitives->data.getData());
+                if (config.fwnUseSignCache)
+                {
+                    while (resource.needsSignCacheBuild())
+                    {
+                        auto const signParams = resource.getSignCacheBuildParams();
+                        if (!signParams)
+                        {
+                            break;
+                        }
+                        if (core->buildMeshSignCaches({*signParams}) != 1u)
+                        {
+                            ADD_FAILURE() << "Could not prepare the OpenCL FWN sign cache";
+                            return {};
+                        }
+                        resource.markSignCacheBuildQueued(*signParams,
+                                                          primitives->data.getData());
+                    }
+                    if (resource.needsSignCacheBuild())
+                    {
+                        ADD_FAILURE() << "OpenCL FWN sign cache did not complete";
+                        return {};
+                    }
+                }
+            }
 
             return sampler.evaluateSdfBatch(points, *primitives, 0.0f);
         }
@@ -233,6 +294,377 @@ fn evaluateModel(pos: vec3<f32>) -> vec4<f32> {
               << ", WebGPU=" << webGpuValues[index] << ", error=" << error;
         }
     }
+
+    TEST_F(MeshSdfBackendParityTest, SurfaceInspector_PureBvhMatchesBackendFieldAndNormal)
+    {
+        std::vector<float4> vertices;
+        std::vector<TriangleIndices> indices;
+        createCubeMesh(vertices, indices);
+        auto const mesh = MeshBVHBuilder{}.build(vertices, indices);
+        MeshSdfEvaluationConfig config;
+        config.method = MeshSdfMethod::PureBVH;
+        SpatialMeshResource const resource{
+          ResourceKey{2000u, ResourceType::Mesh}, SpatialMeshData{mesh}, config};
+        nodes::CpuMeshDistance const openClCpu{resource, false};
+        nodes::CpuMeshDistance const webGpuCpu{resource, true};
+
+        std::array<Eigen::Vector3f, 4> const samples{
+          Eigen::Vector3f{0.35f, 0.1f, 0.2f}, Eigen::Vector3f{0.75f, 0.2f, -0.1f},
+          Eigen::Vector3f{0.8f, 0.7f, 0.1f}, Eigen::Vector3f{0.8f, 0.7f, 0.65f}};
+        constexpr float step = 0.002f;
+        std::vector<Eigen::Vector3f> points;
+        for (auto const & point : samples)
+        {
+            points.push_back(point);
+            for (Eigen::Index axis = 0; axis < 3; ++axis)
+            {
+                Eigen::Vector3f const delta = step * Eigen::Vector3f::Unit(axis);
+                points.emplace_back(point + delta);
+                points.emplace_back(point - delta);
+            }
+        }
+        auto const openCl = evaluateOnOpenCl(points, mesh);
+        bool skipped = false;
+        auto const webGpu = evaluateOnWebGpu(points, mesh, &skipped);
+        if (skipped)
+        {
+            GTEST_SKIP() << "WebGPU device unavailable";
+        }
+        ASSERT_EQ(openCl.size(), points.size());
+        ASSERT_EQ(webGpu.size(), points.size());
+        auto const compare = [&](nodes::CpuMeshDistance const & evaluator, std::vector<float> const & backend)
+        {
+            for (std::size_t i = 0; i < samples.size(); ++i)
+            {
+                auto const base = i * 7;
+                auto const & point = samples[i];
+                auto const [value, dx, dy, dz] = evaluator.evaluate({point.x(), point.y(), point.z()}, true, false);
+                EXPECT_LT(std::abs(value - backend[base]), 1.e-5f) << "Sample " << i;
+                Eigen::Vector3f const normal{dx, dy, dz};
+                Eigen::Vector3f const reference{backend[base + 1] - backend[base + 2],
+                                                backend[base + 3] - backend[base + 4],
+                                                backend[base + 5] - backend[base + 6]};
+                EXPECT_LT((normal.normalized() - reference.normalized()).norm(), 1.e-4f) << "Sample " << i;
+            }
+        };
+        compare(openClCpu, openCl);
+        compare(webGpuCpu, webGpu);
+    }
+
+    TEST_F(MeshSdfBackendParityTest, SurfaceInspector_VoxelMeshMatchesPreparedOpenClCache)
+    {
+        std::vector<float4> vertices;
+        std::vector<TriangleIndices> indices;
+        createCubeMesh(vertices, indices);
+        MeshSdfEvaluationConfig config{};
+        config.method = MeshSdfMethod::VoxelAccelerated;
+        config.voxelGridResolution = 8;
+        config.inflationDistance = 0.02f;
+        SpatialMeshResource resource{ResourceKey{2000u, ResourceType::Mesh},
+                                     MeshBVHBuilder{}.build(vertices, indices), config};
+        EXPECT_THROW((void) nodes::CpuMeshDistance(resource, false), std::invalid_argument);
+
+        // The first three points share one voxel but have different closest faces.
+        std::array<Eigen::Vector3f, 5> const samples{{{0.08f, 0.02f, 0.03f},
+                                                     {0.02f, 0.08f, 0.03f},
+                                                     {0.02f, 0.03f, 0.08f},
+                                                     {0.47f, 0.06f, 0.07f},
+                                                     {0.61f, 0.06f, 0.07f}}};
+        constexpr float step = 0.001953125f;
+        std::vector<Eigen::Vector3f> points;
+        for (auto const & point : samples)
+        {
+            points.push_back(point);
+            for (Eigen::Index axis = 0; axis < 3; ++axis)
+            {
+                Eigen::Vector3f const offset = step * Eigen::Vector3f::Unit(axis);
+                points.emplace_back(point + offset);
+                points.emplace_back(point - offset);
+            }
+        }
+        points.emplace_back(0.f, 0.02f, 0.03f);
+        auto const gpu = evaluateOnOpenCl(points, resource);
+        ASSERT_EQ(gpu.size(), points.size());
+        ASSERT_NE(resource.getVoxelGridSnapshot(), nullptr);
+        nodes::CpuMeshDistance const evaluator{resource, false};
+
+        config.method = MeshSdfMethod::PureBVH;
+        EXPECT_TRUE(resource.setEvaluationConfig(config));
+        EXPECT_EQ(resource.getVoxelGridSnapshot(), nullptr);
+        EXPECT_FALSE(resource.getVoxelGridBuildParams());
+        nodes::CpuMeshDistance const exact{resource, false};
+        auto const pureGpu = evaluateOnOpenCl(points, resource);
+        ASSERT_EQ(pureGpu.size(), points.size());
+        bool observedCachedTriangle = false;
+        for (std::size_t sample = 0; sample < samples.size(); ++sample)
+        {
+            SCOPED_TRACE(sample);
+            auto const base = sample * 7u;
+            auto const & p = samples[sample];
+            nodes::float3 const point{p.x(), p.y(), p.z()};
+            auto const [value, dx, dy, dz] = evaluator.evaluate(point, true, false);
+            EXPECT_LT(std::abs(value - gpu[base]), 1.e-5f);
+            EXPECT_LT(std::abs(evaluator.evaluate(point, false, true)[0] - std::abs(gpu[base])), 1.e-5f);
+            Eigen::Vector3f const normal{dx, dy, dz};
+            Eigen::Vector3f const reference{gpu[base + 1] - gpu[base + 2],
+                                            gpu[base + 3] - gpu[base + 4],
+                                            gpu[base + 5] - gpu[base + 6]};
+            ASSERT_GT(reference.norm(), 0.f);
+            EXPECT_LT((normal.normalized() - reference.normalized()).norm(), 1.e-4f);
+            auto const exactDistance = exact.evaluate(point, false, false)[0];
+            EXPECT_LT(std::abs(pureGpu[base] - exactDistance), 1.e-5f);
+            if (sample < 3)
+            {
+                observedCachedTriangle |= std::abs(gpu[base] - pureGpu[base]) > 0.01f;
+            }
+            else
+            {
+                EXPECT_LT(std::abs(gpu[base] - exactDistance), 1.e-5f);
+            }
+        }
+        EXPECT_TRUE(observedCachedTriangle);
+        auto const boundary = evaluator.evaluate({0.f, 0.02f, 0.03f}, true, false);
+        EXPECT_LT(std::abs(boundary[0] - gpu.back()), 1.e-5f);
+        EXPECT_TRUE(std::isnan(boundary[1]));
+    }
+
+    TEST_F(MeshSdfBackendParityTest, SurfaceInspector_FastWindingNumberMatchesOpenCl)
+    {
+        std::vector<float4> vertices;
+        std::vector<TriangleIndices> indices;
+        createCubeMesh(vertices, indices);
+        auto const mesh = MeshBVHBuilder{}.build(vertices, indices);
+        MeshSdfEvaluationConfig config{};
+        config.method = MeshSdfMethod::FastWindingNumber;
+        config.fwnBeta = 2.f;
+        config.fwnFarFieldFactor = 0.5f;
+        config.fwnUseSignCache = true;
+        config.inflationDistance = 0.f;
+        SpatialMeshResource resource{
+          ResourceKey{2001u, ResourceType::Mesh}, SpatialMeshData{mesh}, config};
+
+        std::vector<Eigen::Vector3f> const samples{{0.25f, 0.13f, 0.17f},
+                                                     {0.45f, 0.13f, 0.17f},
+                                                     {0.57f, 0.13f, 0.17f},
+                                                     {0.70f, 0.13f, 0.17f},
+                                                     {0.8f, 0.8f, 0.8f}};
+        constexpr float step = 0.002f;
+        std::vector<Eigen::Vector3f> points;
+        for (auto const & point : samples)
+        {
+            points.push_back(point);
+            for (Eigen::Index axis = 0; axis < 3; ++axis)
+            {
+                auto const offset = Eigen::Vector3f::Unit(axis) * step;
+                points.push_back(point + offset);
+                points.push_back(point - offset);
+            }
+        }
+        auto const gpu = evaluateOnOpenCl(points, resource);
+        ASSERT_EQ(gpu.size(), points.size());
+        ASSERT_NE(resource.getFwnSnapshot(), nullptr);
+        nodes::CpuMeshDistance const cpu{resource, false};
+        ASSERT_EQ(cpu.getMode(), nodes::CpuMeshDistance::Mode::FastWindingNumber);
+        EXPECT_TRUE(cpu.isUsingFwnSignCache());
+        for (std::size_t sample = 0; sample < samples.size(); ++sample)
+        {
+            SCOPED_TRACE(sample);
+            auto const base = sample * 7u;
+            auto const & point = samples[sample];
+            auto const cpuValue = cpu.evaluate({point.x(), point.y(), point.z()}, true, false);
+            EXPECT_LT(std::abs(cpuValue[0] - gpu[base]), 1.e-5f);
+            Eigen::Vector3f const cpuGradient{cpuValue[1], cpuValue[2], cpuValue[3]};
+            Eigen::Vector3f const numerical{gpu[base + 1] - gpu[base + 2],
+                                            gpu[base + 3] - gpu[base + 4],
+                                            gpu[base + 5] - gpu[base + 6]};
+            ASSERT_GT(cpuGradient.norm(), 0.f);
+            ASSERT_GT(numerical.norm(), 0.f);
+            EXPECT_LT((cpuGradient.normalized() - numerical.normalized()).norm(), 1.e-4f);
+        }
+    }
+
+    TEST_F(MeshSdfBackendParityTest, SurfaceInspector_FastWindingNumberWithoutSignCacheMatchesOpenCl)
+    {
+        std::vector<float4> vertices;
+        std::vector<TriangleIndices> indices;
+        createCubeMesh(vertices, indices);
+        auto const mesh = MeshBVHBuilder{}.build(vertices, indices);
+        MeshSdfEvaluationConfig config{};
+        config.method = MeshSdfMethod::FastWindingNumber;
+        config.fwnBeta = 2.f;
+        config.fwnFarFieldFactor = 0.5f;
+        config.fwnUseSignCache = false;
+        config.inflationDistance = 0.01f;
+        SpatialMeshResource resource{
+          ResourceKey{2002u, ResourceType::Mesh}, SpatialMeshData{mesh}, config};
+
+        std::vector<Eigen::Vector3f> const samples{{0.25f, 0.13f, 0.17f},
+                                                     {0.45f, 0.13f, 0.17f},
+                                                     {0.57f, 0.13f, 0.17f},
+                                                     {0.70f, 0.13f, 0.17f}};
+        constexpr float step = 0.002f;
+        std::vector<Eigen::Vector3f> points;
+        for (auto const & point : samples)
+        {
+            points.push_back(point);
+            for (Eigen::Index axis = 0; axis < 3; ++axis)
+            {
+                auto const offset = Eigen::Vector3f::Unit(axis) * step;
+                points.push_back(point + offset);
+                points.push_back(point - offset);
+            }
+        }
+        auto const gpu = evaluateOnOpenCl(points, resource);
+        ASSERT_EQ(gpu.size(), points.size());
+        nodes::CpuMeshDistance const cpu{resource, false};
+        ASSERT_EQ(cpu.getMode(), nodes::CpuMeshDistance::Mode::FastWindingNumber);
+        EXPECT_FALSE(cpu.isUsingFwnSignCache());
+        for (std::size_t sample = 0; sample < samples.size(); ++sample)
+        {
+            SCOPED_TRACE(sample);
+            auto const base = sample * 7u;
+            auto const & point = samples[sample];
+            auto const cpuValue = cpu.evaluate({point.x(), point.y(), point.z()}, true, false);
+            EXPECT_LT(std::abs(cpuValue[0] - gpu[base]), 1.e-5f);
+            Eigen::Vector3f const cpuGradient{cpuValue[1], cpuValue[2], cpuValue[3]};
+            Eigen::Vector3f const numerical{gpu[base + 1] - gpu[base + 2],
+                                            gpu[base + 3] - gpu[base + 4],
+                                            gpu[base + 5] - gpu[base + 6]};
+            ASSERT_GT(cpuGradient.norm(), 0.f);
+            ASSERT_GT(numerical.norm(), 0.f);
+            EXPECT_LT((cpuGradient.normalized() - numerical.normalized()).norm(), 1.e-4f);
+        }
+    }
+
+    TEST_F(MeshSdfBackendParityTest, SurfaceInspector_FastWindingNumberWithoutAggregatesThrows)
+    {
+        std::vector<float4> vertices;
+        std::vector<TriangleIndices> indices;
+        createCubeMesh(vertices, indices);
+        auto const mesh = MeshBVHBuilder{}.build(vertices, indices);
+        MeshSdfEvaluationConfig config{};
+        config.method = MeshSdfMethod::FastWindingNumber;
+        SpatialMeshResource const resource{
+          ResourceKey{2003u, ResourceType::Mesh}, SpatialMeshData{mesh}, config};
+        EXPECT_EQ(resource.getFwnSnapshot(), nullptr);
+        EXPECT_THROW((void) nodes::CpuMeshDistance(resource, false), std::invalid_argument);
+    }
+
+#if defined(GLADIUS_ENABLE_OPENVDB)
+    TEST_F(MeshSdfBackendParityTest, SurfaceInspector_NanoVdbMatchesOpenCl)
+    {
+        std::vector<float4> vertices;
+        std::vector<TriangleIndices> indices;
+        createCubeMesh(vertices, indices);
+        for (auto & vertex : vertices)
+        {
+            vertex.x *= 4.f;
+            vertex.y *= 4.f;
+            vertex.z *= 4.f;
+        }
+        auto const mesh = MeshBVHBuilder{}.build(vertices, indices);
+        MeshSdfEvaluationConfig config{};
+        config.method = MeshSdfMethod::NanoVDB;
+        config.nanovdbVoxelSize_mm = 0.1f;
+        config.inflationDistance = 0.f;
+        SpatialMeshResource resource{
+          ResourceKey{2004u, ResourceType::Mesh}, SpatialMeshData{mesh}, config};
+        ASSERT_FALSE(resource.hasNanoVdbBuildIssue());
+        ASSERT_NE(resource.getNanoVdbSnapshot(), nullptr);
+
+        std::vector<Eigen::Vector3f> const samples{{0.53f, 0.73f, 0.91f},
+                                                     {1.93f, 0.17f, 0.23f},
+                                                     {2.07f, 0.17f, 0.23f},
+                                                     {2.73f, 0.17f, 0.23f},
+                                                     {28.3f, 0.17f, 0.23f}};
+        constexpr float step = 0.002f;
+        std::vector<Eigen::Vector3f> points;
+        for (auto const & point : samples)
+        {
+            points.push_back(point);
+            for (Eigen::Index axis = 0; axis < 3; ++axis)
+            {
+                auto const offset = Eigen::Vector3f::Unit(axis) * step;
+                points.push_back(point + offset);
+                points.push_back(point - offset);
+            }
+        }
+        auto const gpu = evaluateOnOpenCl(points, resource);
+        ASSERT_EQ(gpu.size(), points.size());
+        nodes::CpuMeshDistance const cpu{resource, false};
+        ASSERT_EQ(cpu.getMode(), nodes::CpuMeshDistance::Mode::NanoVdb);
+        for (std::size_t sample = 0; sample < samples.size(); ++sample)
+        {
+            SCOPED_TRACE(sample);
+            auto const base = sample * 7u;
+            auto const & point = samples[sample];
+            auto const cpuValue = cpu.evaluate({point.x(), point.y(), point.z()}, true, false);
+            EXPECT_LT(std::abs(cpuValue[0] - gpu[base]), 1.e-5f);
+            Eigen::Vector3f const cpuGradient{cpuValue[1], cpuValue[2], cpuValue[3]};
+            Eigen::Vector3f const numerical{gpu[base + 1] - gpu[base + 2],
+                                            gpu[base + 3] - gpu[base + 4],
+                                            gpu[base + 5] - gpu[base + 6]};
+            ASSERT_GT(cpuGradient.norm(), 0.f);
+            ASSERT_GT(numerical.norm(), 0.f);
+            EXPECT_LT((cpuGradient.normalized() - numerical.normalized()).norm(), 1.e-4f);
+        }
+    }
+
+    TEST_F(MeshSdfBackendParityTest, SurfaceInspector_NanoVdbPreflightRejectedMatchesOpenClBvh)
+    {
+        std::vector<float4> vertices;
+        std::vector<TriangleIndices> indices;
+        createCubeMesh(vertices, indices);
+        auto const mesh = MeshBVHBuilder{}.build(vertices, indices);
+        MeshSdfEvaluationConfig config{};
+        config.method = MeshSdfMethod::NanoVDB;
+        config.nanovdbVoxelSize_mm = 0.1f;
+        config.inflationDistance = 0.f;
+        NanoVdbBuildPolicy policy{};
+        policy.budgetBytes = 1u;
+        policy.failurePolicy = NanoVdbFailurePolicy::Degrade;
+        SpatialMeshResource resource{
+          ResourceKey{2005u, ResourceType::Mesh}, SpatialMeshData{mesh}, config, policy};
+        ASSERT_TRUE(resource.hasNanoVdbBuildIssue());
+        EXPECT_EQ(resource.getNanoVdbSnapshot(), nullptr);
+
+        std::vector<Eigen::Vector3f> const samples{{0.2f, 0.12f, 0.17f},
+                                                     {0.45f, 0.12f, 0.17f},
+                                                     {0.62f, 0.12f, 0.17f},
+                                                     {0.8f, 0.7f, 0.6f}};
+        constexpr float step = 0.002f;
+        std::vector<Eigen::Vector3f> points;
+        for (auto const & point : samples)
+        {
+            points.push_back(point);
+            for (Eigen::Index axis = 0; axis < 3; ++axis)
+            {
+                auto const offset = Eigen::Vector3f::Unit(axis) * step;
+                points.push_back(point + offset);
+                points.push_back(point - offset);
+            }
+        }
+        auto const gpu = evaluateOnOpenCl(points, resource);
+        ASSERT_EQ(gpu.size(), points.size());
+        nodes::CpuMeshDistance const cpu{resource, false};
+        ASSERT_EQ(cpu.getMode(), nodes::CpuMeshDistance::Mode::DegradedNanoVdbBvh);
+        for (std::size_t sample = 0; sample < samples.size(); ++sample)
+        {
+            SCOPED_TRACE(sample);
+            auto const base = sample * 7u;
+            auto const & point = samples[sample];
+            auto const cpuValue = cpu.evaluate({point.x(), point.y(), point.z()}, true, false);
+            EXPECT_LT(std::abs(cpuValue[0] - gpu[base]), 1.e-5f);
+            Eigen::Vector3f const cpuGradient{cpuValue[1], cpuValue[2], cpuValue[3]};
+            Eigen::Vector3f const numerical{gpu[base + 1] - gpu[base + 2],
+                                            gpu[base + 3] - gpu[base + 4],
+                                            gpu[base + 5] - gpu[base + 6]};
+            ASSERT_GT(cpuGradient.norm(), 0.f);
+            ASSERT_GT(numerical.norm(), 0.f);
+            EXPECT_LT((cpuGradient.normalized() - numerical.normalized()).norm(), 1.e-4f);
+        }
+    }
+#endif
 
     TEST_F(MeshSdfBackendParityTest, CubeMesh_KnownAnalyticDistancesMatchOnBothBackends)
     {

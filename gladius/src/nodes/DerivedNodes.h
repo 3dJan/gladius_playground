@@ -1326,7 +1326,7 @@ namespace gladius::nodes
 
         [[nodiscard]] std::string getDescription() const override
         {
-            return {"Returns A if Condition is true, otherwise returns B."};
+            return {"Returns C when A is less than B, otherwise D."};
         }
     };
 
@@ -1549,6 +1549,10 @@ namespace gladius::nodes
             : CloneableABtoResult<Mix>(NodeName("Mix"), id, Category::Math)
         {
             m_typeRules = operatorFunctionRules();
+            for (auto & rule : m_typeRules)
+            {
+                rule.input.emplace(FieldNames::Ratio, ParameterTypeIndex::Float);
+            }
             applyTypeRule(m_typeRules.front());
 
             addOutputPort(FieldNames::Shape, ParameterTypeIndex::Float);

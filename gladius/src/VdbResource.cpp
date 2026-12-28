@@ -2,6 +2,8 @@
 
 #include "io/VdbImporter.h"
 
+#include <stdexcept>
+
 namespace gladius
 {
     VdbResource::VdbResource(ResourceKey key, openvdb::GridBase::Ptr && grid)
@@ -24,6 +26,18 @@ namespace gladius
         }
 
         return nodes::float3();
+    }
+
+    std::function<float(int, int, int)> VdbResource::createVoxelSampler() const
+    {
+        auto const source = openvdb::gridConstPtrCast<openvdb::FloatGrid>(m_grid);
+        if (!source || source->empty())
+        {
+            throw std::invalid_argument("CPU evaluator: VDB image requires a nonempty float grid");
+        }
+        openvdb::FloatGrid::ConstPtr const grid = source->deepCopy();
+        return [grid](int const x, int const y, int const z)
+        { return grid->tree().getValue(openvdb::Coord{x, y, z}); };
     }
 
     void VdbResource::loadImpl()

@@ -1071,10 +1071,10 @@ float evaluateBeamLatticeBVH(
     int bvhDataEnd = primitives[latticeIndex].end;
     int primitiveIndicesStart = primitives[primitiveIndicesIndex].start;
     int primitiveIndicesEnd = primitives[primitiveIndicesIndex].end;
-    int beamDataStart = primitives[beamIndex].start;
-    int beamDataEnd = primitives[beamIndex].end;
-    int ballDataStart = primitives[ballIndex].start;
-    int ballDataEnd = primitives[ballIndex].end;
+    int beamDataStart = beamIndex >= 0 ? primitives[beamIndex].start : 0;
+    int beamDataEnd = beamIndex >= 0 ? primitives[beamIndex].end : 0;
+    int ballDataStart = ballIndex >= 0 ? primitives[ballIndex].start : 0;
+    int ballDataEnd = ballIndex >= 0 ? primitives[ballIndex].end : 0;
     
     // Compute number of BVH nodes from data size (10 floats per node)
     int latticeDataSize = bvhDataEnd - bvhDataStart;
@@ -1228,7 +1228,7 @@ uint primitiveIndexFromVoxelGrid(float3 pos, int voxelGridIndex, PAYLOAD_ARGS)
         return 0; // Out of bounds
     }
     
-    return (uint)data[dataIndex];
+    return as_uint(data[dataIndex]);
 }
 
 /// @brief GPU-optimized helper to load beam data with coalesced memory access
@@ -1326,10 +1326,10 @@ float evaluateBeamLatticeVoxel(
     PAYLOAD_ARGS)
 {
     // Extract data ranges once at the beginning to avoid repeated PrimitiveMeta loads
-    int beamDataStart = primitives[beamIndex].start;
-    int beamDataEnd = primitives[beamIndex].end;
-    int ballDataStart = primitives[ballIndex].start;
-    int ballDataEnd = primitives[ballIndex].end;
+    int beamDataStart = beamIndex >= 0 ? primitives[beamIndex].start : 0;
+    int beamDataEnd = beamIndex >= 0 ? primitives[beamIndex].end : 0;
+    int ballDataStart = ballIndex >= 0 ? primitives[ballIndex].start : 0;
+    int ballDataEnd = ballIndex >= 0 ? primitives[ballIndex].end : 0;
     
     float minDist = FLT_MAX;
     
@@ -1345,7 +1345,7 @@ float evaluateBeamLatticeVoxel(
     
     if (encodedIndex != 0) {
         // Extract primitive index and type (combine bit operations)
-        uint primitiveIndex = encodedIndex & 0x7FFFFFFF; // Lower 31 bits
+        uint primitiveIndex = (encodedIndex & 0x7FFFFFFF) - 1u; // Lower 31 bits are one-based
         uint primitiveType = encodedIndex >> 31; // Upper bit (optimized vs function call)
         
         float dist = evaluateSinglePrimitive(pos, primitiveIndex, primitiveType, 
@@ -1392,7 +1392,7 @@ float evaluateBeamLatticeVoxel(
         
         if (neighborEncodedIndex != 0) {
             // Extract primitive index and type (optimized bit operations)
-            uint neighborPrimitiveIndex = neighborEncodedIndex & 0x7FFFFFFF;
+            uint neighborPrimitiveIndex = (neighborEncodedIndex & 0x7FFFFFFF) - 1u;
             uint neighborPrimitiveType = neighborEncodedIndex >> 31;
             
             float dist = evaluateSinglePrimitive(pos, neighborPrimitiveIndex, neighborPrimitiveType,
@@ -1492,13 +1492,14 @@ __attribute__((noinline)) float payload(float3 pos, int startIndex, int endIndex
             }
             
             // Look for beam primitive (usually after primitive indices)
-            nextIndex = (primitiveIndicesIndex >= 0) ? primitiveIndicesIndex + 1 : nextIndex + 1;
+            if (primitiveIndicesIndex >= 0) {
+                nextIndex = primitiveIndicesIndex + 1;
+            }
             if (nextIndex < endIndex && primitives[nextIndex].primitiveType == SDF_BEAM) {
-                beamIndex = nextIndex;
+                beamIndex = nextIndex++;
             }
             
-            // Look for ball primitive (usually after beam)
-            nextIndex = beamIndex + 1;
+            // Ball-only lattices do not have a beam block.
             if (nextIndex < endIndex && primitives[nextIndex].primitiveType == SDF_BALL) {
                 ballIndex = nextIndex;
             }
@@ -1506,7 +1507,7 @@ __attribute__((noinline)) float payload(float3 pos, int startIndex, int endIndex
             float dist = FLT_MAX;
             
             // Choose evaluation method based on available acceleration structures
-            if (voxelGridIndex >= 0 && beamIndex >= 0) {
+            if (voxelGridIndex >= 0) {
                 // Use voxel acceleration if available
                 dist = evaluateBeamLatticeVoxel(pos, i, voxelGridIndex, beamIndex, ballIndex, PASS_PAYLOAD_ARGS);
             } else if (primitiveIndicesIndex >= 0) {
@@ -1842,57 +1843,38 @@ float3 toPolarCoordinates(float3 pos)
 
 /// Calculates the inverse of a 4x4 matrix represented by a float16, based on https://stackoverflow.com/a/44446912
 
-// float 16 component access
-// s0 s1 s2 s3
-// s4 s5 s6 s7
-// s8 s9 sa sb
-// sc sd se sf
- float16 inverse(float16 matrixToBeInverted) 
- {
-    // Calculation of the matrix of minors and cofactors
-    float A2323 = matrixToBeInverted.s2 * matrixToBeInverted.s7 - matrixToBeInverted.s3 * matrixToBeInverted.s6;
-    float A1323 = matrixToBeInverted.s1 * matrixToBeInverted.s7 - matrixToBeInverted.s3 * matrixToBeInverted.s5;
-    float A1223 = matrixToBeInverted.s1 * matrixToBeInverted.s6 - matrixToBeInverted.s2 * matrixToBeInverted.s5;
-    float A0323 = matrixToBeInverted.s0 * matrixToBeInverted.s7 - matrixToBeInverted.s3 * matrixToBeInverted.s4;
-    float A0223 = matrixToBeInverted.s0 * matrixToBeInverted.s6 - matrixToBeInverted.s2 * matrixToBeInverted.s4;
-    float A0123 = matrixToBeInverted.s0 * matrixToBeInverted.s5 - matrixToBeInverted.s1 * matrixToBeInverted.s4;
-    float A2313 = matrixToBeInverted.s9 * matrixToBeInverted.s7 - matrixToBeInverted.sb * matrixToBeInverted.s6;
-    float A1313 = matrixToBeInverted.s8 * matrixToBeInverted.s7 - matrixToBeInverted.sb * matrixToBeInverted.s5;
-    float A1213 = matrixToBeInverted.s8 * matrixToBeInverted.s6 - matrixToBeInverted.s9 * matrixToBeInverted.s5;
-    float A2312 = matrixToBeInverted.s9 * matrixToBeInverted.s3 - matrixToBeInverted.sb * matrixToBeInverted.s2;
-    float A1312 = matrixToBeInverted.s8 * matrixToBeInverted.s3 - matrixToBeInverted.sb * matrixToBeInverted.s1;
-    float A1212 = matrixToBeInverted.s8 * matrixToBeInverted.s2 - matrixToBeInverted.s9 * matrixToBeInverted.s1;
-    float A0313 = matrixToBeInverted.s0 * matrixToBeInverted.s7 - matrixToBeInverted.sb * matrixToBeInverted.s4;
-    float A0213 = matrixToBeInverted.s0 * matrixToBeInverted.s6 - matrixToBeInverted.sa * matrixToBeInverted.s4;
-    float A0312 = matrixToBeInverted.s0 * matrixToBeInverted.s3 - matrixToBeInverted.sb * matrixToBeInverted.s0;
-    float A0212 = matrixToBeInverted.s0 * matrixToBeInverted.s2 - matrixToBeInverted.sa * matrixToBeInverted.s0;
-    float A0113 = matrixToBeInverted.s0 * matrixToBeInverted.sb - matrixToBeInverted.s1 * matrixToBeInverted.sa;
-    float A0112 = matrixToBeInverted.s0 * matrixToBeInverted.s9 - matrixToBeInverted.s1 * matrixToBeInverted.s8;
+float16 inverse(float16 matrix)
+{
+    float16 adjugate;
+    for (int column = 0; column < 4; ++column)
+    {
+        for (int row = 0; row < 4; ++row)
+        {
+            // The adjugate transposes the cofactors of the column-major matrix.
+            float minor[9];
+            int index = 0;
+            for (int j = 0; j < 4; ++j)
+            {
+                for (int i = 0; i < 4; ++i)
+                {
+                    if (i != column && j != row)
+                    {
+                        minor[index++] = matrix[j * 4 + i];
+                    }
+                }
+            }
+            float const determinant3 =
+              minor[0] * (minor[4] * minor[8] - minor[5] * minor[7]) -
+              minor[1] * (minor[3] * minor[8] - minor[5] * minor[6]) +
+              minor[2] * (minor[3] * minor[7] - minor[4] * minor[6]);
+            adjugate[column * 4 + row] = (row + column) % 2 == 0 ? determinant3 : -determinant3;
+        }
+    }
 
-    // Calculation of the determinant of the input matrix
-    float const det = matrixToBeInverted.s0 * ( matrixToBeInverted.s5 * A2323 - matrixToBeInverted.s6 * A1323 + matrixToBeInverted.s7 * A1223 )
-        - matrixToBeInverted.s1 * ( matrixToBeInverted.s4 * A2323 - matrixToBeInverted.s6 * A0323 + matrixToBeInverted.s7 * A0223 )
-        + matrixToBeInverted.s2 * ( matrixToBeInverted.s4 * A1323 - matrixToBeInverted.s5 * A0323 + matrixToBeInverted.s7 * A0123 )
-        - matrixToBeInverted.s3 * ( matrixToBeInverted.s4 * A1223 - matrixToBeInverted.s5 * A0223 + matrixToBeInverted.s6 * A0123 ) ;
-
-    // Calculation of the inverse matrix
-    float16 inverseMatrix;
-    inverseMatrix.s0 = det *   ( matrixToBeInverted.s5 * A2323 - matrixToBeInverted.s6 * A1323 + matrixToBeInverted.s7 * A1223 );
-    inverseMatrix.s1 = det * - ( matrixToBeInverted.s1 * A2323 - matrixToBeInverted.s2 * A1323 + matrixToBeInverted.s3 * A1223 );
-    inverseMatrix.s2 = det *   ( matrixToBeInverted.s1 * A2313 - matrixToBeInverted.s2 * A1313 + matrixToBeInverted.s3 * A1213 );
-    inverseMatrix.s3 = det * - ( matrixToBeInverted.s1 * A2312 - matrixToBeInverted.s2 * A1312 + matrixToBeInverted.s3 * A1212 );
-    inverseMatrix.s4 = det * - ( matrixToBeInverted.s4 * A2323 - matrixToBeInverted.s6 * A0323 + matrixToBeInverted.s7 * A0223 );
-    inverseMatrix.s5 = det *   ( matrixToBeInverted.s0 * A2323 - matrixToBeInverted.s2 * A0323 + matrixToBeInverted.s3 * A0223 );
-    inverseMatrix.s6 = det * - ( matrixToBeInverted.s0 * A2313 - matrixToBeInverted.s2 * A0313 + matrixToBeInverted.s3 * A0213 );
-    inverseMatrix.s7 = det *   ( matrixToBeInverted.s0 * A2312 - matrixToBeInverted.s2 * A0312 + matrixToBeInverted.s3 * A0212 );
-    inverseMatrix.s8 = det *   ( matrixToBeInverted.s4 * A1323 - matrixToBeInverted.s5 * A0323 + matrixToBeInverted.s7 * A0123 );
-    inverseMatrix.s9 = det * - ( matrixToBeInverted.s0 * A1323 - matrixToBeInverted.s1 * A0323 + matrixToBeInverted.s3 * A0123 );
-    inverseMatrix.sa = det *   ( matrixToBeInverted.s0 * A1313 - matrixToBeInverted.s1 * A0313 + matrixToBeInverted.s3 * A0113 );
-    inverseMatrix.sb = det * - ( matrixToBeInverted.s0 * A1312 - matrixToBeInverted.s1 * A0312 + matrixToBeInverted.s3 * A0112 );
-    inverseMatrix.sc = det * - ( matrixToBeInverted.s4 * A1223 - matrixToBeInverted.s5 * A0223 + matrixToBeInverted.s6 * A0123 );
-    inverseMatrix.sd = det *   ( matrixToBeInverted.s0 * A1223 - matrixToBeInverted.s1 * A0223 + matrixToBeInverted.s2 * A0123 );
-    inverseMatrix.se = det * - ( matrixToBeInverted.s0 * A1213 - matrixToBeInverted.s1 * A0213 + matrixToBeInverted.s2 * A0113 );
-    inverseMatrix.sf = det *   ( matrixToBeInverted.s0 * A1212 - matrixToBeInverted.s1 * A0212 + matrixToBeInverted.s2 * A0112 );
-
-     return inverseMatrix;
- }
+    float determinant = matrix[0] * adjugate[0];
+    for (int column = 1; column < 4; ++column)
+    {
+        determinant += matrix[column * 4] * adjugate[column];
+    }
+    return adjugate / determinant;
+}

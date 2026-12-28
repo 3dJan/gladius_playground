@@ -525,6 +525,15 @@ namespace gladius
             return false;
         }
 
+        return schedulePreparedModelRefresh();
+#endif
+    }
+
+    bool Document::schedulePreparedModelRefresh()
+    {
+#if !defined(GLADIUS_ENABLE_OPENCL)
+        return false;
+#else
         // Signal compilation started on the UI thread BEFORE launching the worker.
         // This ensures isRendererReady() returns false immediately, preventing
         // render() from rendering a frame with stale state (flicker).
@@ -1076,6 +1085,11 @@ namespace gladius
 
     bool Document::refreshModelIfNoCompilationIsRunning()
     {
+        return canScheduleModelRefresh() && refreshModelAsync();
+    }
+
+    bool Document::canScheduleModelRefresh()
+    {
 #if !defined(GLADIUS_ENABLE_OPENCL)
         return false;
 #else
@@ -1108,12 +1122,7 @@ namespace gladius
             }
         }
 
-        if (m_core->isAnyCompilationInProgressNonBlocking())
-        {
-            return false;
-        }
-
-        return refreshModelAsync();
+        return !m_core->isAnyCompilationInProgressNonBlocking();
 #endif
     }
 
@@ -1387,7 +1396,8 @@ namespace gladius
                     size_t const builtCount = m_core->buildMeshVoxelGrids(buildParams);
                     if (builtCount == buildParams.size())
                     {
-                        m_generatorContext->resourceManager.markVoxelGridsBuilt();
+                        m_generatorContext->resourceManager.markVoxelGridsBuilt(
+                          m_generatorContext->primitives->data.getData());
                     }
                 }
 
@@ -1406,8 +1416,9 @@ namespace gladius
                 size_t const builtCount = m_core->buildMeshFwnAggregates(fwnAggregateBuildParams);
                 if (builtCount > 0u)
                 {
-                    m_generatorContext->resourceManager.markFwnAggregatesBuilt(fwnAggregateBuildParams,
-                                                                               builtCount);
+                    m_generatorContext->resourceManager.markFwnAggregatesBuilt(
+                      fwnAggregateBuildParams, builtCount,
+                      m_generatorContext->primitives->data.getData());
                 }
             }
 
@@ -1423,7 +1434,9 @@ namespace gladius
                 size_t const queuedCount = m_core->buildMeshSignCaches(signCacheBuildParams);
                 if (queuedCount > 0u)
                 {
-                    m_generatorContext->resourceManager.markSignCacheBuildProgress(signCacheBuildParams, queuedCount);
+                    m_generatorContext->resourceManager.markSignCacheBuildProgress(
+                      signCacheBuildParams, queuedCount,
+                      m_generatorContext->primitives->data.getData());
                 }
             }
 
@@ -5806,13 +5819,14 @@ namespace gladius
     void Document::signalStructuralEdit()
     {
         m_structuralEditEpoch.fetch_add(1, std::memory_order_release);
-        m_structuralDebouncer.pending.store(true, std::memory_order_relaxed);
-        m_structuralDebouncer.lastEditTime = std::chrono::steady_clock::now();
+        m_structuralDebouncer.lastEditTime.store(std::chrono::steady_clock::now(),
+                                               std::memory_order_relaxed);
+        m_structuralDebouncer.pending.store(true, std::memory_order_release);
     }
 
     bool Document::hasStructuralEditPending() const
     {
-        return m_structuralDebouncer.pending.load(std::memory_order_relaxed);
+        return m_structuralDebouncer.pending.load(std::memory_order_acquire);
     }
 
     uint64_t Document::structuralEditEpoch() const
@@ -5822,13 +5836,13 @@ namespace gladius
 
     bool Document::dispatchStructuralUpdateIfReady()
     {
-        if (!m_structuralDebouncer.pending.load(std::memory_order_relaxed))
+        if (!m_structuralDebouncer.pending.load(std::memory_order_acquire))
         {
             return false;
         }
 
         auto const now = std::chrono::steady_clock::now();
-        auto const elapsed = now - m_structuralDebouncer.lastEditTime;
+        auto const elapsed = now - m_structuralDebouncer.lastEditTime.load(std::memory_order_relaxed);
         if (elapsed < m_structuralDebouncer.debounceDelay)
         {
             return false;
@@ -5877,9 +5891,10 @@ namespace gladius
             return true;
         }
 
-        if (refreshModelIfNoCompilationIsRunning())
+        if (canScheduleModelRefresh())
         {
-            return true;
+            assemblyToken.reset();
+            return schedulePreparedModelRefresh();
         }
         // A compilation is already in progress — re-arm the debouncer so we
         // retry on the next frame once the current run finishes.

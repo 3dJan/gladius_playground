@@ -924,6 +924,8 @@ namespace gladius
                     try
                     {
                         mcp::FunctionGraphDeserializer::applyNodeValues(*node, {{"matrix", value}});
+                        document->markFileAsChanged();
+                        document->signalStructuralEdit();
                         out["success"] = true;
                         out["message"] = "Set all 16 matrix elements (m00..m33)";
                         return out;
@@ -1062,6 +1064,8 @@ namespace gladius
                 // Invalidate and refresh ordering/types
                 model->invalidateGraph();
                 model->updateGraphAndOrderIfNeeded();
+                document->markFileAsChanged();
+                document->signalStructuralEdit();
 
                 out["success"] = true;
 
@@ -1569,6 +1573,7 @@ namespace gladius
                     model->setResourceId(savedResourceId);
                     model->setManaged(savedManaged);
                     model->updateGraphAndOrderIfNeeded();
+                    document->markFileAsChanged();
 
                     normalized = ExpressionToGraphConverter::convertGraphToSnippet(
                       *model, effectiveArgs, outputs, assembly.get());
@@ -1585,6 +1590,7 @@ namespace gladius
 
                 // Rebuild resource dependency graph to reflect any changed function references
                 document->rebuildResourceDependencyGraph();
+                document->signalStructuralEdit();
 
                 out["success"] = true;
                 out["snippet"] = normalized.empty() ? snippet : normalized;
@@ -1761,6 +1767,10 @@ namespace gladius
                 {
                     auto const assemblyToken = document->waitForAssemblyToken();
                     report = ProgramSnippetApplier::apply(snippet, *assembly, parser);
+                    if (report.failed.empty() && !report.parsed.empty())
+                    {
+                        document->markFileAsChanged();
+                    }
 
                     auto const assemblyModelId = assembly->getAssemblyModelId();
                     for (auto & [funcId, funcModel] : assembly->getFunctions())
@@ -1815,6 +1825,10 @@ namespace gladius
 
                 // Rebuild resource dependency graph to reflect any changed function references
                 document->rebuildResourceDependencyGraph();
+                if (!report.parsed.empty())
+                {
+                    document->signalStructuralEdit();
+                }
                 auto const compileMs = std::chrono::duration<double, std::milli>(
                                          std::chrono::steady_clock::now() - compileStart)
                                          .count();

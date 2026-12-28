@@ -13,6 +13,15 @@
 namespace gladius
 {
     class ExpressionParser;
+
+    struct GeneratedSnippetSpan
+    {
+        std::size_t line{};
+        std::string symbol;
+        std::string statement;
+    };
+
+    using GeneratedSnippetMap = std::map<nodes::NodeId, GeneratedSnippetSpan>;
 }
 
 namespace gladius::nodes
@@ -40,7 +49,8 @@ namespace gladius
         static constexpr char const * UNSUPPORTED_NODE_MARKER = "/* unsupported:";
 
         /// @brief Removes // and /* */ comments from snippet text before statement splitting
-        [[nodiscard]] static std::string stripComments(std::string const & text);
+        [[nodiscard]] static std::string stripComments(
+          std::string const & text, std::vector<std::size_t> * originalOffsets = nullptr);
         /**
          * @brief Convert a mathematical expression to a node graph
          * @param expression The mathematical expression string
@@ -82,7 +92,8 @@ namespace gladius
                               ExpressionParser & parser,
                               std::vector<FunctionArgument> const & arguments,
                               std::vector<FunctionOutput> const & outputs,
-                              nodes::Assembly * assembly);
+                              nodes::Assembly * assembly,
+                              std::size_t programStartLine = 0);
 
         /**
          * @brief Convert a node graph back to a multi-line snippet
@@ -104,7 +115,8 @@ namespace gladius
         convertGraphToSnippet(nodes::Model & model,
                               std::vector<FunctionArgument> const & arguments,
                               std::vector<FunctionOutput> const & outputs,
-                              nodes::Assembly * assembly);
+                              nodes::Assembly * assembly,
+                              GeneratedSnippetMap * sourceMap = nullptr);
 
         /**
          * @brief Check if an expression can be converted to a graph

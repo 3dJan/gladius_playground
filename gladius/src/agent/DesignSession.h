@@ -16,6 +16,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -82,6 +83,7 @@ namespace gladius::agent
 
     struct DesignSessionConfig
     {
+        std::vector<ImageContent> requirementsImages;
         AgentLimits requirementsLimits{
           .maxModelTurns = 12,
           .maxToolCalls = 32,
@@ -282,7 +284,8 @@ namespace gladius::agent
                                                        AgentLimits const & limits,
                                                        AutonomyLevel autonomy,
                                                        io::CancellationToken const & cancellation,
-                                                       trace::AgentTraceRecorder * trace);
+                                                       trace::AgentTraceRecorder * trace,
+                                                       std::span<ImageContent const> images = {});
 
         /// @brief Runs `finish_design` on the full surface and returns its result JSON
         [[nodiscard]] nlohmann::json attemptFinish(io::CancellationToken const & cancellation);

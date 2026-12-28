@@ -626,13 +626,8 @@ namespace gladius::tests
         EXPECT_TRUE(resource.setEvaluationConfig(cfg));
     }
 
-    TEST_F(SpatialMeshResource_Test, EvaluationConfig_MethodRoundTrip_VoxelGridStaysAvailable)
+    TEST_F(SpatialMeshResource_Test, EvaluationConfig_VoxelMethodRoundTrip_RemovesAndRestoresGrid)
     {
-        // With the lazy-payload optimization, switching between PureBVH and
-        // VoxelAccelerated does not drop the voxel grid (the grid is harmless
-        // for PureBVH, which simply ignores it). This avoids costly
-        // re-serialise on common round-trips like "settings auto-apply on
-        // load → user toggles method in dialog".
         std::vector<float4> vertices;
         std::vector<TriangleIndices> indices;
         createCubeMesh(vertices, indices);
@@ -643,13 +638,12 @@ namespace gladius::tests
         // Default (VoxelAccelerated) → grid present.
         ASSERT_TRUE(resource.getVoxelGridBuildParams().has_value());
 
-        // Switch to PureBVH → grid stays (free runtime switch).
+        // The OpenCL kernel selects voxel evaluation from the payload header.
         MeshSdfEvaluationConfig pureBvh;
         pureBvh.method = MeshSdfMethod::PureBVH;
         EXPECT_TRUE(resource.setEvaluationConfig(pureBvh));
-        EXPECT_TRUE(resource.getVoxelGridBuildParams().has_value());
+        EXPECT_FALSE(resource.getVoxelGridBuildParams().has_value());
 
-        // Switch back to VoxelAccelerated → grid still present.
         MeshSdfEvaluationConfig voxel;
         voxel.method = MeshSdfMethod::VoxelAccelerated;
         EXPECT_TRUE(resource.setEvaluationConfig(voxel));

@@ -1411,57 +1411,21 @@ namespace gladius::nodes
                 }
                 out << "}\n";
 
-        out << "if (cmds[i].type == CT_SELECT_SCALAR)\n";
-        out << "{\n";
-        out << " bool const b0 = GETPARAM(0,0) > GETPARAM(1,0);\n";
-        out << " out[cmds[i].output[0]] = b0 ? GETPARAM(2,0) : GETPARAM(3,0);\n";
-        out << "}\n";
-
-        out << "if (cmds[i].type == CT_SELECT_VECTOR)\n";
-        out << "{\n";
-        out << " bool const b0 = GETPARAM(0,0) > GETPARAM(1,0);\n";
-        out << " bool const b1 = GETPARAM(0,1) > GETPARAM(1,1);\n";
-        out << " bool const b2 = GETPARAM(0,2) > GETPARAM(1,2);\n";
-        out << " out[cmds[i].output[0]] = b0 ? GETPARAM(2,0) : GETPARAM(3,0);\n";
-        out << " out[cmds[i].output[0]+1] = b1 ? GETPARAM(2,1) : GETPARAM(3,1);\n";
-        out << " out[cmds[i].output[0]+2] = b2 ? GETPARAM(2,2) : GETPARAM(3,2);\n";
-        out << "}\n";
-
-        out << "if (cmds[i].type == CT_SELECT_MATRIX)\n";
-        out << "{\n";
-        out << " bool const b0 = GETPARAM(0,0) > GETPARAM(1,0);\n";
-        out << " bool const b1 = GETPARAM(0,1) > GETPARAM(1,1);\n";
-        out << " bool const b2 = GETPARAM(0,2) > GETPARAM(1,2);\n";
-        out << " bool const b3 = GETPARAM(0,3) > GETPARAM(1,3);\n";
-        out << " bool const b4 = GETPARAM(0,4) > GETPARAM(1,4);\n";
-        out << " bool const b5 = GETPARAM(0,5) > GETPARAM(1,5);\n";
-        out << " bool const b6 = GETPARAM(0,6) > GETPARAM(1,6);\n";
-        out << " bool const b7 = GETPARAM(0,7) > GETPARAM(1,7);\n";
-        out << " bool const b8 = GETPARAM(0,8) > GETPARAM(1,8);\n";
-        out << " bool const b9 = GETPARAM(0,9) > GETPARAM(1,9);\n";
-        out << " bool const b10 = GETPARAM(0,10) > GETPARAM(1,10);\n";
-        out << " bool const b11 = GETPARAM(0,11) > GETPARAM(1,11);\n";
-        out << " bool const b12 = GETPARAM(0,12) > GETPARAM(1,12);\n";
-        out << " bool const b13 = GETPARAM(0,13) > GETPARAM(1,13);\n";
-        out << " bool const b14 = GETPARAM(0,14) > GETPARAM(1,14);\n";
-        out << " bool const b15 = GETPARAM(0,15) > GETPARAM(1,15);\n";
-        out << " out[cmds[i].output[0]] = b0 ? GETPARAM(2,0) : GETPARAM(3,0);\n";
-        out << " out[cmds[i].output[0]+1] = b1 ? GETPARAM(2,1) : GETPARAM(3,1);\n";
-        out << " out[cmds[i].output[0]+2] = b2 ? GETPARAM(2,2) : GETPARAM(3,2);\n";
-        out << " out[cmds[i].output[0]+3] = b3 ? GETPARAM(2,3) : GETPARAM(3,3);\n";
-        out << " out[cmds[i].output[0]+4] = b4 ? GETPARAM(2,4) : GETPARAM(3,4);\n";
-        out << " out[cmds[i].output[0]+5] = b5 ? GETPARAM(2,5) : GETPARAM(3,5);\n";
-        out << " out[cmds[i].output[0]+6] = b6 ? GETPARAM(2,6) : GETPARAM(3,6);\n";
-        out << " out[cmds[i].output[0]+7] = b7 ? GETPARAM(2,7) : GETPARAM(3,7);\n";
-        out << " out[cmds[i].output[0]+8] = b8 ? GETPARAM(2,8) : GETPARAM(3,8);\n";
-        out << " out[cmds[i].output[0]+9] = b9 ? GETPARAM(2,9) : GETPARAM(3,9);\n";
-        out << " out[cmds[i].output[0]+10] = b10 ? GETPARAM(2,10) : GETPARAM(3,10);\n";
-        out << " out[cmds[i].output[0]+11] = b11 ? GETPARAM(2,11) : GETPARAM(3,11);\n";
-        out << " out[cmds[i].output[0]+12] = b12 ? GETPARAM(2,12) : GETPARAM(3,12);\n";
-        out << " out[cmds[i].output[0]+13] = b13 ? GETPARAM(2,13) : GETPARAM(3,13);\n";
-        out << " out[cmds[i].output[0]+14] = b14 ? GETPARAM(2,14) : GETPARAM(3,14);\n";
-        out << " out[cmds[i].output[0]+15] = b15 ? GETPARAM(2,15) : GETPARAM(3,15);\n";
-        out << "}\n";
+        auto const emitSelect = [&](char const * type, int const dimensions)
+        {
+            out << fmt::format("if (cmds[i].type == {})\n{{\n", type);
+            for (int component = 0; component < dimensions; ++component)
+            {
+                out << fmt::format(
+                  " out[cmds[i].output[0]+{0}] = (GETPARAM(0,{0})) < (GETPARAM(1,{0}))"
+                  " ? (GETPARAM(2,{0})) : (GETPARAM(3,{0}));\n",
+                  component);
+            }
+            out << "}\n";
+        };
+        emitSelect("CT_SELECT_SCALAR", 1);
+        emitSelect("CT_SELECT_VECTOR", 3);
+        emitSelect("CT_SELECT_MATRIX", 16);
 
         out << "if (cmds[i].type == CT_ROUND_SCALAR)\n";
         out << "{\n";
@@ -2734,7 +2698,7 @@ namespace gladius::nodes
         }
         cmd.id = mix.getId();
 
-        cmd.output[0] = acquireOutputIndex(mix.getOutputs().at(FieldNames::Value), dimension);
+        cmd.output[0] = acquireOutputIndex(mix.getOutputs().at(FieldNames::Result), dimension);
 
         cmd.args[0] = getLookUpIndex(mix.parameter().at(FieldNames::A))[0];
         cmd.args[1] = getLookUpIndex(mix.parameter().at(FieldNames::B))[0];

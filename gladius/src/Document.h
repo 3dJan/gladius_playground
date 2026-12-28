@@ -67,7 +67,7 @@ namespace gladius
     struct StructuralEditDebouncer
     {
         std::atomic<bool> pending{false};
-        std::chrono::steady_clock::time_point lastEditTime{};
+        std::atomic<std::chrono::steady_clock::time_point> lastEditTime{};
         std::chrono::milliseconds debounceDelay{50};
     };
 
@@ -724,6 +724,8 @@ namespace gladius
         void loadImpl(const std::filesystem::path & filename);
         void mergeImpl(const std::filesystem::path & filename);
         [[nodiscard]] bool refreshModelAsync();
+        [[nodiscard]] bool canScheduleModelRefresh();
+        [[nodiscard]] bool schedulePreparedModelRefresh();
                 [[nodiscard]] bool prepareAssemblyForRefresh(
                     nodes::ValidationContext context = nodes::ValidationContext::Interactive);
         /// @brief prepareAssemblyForRefresh() body for callers that already hold the
@@ -774,7 +776,7 @@ namespace gladius
         compute::IBackendRuntime * m_backendRuntime{nullptr};
         std::atomic<std::uint64_t> m_webGpuExportSceneGeneration{std::uint64_t{1} << 63u};
         events::SharedLogger m_logger;
-        bool m_fileChanged{false};
+        std::atomic<bool> m_fileChanged{false};
         std::atomic<uint64_t> m_saveVersion{0};
         std::atomic<io::DocumentIdentity> m_documentIdentity{0};
         std::atomic<bool> m_parameterDirty{false};

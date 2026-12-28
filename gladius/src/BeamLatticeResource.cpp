@@ -5,6 +5,8 @@
 #include "Primitives.h"
 
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <iostream>
 #include <stdexcept>
 
@@ -107,7 +109,7 @@ namespace gladius
         auto [primitiveIndexGrid, primitiveTypeGrid] =
           builder.buildVoxelGrids(m_beams, m_balls, settings);
 
-        if (!primitiveIndexGrid)
+        if (!primitiveIndexGrid || primitiveIndexGrid->empty())
         {
             // Fallback to BVH if voxel build failed
             buildBVH();
@@ -159,8 +161,18 @@ namespace gladius
                 for (int x = bbox.min().x(); x <= bbox.max().x(); ++x)
                 {
                     openvdb::Coord c(x, y, z);
-                    int v = accessor.getValue(c);
-                    m_payloadData.data.push_back(static_cast<float>(v));
+                    std::uint32_t encoded = 0;
+                    if (accessor.isValueOn(c))
+                    {
+                        auto const index = static_cast<std::uint32_t>(accessor.getValue(c));
+                        if ((index & 0x7fffffffu) == 0x7fffffffu)
+                        {
+                            throw std::overflow_error("Beam lattice voxel primitive index exceeds the payload range");
+                        }
+                        // Preserve the type bit and reserve zero for an inactive cell.
+                        encoded = index + 1;
+                    }
+                    m_payloadData.data.push_back(std::bit_cast<float>(encoded));
                 }
             }
         }
@@ -205,6 +217,18 @@ namespace gladius
         writeBeamPrimitivesToPayload();
         writeBallPrimitivesToPayload();
 #endif
+    }
+
+    std::span<float const> BeamLatticeResource::getVoxelPayload() const
+    {
+        auto const voxel = std::ranges::find(m_payloadData.meta, SDF_BEAM_LATTICE_VOXEL_INDEX,
+                                            &PrimitiveMeta::primitiveType);
+        if (voxel == m_payloadData.meta.end())
+        {
+            return {};
+        }
+        return std::span<float const>{m_payloadData.data}.subspan(
+          static_cast<std::size_t>(voxel->start), static_cast<std::size_t>(voxel->end - voxel->start));
     }
 
     void BeamLatticeResource::write(Primitives & primitives)

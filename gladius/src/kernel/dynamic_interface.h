@@ -6,6 +6,7 @@
 
 // Essential function prototypes that the generated model code needs
 float3 matrixVectorMul3f(float16 matrix, float3 vector);
+float16 inverse(float16 matrix);
 float glsl_mod1f(float a, float b);
 float3 glsl_mod3f(float3 a, float3 b);
 float16 glsl_mod16f(float16 a, float16 b);

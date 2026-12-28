@@ -273,7 +273,7 @@ namespace gladius
         return params;
     }
     
-    void ResourceManager::markVoxelGridsBuilt()
+    void ResourceManager::markVoxelGridsBuilt(std::span<float const> const primitiveData)
     {
         for (auto & [key, resource] : m_resources)
         {
@@ -283,15 +283,17 @@ namespace gladius
             }
             
             auto* spatialMesh = dynamic_cast<SpatialMeshResource*>(resource.get());
-            if (spatialMesh != nullptr && spatialMesh->needsVoxelGridBuild())
+            if (spatialMesh != nullptr && spatialMesh->needsVoxelGridBuild() &&
+                spatialMesh->getVoxelGridBuildParams())
             {
-                spatialMesh->markVoxelGridBuilt();
+                spatialMesh->markVoxelGridBuilt(primitiveData);
             }
         }
     }
 
     void ResourceManager::markFwnAggregatesBuilt(std::vector<MeshFwnAggregateBuildParams> const & buildParams,
-                                                 size_t builtCount)
+                                                 size_t builtCount,
+                                                 std::span<float const> primitiveData)
     {
         GLADIUS_FWN_PREP_SCOPE_IF("ResourceManager::markFwnAggregatesBuilt", !buildParams.empty());
         GLADIUS_FWN_PREP_LOG_IF(!buildParams.empty(),
@@ -308,7 +310,7 @@ namespace gladius
                 auto * spatialMesh = dynamic_cast<SpatialMeshResource *>(resource);
                 if (spatialMesh != nullptr)
                 {
-                    spatialMesh->markFwnAggregatesBuilt();
+                    spatialMesh->markFwnAggregatesBuilt(primitiveData);
                 }
                 continue;
             }
@@ -326,7 +328,7 @@ namespace gladius
                 auto build = spatialMesh != nullptr ? spatialMesh->getFwnAggregateBuildParams() : std::nullopt;
                 if (build.has_value() && build->fwnAggregatesOffset == params.fwnAggregatesOffset)
                 {
-                    spatialMesh->markFwnAggregatesBuilt();
+                    spatialMesh->markFwnAggregatesBuilt(primitiveData);
                     break;
                 }
             }
@@ -334,7 +336,8 @@ namespace gladius
     }
 
     void ResourceManager::markSignCacheBuildProgress(std::vector<MeshSignCacheBuildParams> const & buildParams,
-                                                     size_t queuedCount)
+                                                     size_t queuedCount,
+                                                     std::span<float const> primitiveData)
     {
         size_t const count = std::min(queuedCount, buildParams.size());
         for (size_t i = 0; i < count; ++i)
@@ -353,7 +356,7 @@ namespace gladius
                     spatialMesh->usesFwnSignCache() &&
                     spatialMesh->signCacheReadyHostOffset() == params.signCacheReadyOffset)
                 {
-                    spatialMesh->markSignCacheBuildQueued(params);
+                    spatialMesh->markSignCacheBuildQueued(params, primitiveData);
                     break;
                 }
             }

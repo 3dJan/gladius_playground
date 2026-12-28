@@ -466,6 +466,34 @@ namespace gladius::ui
                                    m_cacheBreakpointMode);
         m_webRunTask->resume();
 #else
+        std::vector<agent::ImageContent> requirementsImages;
+        auto const & messages = m_conversation.messages();
+        if (auto const request = std::find_if(messages.rbegin(), messages.rend(),
+              [&promptForKnowledge](agent::Message const & message)
+              {
+                  if (message.role != agent::MessageRole::User)
+                  {
+                      return false;
+                  }
+                  if (promptForKnowledge.empty())
+                  {
+                      return !message.parts.empty() &&
+                             std::holds_alternative<agent::ImageContent>(message.parts.front());
+                  }
+                  auto const * text = message.parts.empty()
+                                       ? nullptr
+                                       : std::get_if<agent::TextContent>(&message.parts.front());
+                  return text && text->text == promptForKnowledge;
+              }); request != messages.rend())
+        {
+            for (auto const & part : request->parts)
+            {
+                if (auto const * image = std::get_if<agent::ImageContent>(&part))
+                {
+                    requirementsImages.push_back(*image);
+                }
+            }
+        }
         m_workerThread = std::thread(
           [this,
            selections = std::move(selections),
@@ -475,6 +503,7 @@ namespace gladius::ui
            legacyCfg = std::move(legacyCfg),
            legacyProviderIdx,
            runRetryPolicy,
+           requirementsImages = std::move(requirementsImages),
            promptForKnowledge = std::move(promptForKnowledge)]() {
               std::vector<agent::FallbackProvider::Candidate> candidates;
               for (auto & rc : resolvedCandidates)
@@ -658,6 +687,7 @@ namespace gladius::ui
                       }});
 
                   agent::DesignSessionConfig sessionConfig;
+                  sessionConfig.requirementsImages = requirementsImages;
                   sessionConfig.autonomy = m_policy.autonomy();
                   sessionConfig.continuousDevelop = m_useContinuousDevelop;
                   sessionConfig.designPlanMode = m_useDesignPlan ? agent::DesignPlanMode::Full

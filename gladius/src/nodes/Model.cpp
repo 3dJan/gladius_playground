@@ -53,6 +53,8 @@ namespace gladius::nodes
     Model::Model(const Model & other)
         : m_lastParameterId(other.m_lastParameterId)
         , m_lastId(other.m_lastId)
+        , m_snippetProvenance(other.m_snippetProvenance)
+        , m_snippetGraphIdentity(other.m_snippetGraphIdentity)
         , m_graph(other.m_graph)
         , m_outputOrder(other.m_outputOrder)
         , m_graphRequiresUpdate(other.m_graphRequiresUpdate)
@@ -1457,6 +1459,102 @@ namespace gladius::nodes
         return removedCount;
     }
 
+    std::optional<std::string> Model::captureSnippetGraphIdentity() const
+    {
+        std::string identity;
+        auto const append = [&identity]<typename Value>(Value const & value)
+        {
+            identity.append(reinterpret_cast<char const *>(&value), sizeof(Value));
+        };
+        auto const appendText = [&](std::string_view const text)
+        {
+            append(text.size());
+            identity.append(text);
+        };
+        append(m_nodes.size());
+        for (auto const & [id, node] : m_nodes)
+        {
+            append(id);
+            appendText(node->name());
+            auto const & inputs = node->constParameter();
+            append(inputs.size());
+            for (auto const & [name, parameter] : inputs)
+            {
+                appendText(name);
+                appendText(parameter.getTypeIndex().name());
+                auto const & source = parameter.getConstSource();
+                append(source.has_value());
+                if (source)
+                {
+                    append(source->nodeId);
+                    append(source->portId);
+                    appendText(source->shortName);
+                    continue;
+                }
+                auto const value = parameter.getValue();
+                append(value.index());
+                if (!std::visit(
+                      [&](auto const & entry)
+                      {
+                          using Value = std::decay_t<decltype(entry)>;
+                          if constexpr (std::is_same_v<Value, ResourceKey>)
+                          {
+                              return false;
+                          }
+                          else if constexpr (std::is_same_v<Value, std::string>)
+                          {
+                              appendText(entry);
+                          }
+                          else if constexpr (std::is_same_v<Value, float3>)
+                          {
+                              append(entry.x);
+                              append(entry.y);
+                              append(entry.z);
+                          }
+                          else if constexpr (std::is_same_v<Value, Matrix4x4>)
+                          {
+                              for (auto const & column : entry)
+                              {
+                                  for (auto const component : column)
+                                  {
+                                      append(component);
+                                  }
+                              }
+                          }
+                          else
+                          {
+                              append(entry);
+                          }
+                          return true;
+                      },
+                      value))
+                {
+                    return std::nullopt;
+                }
+            }
+            append(node->outputs().size());
+            for (auto const & [name, port] : node->outputs())
+            {
+                appendText(name);
+                append(port.getId());
+                appendText(port.getTypeIndex().name());
+            }
+        }
+        return identity;
+    }
+
+    void Model::setSnippetProvenance(SnippetProvenance provenance)
+    {
+        m_snippetGraphIdentity =
+          provenance.spans.empty() ? std::nullopt : captureSnippetGraphIdentity();
+        m_snippetProvenance = std::move(provenance);
+    }
+
+    bool Model::hasCurrentSnippetProvenance() const
+    {
+        return m_snippetGraphIdentity && m_snippetGraphIdentity == captureSnippetGraphIdentity();
+    }
+
     void Model::clear()
     {
         // Clear all nodes and registries
@@ -1473,6 +1571,8 @@ namespace gladius::nodes
         m_lastParameterId = 0;
         m_maxOutPortId = 9999;
         m_lastId = 1;
+        m_snippetProvenance = {};
+        m_snippetGraphIdentity.reset();
 
         // Reset graph
         m_graph = graph::AdjacencyListDirectedGraph(0);

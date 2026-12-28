@@ -1262,6 +1262,108 @@ namespace gladius::design::tests
         EXPECT_EQ(res.value("choice", ""), "Option B");
     }
 
+    TEST(SurfaceInspectionTools, HeadlessSphere_ReturnsInstanceTargetsAndOpposingSurface)
+    {
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document doc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&doc).success);
+        ToolHarness harness;
+        harness.ctx.document = &doc;
+        registerDesignTools(harness.registry, harness.ctx, design::DesignToolSurface::GeometryOnly);
+        std::string const snippet =
+          "// Function: main (ID: 3)\n"
+          "(vec3 color, float shape) main_3(vec3 pos) {\n"
+          "  color = vec3(0.5, 0.5, 0.5);\n"
+          "  /* Original radius;\n"
+          "     units: millimetres. */\n"
+          "  shape = length(pos)\n"
+          "    - 5.0;\n"
+          "}\n";
+        auto const compiled =
+          harness.executor.executeSync("set_program_snippet", {{"snippet", snippet}}, harness.cancellation);
+        ASSERT_TRUE(compiled.value("success", false)) << compiled.dump();
+
+        auto const surface = harness.executor.executeSync(
+          "inspect_surface_point", {{"x", 5}, {"y", 0}, {"z", 0}}, harness.cancellation);
+        auto const thickness = harness.executor.executeSync(
+          "measure_wall_thickness", {{"x", 5}, {"y", 0}, {"z", 0}, {"min_thickness_threshold", 11}},
+          harness.cancellation);
+
+        ASSERT_TRUE(surface.value("success", false)) << surface.dump();
+        EXPECT_EQ(surface.at("normal"), nlohmann::json::array({1.f, 0.f, 0.f}));
+        EXPECT_TRUE(std::ranges::any_of(surface.at("contributions"), [](nlohmann::json const & item)
+        {
+            auto const source = item.find("authored_source");
+            return item.at("model_resource_id") == 3 && !item.at("call_stack").empty() &&
+                   item.contains("call_sites") && !item.at("call_sites").empty() &&
+                   item.at("call_sites").back().at("node_id") == item.at("call_stack").back() &&
+                   item.contains("dsl_line_start") && source != item.end() &&
+                   source->at("kind") == "program_snippet" && source->at("line_start") == 6 &&
+                   source->at("line_end") == 7 && source->at("symbol") == "shape" &&
+                   source->at("excerpt") == "shape = length(pos)\n    - 5.0;";
+        })) << surface.dump();
+        ASSERT_TRUE(surface.contains("authored_expressions")) << surface.dump();
+        auto const & expressions = surface.at("authored_expressions");
+        ASSERT_EQ(expressions.size(), 1u) << expressions.dump();
+        EXPECT_EQ(expressions.front().at("source").at("symbol"), "shape");
+        EXPECT_GE(expressions.front().at("node_ids").size(), 2u);
+        ASSERT_TRUE(thickness.value("success", false)) << thickness.dump();
+        EXPECT_NEAR(thickness.at("thickness_mm").get<float>(), 10.f * std::cos(0.2617994f), 0.01f);
+        EXPECT_EQ(thickness.at("below_threshold"), true);
+        EXPECT_FALSE(thickness.at("back").at("contributions").empty());
+    }
+
+    TEST(SurfaceInspectionTools, RepeatedAuthoredCalls_ReportSeparateCallSiteSources)
+    {
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document doc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&doc).success);
+        ToolHarness harness;
+        harness.ctx.document = &doc;
+        registerDesignTools(harness.registry, harness.ctx, design::DesignToolSurface::GeometryOnly);
+        std::string const snippet =
+          "// Function: sphere (ID: 4)\n"
+          "float sphere_4(vec3 pos) {\n"
+          "  return length(pos) - 5.0;\n"
+          "}\n"
+          "// Function: main (ID: 3)\n"
+          "(vec3 color, float shape) main_3(vec3 pos) {\n"
+          "  float left = sphere_4(pos - vec3(3.0, 0.0, 0.0));\n"
+          "  float right = sphere_4(pos + vec3(3.0, 0.0, 0.0));\n"
+          "  color = vec3(0.5, 0.5, 0.5);\n"
+          "  shape = min(left, right);\n"
+          "}\n";
+        auto const compiled =
+          harness.executor.executeSync("set_program_snippet", {{"snippet", snippet}}, harness.cancellation);
+        ASSERT_TRUE(compiled.value("success", false)) << compiled.dump();
+        auto const surface = harness.executor.executeSync(
+          "inspect_surface_point", {{"x", 0}, {"y", 4}, {"z", 0}}, harness.cancellation);
+        ASSERT_TRUE(surface.value("success", false)) << surface.dump();
+        ASSERT_TRUE(surface.contains("authored_expressions")) << surface.dump();
+
+        auto const hasCallSource = [&](std::size_t const line, std::string_view const symbol)
+        {
+            return std::ranges::any_of(surface.at("contributions"), [&](nlohmann::json const & item)
+            {
+                if (item.at("model_resource_id") != 4 || !item.contains("authored_source") ||
+                    !item.contains("call_sites") || item.at("call_sites").empty())
+                {
+                    return false;
+                }
+                auto const & site = item.at("call_sites").back();
+                return site.at("model_resource_id") == 3 && site.contains("authored_source") &&
+                       site.at("authored_source").at("line_start") == line &&
+                       site.at("authored_source").at("symbol") == symbol;
+            });
+        };
+        EXPECT_TRUE(hasCallSource(7, "left")) << surface.dump();
+        EXPECT_TRUE(hasCallSource(8, "right")) << surface.dump();
+        EXPECT_EQ(std::ranges::count_if(surface.at("authored_expressions"), [](nlohmann::json const & group)
+        {
+            return group.at("model_resource_id") == 4 && group.at("source").at("line_start") == 3;
+        }), 2);
+    }
+
     TEST(SetProgramSnippet_IdenticalRepeat, ReturnsUnchangedAndRevision)
     {
         // Arrange

@@ -3,6 +3,7 @@
 /// @see SpatialMeshResource.h
 
 #include "SpatialMeshResource.h"
+#include "MeshNanoVdbSnapshot.h"
 #include "MeshVoxelGrid.h"
 #include "Profiling.h"
 #if defined(GLADIUS_ENABLE_OPENVDB)
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <fmt/format.h>
 #include <limits>
+#include <stdexcept>
 
 namespace gladius
 {
@@ -72,6 +74,107 @@ namespace gladius
         {
             return static_cast<double>(bytes) / static_cast<double>(MEBIBYTE);
         }
+
+        /// Host mirror of mesh_sdf.cl::buildMeshFwnAggregates.
+        /// The OpenCL kernel evaluates each node from its contiguous subtree range,
+        /// so do not merge child aggregates here.
+        void computeGpuLayoutFwnAggregates(SpatialMeshData const & data,
+                                            std::vector<float> & aggregates)
+        {
+            aggregates.assign(data.nodes.size() * 8u, 0.f);
+            for (std::size_t nodeIndex = 0; nodeIndex < data.nodes.size(); ++nodeIndex)
+            {
+                auto const & node = data.nodes[nodeIndex];
+                auto const primStart = node.primStart;
+                auto const primCount = node.primCount;
+                auto const primEnd = primStart + primCount;
+                if (primStart < 0 || primCount <= 0 ||
+                    static_cast<std::size_t>(primStart) >= data.triangles.size() ||
+                    static_cast<std::size_t>(primEnd) > data.triangles.size())
+                {
+                    continue;
+                }
+                float weightedNormalX{};
+                float weightedNormalY{};
+                float weightedNormalZ{};
+                float areaCentroidX{};
+                float areaCentroidY{};
+                float areaCentroidZ{};
+                float totalArea{};
+                for (int i = primStart; i < primEnd; ++i)
+                {
+                    auto const & tri = data.triangles[static_cast<std::size_t>(i)];
+                    auto const ex = tri.v1.x - tri.v0.x;
+                    auto const ey = tri.v1.y - tri.v0.y;
+                    auto const ez = tri.v1.z - tri.v0.z;
+                    auto const fx = tri.v2.x - tri.v0.x;
+                    auto const fy = tri.v2.y - tri.v0.y;
+                    auto const fz = tri.v2.z - tri.v0.z;
+                    auto const cx = ey * fz - ez * fy;
+                    auto const cy = ez * fx - ex * fz;
+                    auto const cz = ex * fy - ey * fx;
+                    auto const area = 0.5f * std::sqrt(cx * cx + cy * cy + cz * cz);
+                    auto const doubledArea = 2.f * area;
+                    weightedNormalX += doubledArea * tri.faceNormal.x;
+                    weightedNormalY += doubledArea * tri.faceNormal.y;
+                    weightedNormalZ += doubledArea * tri.faceNormal.z;
+                    auto const centroidX = (tri.v0.x + tri.v1.x + tri.v2.x) * (1.f / 3.f);
+                    auto const centroidY = (tri.v0.y + tri.v1.y + tri.v2.y) * (1.f / 3.f);
+                    auto const centroidZ = (tri.v0.z + tri.v1.z + tri.v2.z) * (1.f / 3.f);
+                    areaCentroidX += area * centroidX;
+                    areaCentroidY += area * centroidY;
+                    areaCentroidZ += area * centroidZ;
+                    totalArea += area;
+                }
+                float radius{};
+                if (totalArea > 0.f)
+                {
+                    auto const centroidX = areaCentroidX / totalArea;
+                    auto const centroidY = areaCentroidY / totalArea;
+                    auto const centroidZ = areaCentroidZ / totalArea;
+                    float radiusSq{};
+                    for (int i = primStart; i < primEnd; ++i)
+                    {
+                        auto const & tri = data.triangles[static_cast<std::size_t>(i)];
+                        for (auto const * vertex : {&tri.v0, &tri.v1, &tri.v2})
+                        {
+                            auto const dx = vertex->x - centroidX;
+                            auto const dy = vertex->y - centroidY;
+                            auto const dz = vertex->z - centroidZ;
+                            radiusSq = std::max(radiusSq, dx * dx + dy * dy + dz * dz);
+                        }
+                    }
+                    radius = std::sqrt(radiusSq);
+                }
+                auto const base = nodeIndex * 8u;
+                aggregates[base + 0u] = weightedNormalX;
+                aggregates[base + 1u] = weightedNormalY;
+                aggregates[base + 2u] = weightedNormalZ;
+                aggregates[base + 3u] = radius;
+                aggregates[base + 4u] = areaCentroidX;
+                aggregates[base + 5u] = areaCentroidY;
+                aggregates[base + 6u] = areaCentroidZ;
+                aggregates[base + 7u] = totalArea;
+            }
+        }
+
+#if defined(GLADIUS_ENABLE_OPENVDB)
+        void copyNanoVdbGrid(std::vector<float> const & payload,
+                              std::size_t const start,
+                              std::size_t const count,
+                              nanovdb::GridHandle<> & destination)
+        {
+            if (count == 0u || start + count > payload.size())
+            {
+                destination = nanovdb::GridHandle<>();
+                return;
+            }
+            std::uint64_t const byteSize = static_cast<std::uint64_t>(count) * sizeof(float);
+            nanovdb::HostBuffer buffer = nanovdb::HostBuffer::createFull(byteSize);
+            std::memcpy(buffer.data(), payload.data() + start, byteSize);
+            destination = nanovdb::GridHandle<>(std::move(buffer));
+        }
+#endif
 
         inline std::size_t saturatingByteEstimate(long double const value)
         {
@@ -342,6 +445,7 @@ namespace gladius
 
     void SpatialMeshResource::invalidate()
     {
+        setVoxelGridSnapshot(nullptr);
         m_needsRebuild = true;
         m_needsVoxelGridBuild = true;
         resetSignCacheBuildProgress();
@@ -388,7 +492,8 @@ namespace gladius
             // through the NanoVDB path even after the method switch. Force a rebuild to remove it.
             bool const hasNanoVdbCompanion = (m_nanovdbGridOffset != 0u);
             bool const newMethodNeedsNanoVdb = (normalizedNewMethod == MeshSdfMethod::NanoVDB);
-            if (hasNanoVdbCompanion && !newMethodNeedsNanoVdb)
+            if ((hasNanoVdbCompanion && !newMethodNeedsNanoVdb) ||
+                (m_voxelCount != 0u && normalizedNewMethod != MeshSdfMethod::VoxelAccelerated))
             {
                 return false;
             }
@@ -517,13 +622,93 @@ namespace gladius
     static constexpr size_t kSignCacheBetaIndex = kSignCacheResolutionIndex + kSignCacheResolutionSlot;     // 32
     static constexpr size_t kNanoVdbOffsetIndex = kSignCacheBetaIndex + kSignCacheBetaSlot;                 // 33
 
-    void SpatialMeshResource::resetSignCacheBuildProgress() noexcept
+    void SpatialMeshResource::resetSignCacheBuildProgress()
     {
         m_needsSignCacheBuild = true;
         m_signCacheNextWord = 0;
+        std::lock_guard const lock{m_fwnSnapshotMutex};
+        if (m_fwnSnapshot && m_fwnSnapshot->signCacheReady)
+        {
+            auto snapshot = std::make_shared<MeshFwnSnapshot>(*m_fwnSnapshot);
+            snapshot->signCacheReady = false;
+            snapshot->signCacheWords.clear();
+            m_fwnSnapshot = std::move(snapshot);
+        }
     }
 
-    void SpatialMeshResource::markSignCacheBuildQueued(MeshSignCacheBuildParams const & params)
+    void SpatialMeshResource::markFwnAggregatesBuilt(std::span<float const> primitiveData)
+    {
+        m_needsFwnAggregateBuild = false;
+        if (m_fwnAggregatesOffset == 0u)
+        {
+            return;
+        }
+        auto snapshot = std::make_shared<MeshFwnSnapshot>();
+        auto const aggregateCount = m_data.nodes.size() * 8u;
+        auto const absoluteStart =
+          static_cast<std::size_t>(m_dataBaseOffset) + m_fwnAggregatesOffset;
+        if (!primitiveData.empty() && absoluteStart + aggregateCount <= primitiveData.size())
+        {
+            snapshot->aggregates.assign(primitiveData.begin() + static_cast<std::ptrdiff_t>(absoluteStart),
+                                         primitiveData.begin() +
+                                           static_cast<std::ptrdiff_t>(absoluteStart + aggregateCount));
+        }
+        else
+        {
+            computeGpuLayoutFwnAggregates(m_data, snapshot->aggregates);
+        }
+        snapshot->signCacheResolution = kSignCacheResolution;
+        snapshot->signCacheBeta = m_evaluationConfig.fwnBeta;
+        snapshot->signCacheReady = false;
+        std::lock_guard const lock{m_fwnSnapshotMutex};
+        m_fwnSnapshot = std::move(snapshot);
+    }
+
+    std::shared_ptr<MeshFwnSnapshot const> SpatialMeshResource::getFwnSnapshot() const
+    {
+        std::lock_guard const lock{m_fwnSnapshotMutex};
+        return m_fwnSnapshot;
+    }
+
+    std::shared_ptr<MeshNanoVdbSnapshot const> SpatialMeshResource::getNanoVdbSnapshot() const
+    {
+        std::lock_guard const lock{m_nanoVdbSnapshotMutex};
+        if (m_nanoVdbSnapshot)
+        {
+            return m_nanoVdbSnapshot;
+        }
+#if defined(GLADIUS_ENABLE_OPENVDB)
+        if (m_nanovdbGridOffset == 0u)
+        {
+            return nullptr;
+        }
+        auto snapshot = std::make_shared<MeshNanoVdbSnapshot>();
+        copyNanoVdbGrid(m_payloadData.data,
+                         m_nanovdbGridOffset,
+                         m_nanovdbNearSdfCount,
+                         snapshot->nearSdf);
+        copyNanoVdbGrid(m_payloadData.data,
+                         m_nanovdbFarFaceIndexStart,
+                         m_nanovdbNearFaceIndexStart > m_nanovdbFarFaceIndexStart
+                           ? m_nanovdbNearFaceIndexStart - m_nanovdbFarFaceIndexStart
+                           : 0u,
+                         snapshot->farFaceIndex);
+        copyNanoVdbGrid(m_payloadData.data,
+                         m_nanovdbNearFaceIndexStart,
+                         m_nanovdbNearFaceIndexCount,
+                         snapshot->nearFaceIndex);
+        snapshot->nearSdfScaling = m_nanovdbNearSdfScaling;
+        snapshot->farFaceIndexScaling = m_nanovdbFarFaceIndexScaling;
+        snapshot->nearFaceIndexScaling = m_nanovdbNearFaceIndexScaling;
+        m_nanoVdbSnapshot = std::move(snapshot);
+        return m_nanoVdbSnapshot;
+#else
+        return nullptr;
+#endif
+    }
+
+    void SpatialMeshResource::markSignCacheBuildQueued(MeshSignCacheBuildParams const & params,
+                                                        std::span<float const> primitiveData)
     {
         if (!m_needsSignCacheBuild || params.signCacheReadyOffset != signCacheReadyHostOffset())
         {
@@ -532,10 +717,40 @@ namespace gladius
 
         int const nextWord = std::max(m_signCacheNextWord, params.baseWord + params.wordsToBuild);
         m_signCacheNextWord = std::min(nextWord, static_cast<int>(kSignCacheWordCount));
-        if (params.completesBuild || m_signCacheNextWord >= static_cast<int>(kSignCacheWordCount))
+        bool const completed =
+          params.completesBuild || m_signCacheNextWord >= static_cast<int>(kSignCacheWordCount);
+        if (completed)
         {
             m_needsSignCacheBuild = false;
             m_signCacheNextWord = 0;
+            if (!primitiveData.empty())
+            {
+                auto const wordCount = static_cast<std::size_t>(params.wordCount);
+                auto const absoluteStart =
+                  static_cast<std::size_t>(m_dataBaseOffset) + m_signCacheDataOffset;
+                if (absoluteStart + wordCount <= primitiveData.size())
+                {
+                    std::lock_guard const lock{m_fwnSnapshotMutex};
+                    auto snapshot = m_fwnSnapshot
+                                       ? std::make_shared<MeshFwnSnapshot>(*m_fwnSnapshot)
+                                       : std::make_shared<MeshFwnSnapshot>();
+                    if (snapshot->aggregates.empty())
+                    {
+                        computeGpuLayoutFwnAggregates(m_data, snapshot->aggregates);
+                    }
+                    snapshot->signCacheWords.resize(wordCount);
+                    for (std::size_t i = 0; i < wordCount; ++i)
+                    {
+                        std::uint32_t word{};
+                        std::memcpy(&word, &primitiveData[absoluteStart + i], sizeof(word));
+                        snapshot->signCacheWords[i] = word;
+                    }
+                    snapshot->signCacheResolution = params.resolution;
+                    snapshot->signCacheBeta = params.fwnBeta;
+                    snapshot->signCacheReady = true;
+                    m_fwnSnapshot = std::move(snapshot);
+                }
+            }
         }
     }
     
@@ -543,6 +758,11 @@ namespace gladius
     {
         ProfileFunction;
         GLADIUS_FWN_PREP_SCOPE_IF("SpatialMeshResource::write FWN payload", usesFastWindingNumber());
+        setVoxelGridSnapshot(nullptr);
+        {
+            std::lock_guard const lock{m_fwnSnapshotMutex};
+            m_fwnSnapshot.reset();
+        }
 
         // Keep the absolute base aligned. Several OpenCL kernels reinterpret float payload data
         // as float2/float4 or structs containing float4 values, and NanoVDB grids require 32-byte
@@ -631,6 +851,44 @@ namespace gladius
         return params;
     }
 
+    void SpatialMeshResource::markVoxelGridBuilt(std::span<float const> const data)
+    {
+        auto const params = getVoxelGridBuildParams();
+        if (!params || !m_needsVoxelGridBuild)
+        {
+            throw std::logic_error("Cannot publish an unrequested mesh voxel grid");
+        }
+
+        auto const headerStart = static_cast<std::size_t>(params->headerStart) +
+                                 kBvhOffsetsOffset + kBvhOffsetsFloats;
+        auto const cellStart = static_cast<std::size_t>(params->voxelDataOffset);
+        auto const cellCount = static_cast<std::size_t>(params->voxelCount);
+        if (headerStart > data.size() || kVoxelHeaderFloats > data.size() - headerStart ||
+            cellStart > data.size() || cellCount > (data.size() - cellStart) / 2u)
+        {
+            throw std::logic_error("Completed mesh voxel grid is outside the primitive buffer");
+        }
+
+        auto const * header = data.data() + headerStart;
+        auto snapshot = std::make_shared<MeshVoxelGridSnapshot>();
+        snapshot->header = {header[0], header[1], header[2], header[3], header[4],
+                            header[5], header[6], header[7], header[8], header[9]};
+        snapshot->cells.reserve(cellCount);
+        for (std::size_t index = 0; index < cellCount; ++index)
+        {
+            auto const offset = cellStart + index * 2u;
+            snapshot->cells.push_back({data[offset], data[offset + 1u]});
+        }
+        setVoxelGridSnapshot(std::move(snapshot));
+        m_needsVoxelGridBuild = false;
+    }
+
+    void SpatialMeshResource::setVoxelGridSnapshot(std::shared_ptr<MeshVoxelGridSnapshot const> snapshot)
+    {
+        std::lock_guard const lock{m_voxelGridMutex};
+        m_voxelGridSnapshot = std::move(snapshot);
+    }
+
     std::optional<MeshFwnAggregateBuildParams> SpatialMeshResource::getFwnAggregateBuildParams() const
     {
         if (m_data.empty() || m_data.nodes.empty() || m_fwnAggregatesOffset == 0u)
@@ -696,6 +954,7 @@ namespace gladius
 
     void SpatialMeshResource::loadImpl()
     {
+        setVoxelGridSnapshot(nullptr);
         ProfileFunction;
 
         if (m_data.empty())
@@ -704,6 +963,14 @@ namespace gladius
         }
 
         m_nanovdbBuildInfo = {};
+        {
+            std::lock_guard const lock{m_fwnSnapshotMutex};
+            m_fwnSnapshot.reset();
+        }
+        {
+            std::lock_guard const lock{m_nanoVdbSnapshotMutex};
+            m_nanoVdbSnapshot.reset();
+        }
 
         auto const normalizedMethod = normalizeMeshSdfMethod(m_evaluationConfig.method);
         bool const requestedNanoVdb = (m_evaluationConfig.method == MeshSdfMethod::NanoVDB);
@@ -991,6 +1258,14 @@ namespace gladius
         // sparse grid. Only the near SDF (i+2) uses the user-configured resolution.
         // Fixed sizes match VdbImporter::writeMesh() which is the proven reference.
         m_nanovdbGridOffset = 0u;
+        m_nanovdbNearSdfCount = 0u;
+        m_nanovdbFarFaceIndexStart = 0u;
+        m_nanovdbFarFaceIndexCount = 0u;
+        m_nanovdbNearFaceIndexStart = 0u;
+        m_nanovdbNearFaceIndexCount = 0u;
+        m_nanovdbNearSdfScaling = 0.f;
+        m_nanovdbFarFaceIndexScaling = 0.f;
+        m_nanovdbNearFaceIndexScaling = 0.f;
         bool const useNanovdb = (normalizedMethod == MeshSdfMethod::NanoVDB);
         if (requestedNanoVdb && !useNanovdb)
         {
@@ -1154,6 +1429,9 @@ namespace gladius
                 PrimitiveMeta sdfVdbCompanion = appendVdbGrid(
                     openvdb::GridBase::Ptr(nearSdfGrid), nearSdfScaling, SDF_VDB);
                 m_nanovdbGridOffset = static_cast<size_t>(sdfVdbCompanion.start);
+                m_nanovdbNearSdfCount =
+                  static_cast<size_t>(sdfVdbCompanion.end - sdfVdbCompanion.start);
+                m_nanovdbNearSdfScaling = sdfVdbCompanion.scaling;
 
                 // -- Companion i+3: SDF_VDB_FACE_INDICES (far face-index, fixed 1mm / 150 voxels) --
                 auto const farFiTransform = openvdb::math::Transform::createLinearTransform(
@@ -1170,6 +1448,10 @@ namespace gladius
                 PrimitiveMeta farFaceIdxCompanion = appendVdbGrid(
                     openvdb::GridBase::Ptr(farFaceIdxGrid), 1.0f / kFarFiVoxelSize_mm,
                     SDF_VDB_FACE_INDICES);
+                m_nanovdbFarFaceIndexStart = static_cast<size_t>(farFaceIdxCompanion.start);
+                m_nanovdbFarFaceIndexCount =
+                  static_cast<size_t>(farFaceIdxCompanion.end - farFaceIdxCompanion.start);
+                m_nanovdbFarFaceIndexScaling = farFaceIdxCompanion.scaling;
 
                 // -- Companion i+4: SDF_VDB_FACE_INDICES (near face-index, fixed 0.2mm / 50 voxels) --
                 auto const nearFiTransform = openvdb::math::Transform::createLinearTransform(
@@ -1186,6 +1468,10 @@ namespace gladius
                 PrimitiveMeta nearFaceIdxCompanion = appendVdbGrid(
                     openvdb::GridBase::Ptr(nearFaceIdxGrid), 1.0f / kNearFiVoxelSize_mm,
                     SDF_VDB_FACE_INDICES);
+                m_nanovdbNearFaceIndexStart = static_cast<size_t>(nearFaceIdxCompanion.start);
+                m_nanovdbNearFaceIndexCount =
+                  static_cast<size_t>(nearFaceIdxCompanion.end - nearFaceIdxCompanion.start);
+                m_nanovdbNearFaceIndexScaling = nearFaceIdxCompanion.scaling;
 
                 m_payloadData.data[m_headerStart + kNanoVdbOffsetIndex] =
                     static_cast<float>(m_nanovdbGridOffset);

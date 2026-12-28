@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 
@@ -197,16 +198,18 @@ namespace gladius
         /// @return Vector of build parameters for resources that need sign-cache builds
         [[nodiscard]] std::vector<MeshSignCacheBuildParams> collectSignCacheBuildParams() const;
         
-        /// Mark all SpatialMeshResource instances as having their voxel grids built
-        void markVoxelGridsBuilt();
+        /// Publish the completed mesh voxel grids from the host primitive buffer.
+        void markVoxelGridsBuilt(std::span<float const> primitiveData);
 
         /// Mark SpatialMeshResource FWN aggregates as built for successfully queued builds
         void markFwnAggregatesBuilt(std::vector<MeshFwnAggregateBuildParams> const & buildParams,
-                                    size_t builtCount);
+                                    size_t builtCount,
+                                    std::span<float const> primitiveData = {});
 
         /// Advance SpatialMeshResource sign-cache progress for successfully queued build steps
         void markSignCacheBuildProgress(std::vector<MeshSignCacheBuildParams> const & buildParams,
-                                        size_t queuedCount);
+                                        size_t queuedCount,
+                                        std::span<float const> primitiveData = {});
 
       private:
         void increaseImageNumber();

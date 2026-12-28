@@ -16,6 +16,7 @@ namespace gladius
     {
         std::string displayName;
         nodes::ResourceId resourceId{0};
+        std::size_t bodyStartLine{};
         std::string body;
         std::vector<FunctionArgument> args;
         std::vector<FunctionOutput> outputs;
