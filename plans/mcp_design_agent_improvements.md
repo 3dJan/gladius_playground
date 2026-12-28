@@ -12,7 +12,7 @@ L-PBF constraints ([`gladius/examples/implicit/implicit_air_am4.3mf`](../gladius
 The session used the installed MCP server (1.2.16) for modeling and a local `x64-release-debug` build for rendering.
 Items marked *(source)* were confirmed by reading the current code, the others were only observed.
 
-See also [MCP Snippet Tool Improvements](../docs/mcp_snippet_tool_improvements.md).
+See also [MCP Snippet Tool Improvements]](mcp_snippet_tool_improvements.md).
 
 ## Helper scripts the session wrote
 

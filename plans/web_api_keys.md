@@ -1,6 +1,11 @@
 
 I’d give the coding agent a fairly opinionated prompt so it doesn’t drift into implementing its own vault. The key architectural constraint is: Gladius Web itself must never persist the API key.
 
+> **Origin prompt, not documentation.** This is the brief handed to a coding agent that
+> produced the current design. See [Are my API keys stored?](../docs/web-api-credentials.md)
+> (user) and [Credential model in the web build](../docs/architecture/web-api-credentials-model.md)
+> (developer).
+
 # Implement password-manager-assisted API key handling for Gladius Web
 
 Gladius has an integrated Design Agent which can use different API providers.

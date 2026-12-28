@@ -1,4 +1,7 @@
 # MCP Tool Set Improvements - Implementation Summary
+> **Session write-up, not user documentation.** A past-tense record of one round of tool-description
+> changes, superseded by [Using the Gladius MCP server](../docs/mcp-server.md).
+
 
 ## Changes Made
 
@@ -107,7 +110,7 @@ AI: I see 4 workflow phases. Let me start:
    - Added workflow guidance to `get_status`
    - Emphasized template.3mf advantages
 
-2. **`documentation/manuals/MCP_TOOL_IMPROVEMENTS.md`**:
+2. **`plans/mcp_tool_set_improvements.md`**:
    - Complete analysis and recommendations
    - Tool categorization strategy
    - Benefits for AI agents
