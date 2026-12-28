@@ -4,6 +4,51 @@
 
 ### Features
 
+- **Desktop Design Agent surface comments**: In Preview, enable **Pick / Comment**, hover to
+  preview the contributing graph nodes, and click a surface to pin it. Stage the comment in the
+  Design Agent composer, use **Preview Cross-section** to review the image, then send explicitly.
+  The context includes the hit point,
+  graph instances, and generated snippet locations where available. A cross-section image is
+  included when the selected model accepts images and reference images are allowed in privacy
+  settings. Picks require a settled, unclipped preview of a supported implicit graph.
+  For matching graphs authored from snippets, the context groups contributing nodes by original
+  statement and function instance, and includes the call site's location when it is available.
+  With a surface pinned, hover over a node's type label in the graph to inspect its evaluated
+  inputs, outputs, and shape sensitivities for each shown function instance.
+  Open **Coordinate Probe** on the Graph tab to inspect a point in world millimetres and
+  read the translucency channel when the graph provides it.
+  Developers with OpenCL and WebGPU available can run **Run Surface Inspection GPU Parity** to
+  compare CPU fields and normals with both render backends on sphere, scalar/vector math, dense
+  RGBA image, beam BVH, pure-BVH, voxel-accelerated, fast-winding and NanoVDB mesh fixtures.
+  With OpenVDB enabled, it also compares sparse VDB images, voxel-accelerated beam lattices and
+  NanoVDB meshes against OpenCL, including a genuine preflight-rejected NanoVDB fallback.
+  The task checks trigonometric, inverse trigonometric, hyperbolic, exponential and logarithmic
+  functions, powers, fractional math, selection, interpolation, modulo operations, and matrix
+  arithmetic on both backends, plus inverse transforms on OpenCL.
+  Mesh inspection uses WebGPU's mesh BVH or OpenCL's **PureBVH**, **VoxelAccelerated**,
+  **FastWindingNumber** and **NanoVDB** methods. OpenCL voxel inspection uses the renderer's
+  prepared grid and does not report a normal at voxel boundaries. OpenCL fast-winding inspection
+  mirrors the renderer's far-field shortcut and winding sign and uses the sign cache only after it
+  is ready. NanoVDB inspection mirrors the renderer's near/far face-index dispatch and follows the
+  renderer's BVH fallback when NanoVDB is preflight-rejected or fails to build.
+  OpenCL inspection supports nonsingular `Inverse` inputs; the WebGPU renderer does not support
+  the node. [The signature and backend contract](docs/design_agent_surface_inspection.md)
+  documents accepted signatures, intentional backend differences and test evidence.
+  On Linux, [the GDB allocation check](gladius/tests/check_surface_allocations.gdb) detects
+  heap allocations during valid prepared evaluation, including dense and sparse image, beam,
+  BVH, voxel, fast-winding and NanoVDB paths. The **Run Surface Inspection Allocation Check**
+  task runs the selected prepared evaluator tests. From the built unit-test directory, run:
+  ```sh
+  GLIBC_TUNABLES=glibc.rtld.optional_static_tls=32768 \
+    gdb --batch -nx -x "$(git rev-parse --show-toplevel)/gladius/tests/check_surface_allocations.gdb" \
+    --args ./gladius_test \
+    '--gtest_filter=InstrumentedCpuVisitor.EvaluateInstrumented_RepeatedFunction_SeparatesInstances:InstrumentedCpuVisitor.EvaluateTrace_DenseImageStack_UsesDetachedRGBAAndAlphaGradient:InstrumentedCpuVisitor.EvaluateAcceptedSignatureMatrix_MatchesExpectedValues:InstrumentedCpuVisitor.EvaluateTrace_MeshSnapshotPreservesSignedAndUnsignedDistance:InstrumentedCpuVisitor.EvaluateTrace_MeshFastWindingNumberUsesPreparedSnapshot:InstrumentedCpuVisitor.EvaluateTrace_MeshNanoVdbUsesPreparedSnapshot:InstrumentedCpuVisitor.EvaluateTrace_VdbImageUsesDetachedGridAndTrilinearPartials:InstrumentedCpuVisitor.EvaluateTrace_BeamLatticeUsesDetachedCapsTaperAndBalls'
+  ```
+  `inspect_surface_point` and `measure_wall_thickness` inspect the current preview in millimetres;
+  the thickness tool reports the nearest measured exit along the inward normal and nearby
+  directions, not the model's global minimum.
+  `scan_wall_thickness` samples a bounded grid and reports its coverage and thinnest measured
+  points; it cannot certify unsampled areas.
 - **Design Agent vision capability discovery**: when a provider's model-list protocol omits vision
   modalities, Gladius tries the alternate supported listing protocol and matches the result back to
   the configured model ID. Manual vision overrides survive model refreshes; if neither protocol
