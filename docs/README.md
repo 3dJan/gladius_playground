@@ -57,6 +57,8 @@ automatically — the first pass is slow.
 - [Graph to OpenCL compilation](architecture/graph_to_opencl.md)
 - [Model update pipeline](architecture/model_update_pipeline.md)
 - [GPU access coordination](architecture/gpu_access_coordination.md)
+- [Design Agent surface inspection](design_agent_surface_inspection.md) — evaluator signatures and
+  the CPU/GPU comparison contract behind the thickness and probe tools
 - [Rendering workflow](../gladius/docs/architecture/rendering_workflow.md)
 - Implementation notes that live beside the code:
   [async bounding box](../gladius/ASYNC_BBOX_IMPLEMENTATION.md),
