@@ -1,7 +1,22 @@
 # Building the WebGPU browser target
 
+> New here? [Getting started](getting-started.md) covers running a released build; the browser target is built from source.
+
 The browser target is an additional Emscripten build. The native desktop and
 native `linux-webgpu-releaseWithDebug` targets are unchanged.
+
+## Quick build
+
+Install and activate Emscripten, then run the following from the repository root:
+
+```bash
+source ~/emsdk/emsdk_env.sh
+cd gladius
+cmake --preset web-release
+cmake --build --preset web-release
+```
+
+Open `out/build/web-release/web/gladius.html` in a WebGPU-capable browser. The output is a self-contained development page; serving it over HTTP is recommended for deployment. The first vcpkg build can take several minutes. See the sections below for dependency details and browser limitations.
 
 ## Prerequisites
 

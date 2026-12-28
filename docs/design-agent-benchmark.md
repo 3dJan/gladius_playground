@@ -16,7 +16,7 @@ quality, and no way to tell whether the model that came out was correct.
 | `sphere_gyroid` | boolean + lattice | Create a sphere with a 5 mm radius intersected with a gyroid structure | each axis span 8–12 mm, volume 10–523 mm³, ≥500 triangles, fill fraction 0.01–0.46 |
 | `lego_brick_3x4` | dimensional parametric | Create a 3×4 LEGO compatible brick | spans 7–14 / 20–28 / 28–36 mm, volume 1000–9000 mm³, ≥500 triangles, fill fraction 0.20–0.75 |
 
-Task table: [`tests/unittests/agentBench/AgentBenchTask.h`](../tests/unittests/agentBench/AgentBenchTask.h).
+Task table: [`tests/unittests/agentBench/AgentBenchTask.h`](../gladius/tests/unittests/agentBench/AgentBenchTask.h).
 
 Span gates are **order-independent**: the three measured spans and the three accepted ranges are each
 sorted ascending before they are paired (`min_span_mm`, `mid_span_mm`, `max_span_mm`), so the agent may
@@ -138,7 +138,7 @@ trace is opt-in — see [Profiling and bottleneck analysis](#profiling-and-bottl
 
 ## Metrics
 
-Per run ([`results.json`](../tests/unittests/agentBench/AgentBenchReport.h)):
+Per run ([`results.json`](../gladius/tests/unittests/agentBench/AgentBenchReport.h)):
 
 * `modelTurns`, `toolCalls`, `toolFailures`, `unknownToolCalls`, `providerFailures`,
   `truncatedTurns`, `emptyTurns`
@@ -254,7 +254,7 @@ tokens, which is why the comparer gates pass counts first.
 ## Profiling and bottleneck analysis
 
 `results.json` says *how much* a run cost. The trace says *where it went*, which is what makes the
-harness optimizable. One recorder lives in the product ([`src/agent/trace/AgentTrace.h`](../src/agent/trace/AgentTrace.h))
+harness optimizable. One recorder lives in the product ([`src/agent/trace/AgentTrace.h`](../gladius/src/agent/trace/AgentTrace.h))
 so an interactive session and a benchmark run produce the same records.
 
 ### Records

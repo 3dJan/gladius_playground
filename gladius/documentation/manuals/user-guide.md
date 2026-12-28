@@ -23,7 +23,11 @@ Gladius is a cutting-edge tool for creating 3D models using **implicit geometrie
 - **Implicit Modeling**: Define shapes with mathematical precision.
 - **3MF Support**: Native compatibility with the 3MF format, including volumetric and implicit extensions.
 - **Node-Based Workflow**: Intuitive graph-based interface for creating and combining functions.
-- **Real-Time Feedback**: GPU-accelerated rendering for instant visualization.
+- **GPU-Accelerated Feedback**: preview the result while you edit the function graph.
+
+### Quick start
+
+If you are installing Gladius for the first time, see [Getting started](../../../docs/getting-started.md) for the Windows, Linux, and WebGPU browser paths. The desktop release requires OpenCL and OpenGL; the browser target is experimental and has a reduced feature set.
 
 ---
 
@@ -201,12 +205,12 @@ graph TD
 ### Example 1: Box with Gyroid Lattice
 
 1. **Create a Box Function**:
-   - Use the Expression Dialog to define a box SDF: `length(max(abs(position) - boxSize, 0.0))`
+   - Use the Expression Dialog to define a box SDF: `max(abs(pos.x) - boxSize.x, max(abs(pos.y) - boxSize.y, abs(pos.z) - boxSize.z))`
    - Where `boxSize` is a vector defining half-dimensions (e.g., `[1.0, 1.0, 1.0]` for a 2×2×2 box)
    - Alternative: Use math nodes to build the same function step by step
 
 2. **Create a Gyroid Function**:
-   - Use the Expression Dialog: `sin(x)cos(y) + sin(y)cos(z) + sin(z)cos(x)`.
+   - Use the Expression Dialog: `sin(x)*cos(y) + sin(y)*cos(z) + sin(z)*cos(x)`.
 
 3. **Combine Functions**:
    - Use a **Min** node to create a union (combining shapes with distance functions)
@@ -358,7 +362,7 @@ single check can be switched back on without entering new numbers.
    - Refer to template.3mf for examples of smooth transition implementations.
 
 3. **What file formats are supported?**
-   - Gladius supports 3MF natively and can import/export STL and OBJ.
+   - Gladius imports and exports 3MF with volumetric and implicit data, exports STL meshes, and supports SVG/CLI contour export. OpenVDB support depends on the desktop build; the browser build has a reduced feature set.
 
 ---
 

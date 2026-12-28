@@ -1,103 +1,156 @@
-# Gladius
+<p align="center">
+  <img src="docs/img/hero.jpg" alt="Gladius running in a WebGPU browser: a gyroid lattice sphere preview next to the Design Agent panel" width="1200">
+</p>
 
+<h1 align="center">Gladius</h1>
 
-[![Latest Release][def]](https://github.com/3MFConsortium/gladius/releases/latest) is available for download.
+<p align="center">
+  <strong>Design with functions, not polygons.</strong><br>
+  An open-source authoring environment for the <strong>3MF Volumetric and Implicit extensions</strong> —<br>
+  signed distance fields, lattices and volumetric colour, edited as a visible function graph and rendered on the GPU.
+</p>
 
-<div align="center">
-  <a href="https://github.com/3MFConsortium/gladius/releases/latest">
-    <img src="https://img.shields.io/badge/Get%20it%20now%21-blue?style=for-the-badge" alt="Get it now!">
-  </a>
-</div>
+<p align="center">
+  <a href="https://github.com/3MFConsortium/gladius/releases/latest">Download</a> ·
+  <a href="docs/getting-started.md">Getting started</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="docs/building-linux.md">Build</a> ·
+  <a href="release_notes.md">Release notes</a>
+</p>
 
-# 
-![Screencast of gladius](gladius/documentation/img/gladius_animation.gif "3mf with volumetric extension")
+---
 
-Gladius is a developement tool used as a playground for the Volumetric Extension of the 3MF file format. It is designed to be a base for processing implicit geometries, especially 3mf files with the volumetric extension, including the implicit namespace. See <https://github.com/3MFConsortium/spec_volumetric> for more information about the volumetric extension.
+Most CAD tools store a shape as a mesh. Gladius keeps the **definition** of the shape: a
+function that returns geometry (and colour) at any point in space. Nothing becomes triangles
+until you export it. That makes hollow lattices, graded porosity, smooth blends and
+field-driven colour ordinary edits instead of cleanup jobs — and it is exactly the data the
+3MF Volumetric and Implicit extensions describe, so the file you save stays a model rather
+than a mesh dump.
 
-Gladius can be uses as a library or as a standalone application. It offers a graphical programming interface for designing parts and a rendering engine for visualizing the results. The software is written in C++ and uses OpenCL for the computations. The rendering is done with OpenGL. The software is designed to be easily extensible and can be used as a base for other applications that need to process implicit geometries.
+**What Gladius is:** a desktop application and a C++ library for authoring, previewing and
+exporting implicit 3MF models — node graph, expression editor, GPU raymarched preview, and an
+MCP server a coding agent can drive.
 
-Note: The software is still in an early stage and might contain bugs. The software is provided as is and without any warranty. Use at your own risk.
+**What Gladius is not (yet):** a general mesh modeller, a slicer, or a finished commercial
+product. It is under active development, provided as-is, and rough at the edges.
 
+## Start here
 
+| You want to… | Go to |
+| --- | --- |
+| **Run Gladius** — install a release, make a first model | [Getting started](docs/getting-started.md) |
+| **Understand the model** — functions, level sets, build items | [Core concepts](docs/concepts.md) |
+| **Learn the interface** — panels, preview, graph, slices | [Interface tour](docs/ui-tour.md) |
+| **Get geometry out** — 3MF, STL, contours | [Formats and export](docs/formats-and-export.md) |
+| **Build from source** — Linux, Windows, browser | [Build guides](docs/README.md#build-from-source) |
+| **Contribute code** — layout, tasks, tests | [Developer onboarding](docs/developer_onboarding.md) |
 
+## What you can do with it
 
-# Features
+<p align="center">
+  <img src="docs/img/graph.jpg" alt="The Gladius model editor: the function graph of a gyroid sphere with its inputs, function calls and outputs" width="620">
+  <img src="docs/img/preview.jpg" alt="A gyroid lattice sphere rendered by Gladius in a maximised preview" width="620">
+</p>
 
-- Import and export of 3mf files with volumetric extension
-- Edit function graphs
-- Create custom functions
-- Visualize 3mf files with volumetric extension
-- Generate contours
+| Area | What is there today |
+| --- | --- |
+| **Modeling** | Node graph and text expression editor for functions, primitives, CSG blending, transforms, reusable library functions |
+| **Lattices and fields** | Gyroid and other triply-periodic surfaces, repetition patterns, graded wall thickness, signed-distance and level-set workflows |
+| **Volumetric data** | Colour and material properties defined as fields, not per-vertex attributes — see the [3MF Volumetric Extension reference](gladius/documentation/manuals/3MF%20Volumetric%20Extension.md) |
+| **Preview** | GPU raymarched 3D preview with progressive refinement, slice and contour inspection, perspective and orthographic views |
+| **Export** | 3MF round-trip with implicit and volumetric data, STL meshing (manifold dual contouring), contour exports; OpenVDB where enabled |
+| **Automation** | C++ library core, headless mode, and an MCP server that lets an agent build and evaluate models — [Design Agent](docs/design-agent.md) and [MCP server setup](docs/mcp-server.md) |
+| **Devices** | Desktop app for Windows and Linux, plus a WebGPU/WASM build that runs in the browser, phones included (see [compact / mobile layout](docs/building-web.md#compact--mobile-layout)) |
 
-### Import
+<p align="center">
+  <img src="docs/img/compact.jpg" alt="Gladius in the compact layout on a small screen, the Design Agent workflow panel filling the main space" width="480">
+</p>
 
-- 3mf with volumetric extension (as graph using the implicit namespace or using Image3D)
+## Install and run
 
-### Export
+### Windows 10/11, x64
 
-- 3mf with volumetric extension
-- openvdb
-- stl
-- svg (contours)
-- cli (contours)
+Download the `.msi` from the [latest release](https://github.com/3MFConsortium/gladius/releases/latest),
+run it, then start **Gladius** from the Start menu and choose **New Project**.
 
-# API
+### Linux (Ubuntu / Debian, x64)
 
-It offers API bindings for C#, C++ and Python, but additionally bindings could be generated for other languages supported by the Automatic Component Toolkit (<https://github.com/Autodesk/AutomaticComponentToolkit>). The API offers methods for extracting contours and generating meshs and is suited for integation in slicers or other 3D printing software.
+```bash
+sudo apt install ./gladius-<version>-linux-x64.deb
+gladius
+```
 
-# User Interface
+Packages are on the [latest release](https://github.com/3MFConsortium/gladius/releases/latest)
+page. A desktop build needs an **OpenCL 1.2** runtime: your GPU driver, or a CPU runtime such
+as POCL for testing. The [Linux guide](docs/building-linux.md#2-choose-and-install-an-opencl-runtime)
+lists the options and how to check them with `clinfo`.
 
-The UI is based on the ImGUI library and offers a graphical programming interface for designing parts. The UI is still in an early stage and might be extended in the future.
+### Browser (experimental)
 
-![Screenshot of Gladius](gladius/documentation/img/gladius_screenshot.jpg "Screenshot of Gladius")
-*Design of a filament spool holder in Gladius.*
+There is no hosted demo to click yet — the browser build is built from source:
 
-# System Requirements
+```bash
+git clone --recurse-submodules https://github.com/3MFConsortium/gladius.git
+cd gladius
+source ~/emsdk/emsdk_env.sh
+cmake --preset web-release
+cmake --build --preset web-release
+# open out/build/web-release/web/gladius.html in a WebGPU-capable browser
+```
 
-Gladius is designed to run on Windows and Linux, but might run on other platforms as well. The software is tested on Windows 10, 11 and Debian 12 Bookworm. The software requires a OpenCL 1.2 capable GPU and OpenGL for the UI. The software is designed to run on modern hardware and might not work on older systems or systems with outdated drivers or virtual machines with limited GPU support.
+See [Building the WebGPU browser target](docs/building-web.md) for the limitations that come
+with running in a browser.
 
-# Getting Started
+### Platform support, honestly
 
-1. Installation process
-    See Build and Test
-2. Software dependencies
-    Gladius needs OpenCL. To be able to build you will propably need to install an OpenCL SDK that is usally provided by GPU vendors. To run the software installing the OpenCL runtime for your GPU should be sufficent. Some vendors (e.g AMD) already include it in the display driver packages. If the target system does not have an OpenCL 1.2 capable GPU you can also install a OpenCL CPU runtime like the one from Intel
-    Intel: <https://software.intel.com/en-us/articles/opencl-drivers>
-    AMD: <https://rocm.github.io/index.html>
-    NVidia: <https://developer.NVidia.com/cuda-toolkit>
+| Platform | Status | Notes |
+| --- | --- | --- |
+| Windows 10/11 x64 | **Released** `.msi` | OpenCL + OpenGL desktop build |
+| Ubuntu / Debian x64 | **Released** `.deb` | OpenCL + OpenGL desktop build |
+| WebGPU browsers | **Experimental**, built from source | Reduced feature set, session-local files |
+| Linux ARM64 | Cross-build preset only | Needs a matching target sysroot |
+| macOS | **Not a release platform** | A native WebGPU build is used for development; no supported package |
 
-# Build
+## Build from source
 
-> Binary packages are also available: [![Latest Release][def]](https://github.com/3MFConsortium/gladius/releases/latest)
+Clone with submodules, pick the preset for your platform, and let vcpkg fetch dependencies:
 
-Step-by-step build instructions are in the platform-specific guides:
+```bash
+git clone --recurse-submodules https://github.com/3MFConsortium/gladius.git
+cd gladius
+cmake --preset linux-releaseWithDebug        # or: web-release, x64-release-debug on Windows
+cmake --build --preset linux-releaseWithDebug
+```
 
-- **[Building on Linux](docs/building-linux.md)** — Debian/Ubuntu, Fedora; Clang + Ninja; vcpkg; OpenCL runtime options including Rusticl and POCL
-- **[Building on Windows](docs/building-windows.md)** — Visual Studio 2022 (MSVC v143); Ninja; vcpkg; OpenCL SDK
+| Platform | Toolchain | Guide |
+| --- | --- | --- |
+| Linux | Clang + Ninja + vcpkg, OpenCL runtime | [Building on Linux](docs/building-linux.md) |
+| Windows | Visual Studio 2022 (MSVC v143) + Ninja + vcpkg | [Building on Windows](docs/building-windows.md) |
+| Browser | Emscripten SDK + vcpkg | [Building for the web](docs/building-web.md) |
+| Linux ARM64 | Cross-toolchain + target sysroot | [Linux ARM64 notes](docs/building-linux-arm64.md) |
 
-> macOS is not supported — OpenCL is deprecated and non-functional on current macOS releases.
+In VS Code, **Build ALL (active preset)** and **Run Gladius Tests** do all of this with one
+keystroke. The first vcpkg dependency pass is slow; the guides cover binary caching, IDE setup
+and the usual failures.
 
-Both guides cover:
-- OS-level package installation
-- OpenCL runtime selection (GPU vendor drivers, Mesa Rusticl, POCL)
-- vcpkg setup
-- CMake configure and build
-- IDE setup (VS Code and, on Windows, Visual Studio)
-- Troubleshooting common problems
+## Known limitations
 
-# Troubleshooting and Known Issues
+Gladius is provided as-is and will bite occasionally.
 
-## Windows — GPU hangs (TDR)
+- Complex desktop compute jobs can trip the Windows display-driver (TDR) timeout — see
+  [troubleshooting](docs/building-windows.md#gpu-hangs--tdr-timeout-detection-and-recovery).
+- On multi-GPU systems Gladius may pick the first OpenCL device it finds rather than the
+  discrete GPU.
+- The browser build has no native file dialogs, no persistent filesystem, no MCP, and no
+  OpenCL or OpenVDB — see [browser limitations](docs/building-web.md#browser-limitations).
+- The UI is functional rather than pretty. Expect rough edges and frequent change.
 
-Windows restarts the display driver if it does not respond within ~2 seconds. Gladius's OpenCL compute passes can exceed this limit with complex models. Fix by increasing the TDR delay in the registry — see the [Windows build guide](docs/building-windows.md#gpu-hangs--tdr-timeout-detection-and-recovery) or:
-<https://www.pugetsystems.com/labs/hpc/Working-around-TDR-in-Windows-for-a-better-GPU-computing-experience-777/>
+## Contributing
 
-## Multiple GPUs
+Read the [code of conduct](CODE_OF_CONDUCT.md), then the
+[developer onboarding](docs/developer_onboarding.md) guide. Pull requests that arrive with a
+test that fails before the fix and passes after it are especially welcome.
 
-Gladius selects the first available OpenCL device, which may be the slower integrated GPU on notebooks with both integrated and discrete graphics. See `gladius/src/compute/ComputeContext.cpp` to change the device selection logic, or use your GPU driver's control panel to assign Gladius to the high-performance GPU.
+## License
 
-# Design your own models
-
-Gladius allows the design of parts using a method that is called Constructive Solid Geometry (CSG). The main idea is to use a few primitives like spheres, cylinder, cubes etc. that you combine to complex parts. For that you use boolean operations like union, intersection and difference.
-
-[def]: https://img.shields.io/github/release/3MFConsortium/gladius.svg
+Gladius is available under the [BSD 2-Clause License](LICENSE).

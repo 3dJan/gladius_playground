@@ -1,5 +1,7 @@
 # Building Gladius on Linux
 
+> New here? Start with [Getting started](getting-started.md) to install a release build; this guide is for building from source.
+
 This guide walks you through building Gladius from source on a Linux system.
 It is written for developers who may be unfamiliar with C++ build tooling —
 prior knowledge of Python or another language is enough to follow along.
@@ -9,6 +11,19 @@ prior knowledge of Python or another language is enough to follow along.
 >
 > To cross-compile for Linux ARM64 from Debian x86_64, see
 > [Building for Linux ARM64](building-linux-arm64.md).
+
+## Quick build
+
+For the recommended development build, install the packages and OpenCL runtime described below, then run:
+
+```bash
+git clone --recurse-submodules https://github.com/3MFConsortium/gladius.git
+cd gladius/gladius
+cmake --preset linux-releaseWithDebug
+cmake --build --preset linux-releaseWithDebug
+```
+
+The application is written to `out/build/linux-releaseWithDebug/src/gladius`. Use **Build ALL (active preset)** and **Run Gladius Tests** in VS Code for the repository's preset-driven workflow. The first vcpkg dependency build can take a while; the sections below explain prerequisites, verification, IDE setup, and troubleshooting.
 
 ---
 

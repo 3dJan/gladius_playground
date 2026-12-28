@@ -256,5 +256,5 @@ Source files:
 
 ## Related deep dives
 
-- Async bbox convergence strategy: [`gladius/docs/architecture/async_bbox_flow.md`](../../gladius/docs/architecture/async_bbox_flow.md)
-- Async SDF + compilation implementation notes: [`gladius/docs/architecture/async_sdf_and_compilation_implementation.md`](../../gladius/docs/architecture/async_sdf_and_compilation_implementation.md)
+- Async bbox convergence strategy: [`gladius/docs/architecture/async_bbox_flow.md`](../../gladius/ASYNC_BBOX_IMPLEMENTATION.md)
+- Async SDF + compilation implementation notes: [`gladius/docs/architecture/async_sdf_and_compilation_implementation.md`](model_update_pipeline.md)

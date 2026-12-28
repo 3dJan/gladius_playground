@@ -1,17 +1,24 @@
 # MCP improvements for agent-driven design tasks
 
+> Design note, not user documentation. For how to set up and use the MCP server, see
+> [Using the Gladius MCP server](../docs/mcp-server.md).
+
 ## Context
 
 These findings come from one task: an additively manufactured AM4 CPU cooler with a lattice, a fan mount and
-L-PBF constraints ([`implicit_air_am4.3mf`](../gladius/examples/implicit_air_am4.3mf)). Modeling through
+L-PBF constraints ([`gladius/examples/implicit/implicit_air_am4.3mf`](../gladius/examples/implicit/implicit_air_am4.3mf)). Modeling through
 `set_program_snippet` worked well. Most of the extra effort went into **checking** the result.
 
 The session used the installed MCP server (1.2.16) for modeling and a local `x64-release-debug` build for rendering.
 Items marked *(source)* were confirmed by reading the current code, the others were only observed.
 
-See also [MCP Snippet Tool Improvements](mcp_snippet_tool_improvements.md).
+See also [MCP Snippet Tool Improvements](../docs/mcp_snippet_tool_improvements.md).
 
-## What the Python scripts replaced
+## Helper scripts the session wrote
+
+The session wrote five throwaway Python helpers in its scratch directory. **They are not part of the
+repository and are not meant to be:** they exist here only as evidence of which checks the agent
+had to invent because MCP could not do them.
 
 | Script | Purpose | Missing in MCP |
 |--------|---------|----------------|
