@@ -41,6 +41,7 @@ product. It is under active development, provided as-is, and rough at the edges.
 | **Run Gladius** — install a release, make a first model | [Getting started](docs/getting-started.md) |
 | **Understand the model** — functions, level sets, build items | [Core concepts](docs/concepts.md) |
 | **Learn the interface** — panels, preview, graph, slices | [Interface tour](docs/ui-tour.md) |
+| **Skip the math** — 51 shipped primitives, lattices and mechanical parts | [Library catalog](docs/library-catalog.md) |
 | **Get geometry out** — 3MF, STL, contours | [Formats and export](docs/formats-and-export.md) |
 | **Build from source** — Linux, Windows, browser | [Build guides](docs/README.md#build-from-source) |
 | **Contribute code** — layout, tasks, tests | [Developer onboarding](docs/developer_onboarding.md) |
@@ -54,7 +55,7 @@ product. It is under active development, provided as-is, and rough at the edges.
 
 | Area | What is there today |
 | --- | --- |
-| **Modeling** | Node graph and text expression editor for functions, primitives, CSG blending, transforms, reusable library functions |
+| **Modeling** | Node graph and text expression editor for functions, primitives, CSG blending, transforms, and 51 reusable library entries — [catalog](docs/library-catalog.md) |
 | **Lattices and fields** | Gyroid and other triply-periodic surfaces, repetition patterns, graded wall thickness, signed-distance and level-set workflows |
 | **Volumetric data** | Colour and material properties defined as fields, not per-vertex attributes — see the [3MF Volumetric Extension reference](gladius/documentation/manuals/3MF%20Volumetric%20Extension.md) |
 | **Preview** | GPU raymarched 3D preview with progressive refinement, slice and contour inspection, perspective and orthographic views |
