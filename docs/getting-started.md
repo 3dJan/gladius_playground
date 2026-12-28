@@ -108,7 +108,7 @@ box is usually enough. Worked gyroid and lattice examples are in the
 
 - [Interface tour](ui-tour.md) — what every panel and toolbar does
 - [Core concepts](concepts.md) — why a model is a function, not a mesh
-- [Library function catalog](library_function_catalog.md) — what you can call instead of writing math
+- [Library function catalog](library-catalog.md) — what you can call instead of writing math
 - [Design Agent and MCP](design-agent.md) — AI-assisted modeling
 - [Developer onboarding](developer_onboarding.md) — building and changing the code
 

@@ -65,7 +65,7 @@ tools with no window.
 Modeling through snippets works well: an agent can write a gyroid-with-shell function in one
 call and iterate on parameters quickly. The weak point is **verification** — checking that the
 result is actually printable is still mostly manual, which is why the
-[MCP improvement notes](../plans/mcp_design_agent_improvements.md) propose dedicated analysis tools
+[design notes](../plans/mcp_design_agent_improvements.md) propose dedicated analysis tools
 (printability, wall thickness, trapped voids) rather than asking agents to re-implement the
 evaluator in a script.
 
@@ -77,11 +77,11 @@ from agent claims.
 
 The design-agent benchmark runs the real agent headlessly against a local model, then gates the
 output on measured geometry (volume, spans, triangle count, fill fraction) plus a separate
-visual judge. Tasks, verdict rule and how to run it: [Design Agent benchmark](design-agent-benchmark.md).
+visual judge. Tasks, verdict rule and how to run it: [Design Agent benchmark](benchmarks/design-agent.md).
 
 ## Further reading
 
+- [Using the Gladius MCP server](mcp-server.md) — setup, transports, the 44 tools
 - [Agent onboarding](agent_onboarding.md) — how coding agents work in this repository
-- [MCP snippet tool improvements](mcp_snippet_tool_improvements.md)
-- [Using the Gladius MCP server](mcp-server.md) — setup, transports, tool list
-- [MCP design agent improvements](../plans/mcp_design_agent_improvements.md) (design note)
+- Design notes, not documentation: [MCP design agent improvements](../plans/mcp_design_agent_improvements.md),
+  [MCP snippet tool improvements](../plans/mcp_snippet_tool_improvements.md)

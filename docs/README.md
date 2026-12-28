@@ -11,10 +11,11 @@ Start at [Getting started](getting-started.md) — install, launch, first model.
 | --- | --- |
 | How a Gladius model is put together (functions, level sets, build items, SDFs) | [Core concepts](concepts.md) |
 | Which panel does what, camera and preview controls, layouts | [Interface tour](ui-tour.md) |
+| The parts that ship: 51 primitives, lattices, operations, CSG and mechanical entries | [Library catalog](library-catalog.md) |
 | Which file to save, what an export loses | [Formats and export](formats-and-export.md) |
-| Ready-made primitives, TPMS lattices, CSG, modifiers | [Library function catalog](library_function_catalog.md) |
-| AI-assisted design in-app | [Design Agent and MCP](design-agent.md) |
+| AI-assisted design inside the app | [Design Agent](design-agent.md) |
 | Driving Gladius from an AI assistant over MCP — setup, transports, tools | [Using the MCP server](mcp-server.md) |
+| Whether your provider API key is stored | [Are my API keys stored?](web-api-credentials.md) |
 | The long-form modeling workflow with worked examples | [User guide](../gladius/documentation/manuals/user-guide.md) |
 | The file format itself | [3MF Volumetric Extension reference](../gladius/documentation/manuals/3MF%20Volumetric%20Extension.md) |
 
@@ -34,7 +35,7 @@ Step-by-step install and first-run instructions, including OpenCL runtime requir
 | Linux (Debian 12, Ubuntu 22.04/24.04) | `linux-releaseWithDebug` | [Building on Linux](building-linux.md) |
 | Windows 10/11 (MSVC v143) | `x64-release-debug` | [Building on Windows](building-windows.md) |
 | WebGPU / Emscripten browser | `web-release` | [Building the WebGPU browser target](building-web.md) |
-| Linux ARM64 (cross-compile) | `linux-arm64-webgpu-releaseWithDebug` | [Linux ARM64 notes](building-linux-arm64.md) |
+| Linux ARM64 (cross-compile, Steam Frame) | `linux-arm64-webgpu-releaseWithDebug` | [Cross-compiling for Steam Frame](building-linux-arm64.md) |
 
 Every guide has a **Quick build** section at the top; the rest is prerequisites, verification,
 IDE setup and troubleshooting. vcpkg is a vendored submodule and fetches the C++ dependencies
@@ -45,26 +46,31 @@ automatically — the first pass is slow.
 - [Developer onboarding](developer_onboarding.md) — source layout, build tasks, running, CLI and
   MCP flags, testing, common change sites
 - [Testing](testing.md) — test categories, presets, GPU gating
-- [Using the MCP server](mcp-server.md) — connect an AI assistant to a running Gladius
+- [Using the MCP server](mcp-server.md) — connect an assistant to a running Gladius
 - [Agent onboarding](agent_onboarding.md) — working on this repository with a coding agent
-- [Web API credentials](web-api-credentials.md) — provider keys in the browser build
+- [Web API credentials model](architecture/web-api-credentials-model.md) — the browser credential
+  boundary, persistence checks and the password-manager test plan
 
-## Architecture
+### Architecture
 
 - [Rendering pipeline](architecture/rendering_pipeline.md)
 - [Graph to OpenCL compilation](architecture/graph_to_opencl.md)
 - [Model update pipeline](architecture/model_update_pipeline.md)
 - [GPU access coordination](architecture/gpu_access_coordination.md)
 - [Rendering workflow](../gladius/docs/architecture/rendering_workflow.md)
-- [Async bounding box implementation](../gladius/ASYNC_BBOX_IMPLEMENTATION.md)
+- Implementation notes that live beside the code:
+  [async bounding box](../gladius/ASYNC_BBOX_IMPLEMENTATION.md),
+  [MCP server](../gladius/MCP_IMPLEMENTATION.md)
 
-## Measurements and design notes
+### Benchmarks
 
-Not required reading to use Gladius, but they document what was measured and why decisions were
-made:
+- [Design Agent](benchmarks/design-agent.md) — headless agent runs gated on measured geometry
+- [WebGPU ray-march](benchmarks/webgpu-raymarch.md) — the ray-march frame path
+- [Benchmarks index](benchmarks/README.md)
 
-- [Design Agent benchmark](design-agent-benchmark.md)
-- [WebGPU raymarch benchmark](webgpu-raymarch-benchmark.md)
-- [MCP snippet tool improvements](mcp_snippet_tool_improvements.md)
-- [Agent optimization handoff](agent-optimization-handoff.md)
-- [Gamepad model editor support](../plans/gamepad-model-editor-support.md)
+## Not documentation
+
+[`plans/`](../plans/) holds briefs handed to coding agents, proposals, concepts and old session
+write-ups. It is deliberately not part of the docs lanes: those files describe intentions and
+history, not what the current build does. The [`specs/`](../specs/) folders are dated feature
+artifacts kept as they were written.

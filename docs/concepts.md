@@ -81,8 +81,8 @@ Numeric values in a graph are usually **parameters**, not literals. A parameter 
 on a build item or listed in the file, so a model becomes a family: change one number, and the
 preview, slices and export all follow. The parameter fast path re-uploads changed values to the
 GPU without recompiling the evaluator, which is why dragging a slider stays interactive even on
-a graph with hundreds of nodes. See
-[model update pipeline](architecture/model_update_pipeline.md).
+a graph with hundreds of nodes. (Developer detail:
+[model update pipeline](architecture/model_update_pipeline.md).)
 
 ## Volumetric properties
 
@@ -97,9 +97,8 @@ Implicit models are sampled, so the questions you should keep in mind are:
 
 - **Domain** — is the evaluation domain big enough? Clipping shows up as a flat cut face.
 - **Feature size** — a lattice cell thinner than the extraction step is dropped or pinched.
-- **Bounds cost** — computing the true bounding box of an arbitrary field is expensive; Gladius
-  probes it progressively, so a large model may take a moment before the camera settles. See
-  [async bounding box implementation](../gladius/ASYNC_BBOX_IMPLEMENTATION.md).
+- **Bounds cost** — computing the true bounding box of an arbitrary field is expensive, so
+  Gladius probes it progressively: a large model may take a moment before the camera settles.
 - **Graph cost** — the evaluator is generated from your graph. Deep recursion and thousands of
   repeated nodes cost GPU time; library functions and parameters usually beat copy-pasted
   subgraphs.
@@ -107,6 +106,6 @@ Implicit models are sampled, so the questions you should keep in mind are:
 ## Where to read next
 
 - [Interface tour](ui-tour.md) — which panel does what
-- [Library function catalog](library_function_catalog.md) — primitives, TPMS lattices, CSG, modifiers
+- [Library function catalog](library-catalog.md) — primitives, TPMS lattices, CSG, modifiers
 - [User guide](../gladius/documentation/manuals/user-guide.md) — worked examples
 - [3MF Volumetric Extension](../gladius/documentation/manuals/3MF%20Volumetric%20Extension.md) — the format itself

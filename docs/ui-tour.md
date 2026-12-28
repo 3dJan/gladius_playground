@@ -35,7 +35,7 @@ is almost always missing its domain mesh or its function reference (see
 
 Reusable library entries: primitives, lattices, mechanical parts and your own saved functions,
 each with a thumbnail. Drag an entry into the graph, or import it into the document. Library
-contents are described in the [function catalog](library_function_catalog.md).
+contents are described in the [function catalog](library-catalog.md).
 
 ## Model editor — Graph and Code
 
