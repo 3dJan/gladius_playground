@@ -438,7 +438,9 @@ namespace gladius::ui
             if (!m_errorMessage.empty())
             {
                 ImGui::Spacing();
+                ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + ImGui::GetContentRegionAvail().x);
                 ImGui::TextColored(ImVec4{1.0F, 0.3F, 0.3F, 1.0F}, "%s", m_errorMessage.c_str());
+                ImGui::PopTextWrapPos();
             }
             
             ImGui::Spacing();

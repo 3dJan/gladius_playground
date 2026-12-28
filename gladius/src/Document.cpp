@@ -1698,15 +1698,20 @@ namespace gladius
             {
                 boundsRequest.probeSettings.isoValue = request.extraction.manifoldDualContouring.isoValue;
             }
-            std::optional<compute::BoundsResult> bounds;
-            // Resolve the global probe's uncertainty in a local probe before selecting the
-            // Fine/UltraFine extraction domain; simply inflating it would reduce spatial quality.
-            for (std::size_t pass = 0U; pass < (isManifold ? 2U : 1U); ++pass)
+            struct ExportProbeOutcome
             {
-                auto submission = boundsService->submit(boundsRequest);
+                std::optional<compute::BoundsResult> result;
+                std::string errorMessage;
+            };
+            auto runExportProbe = [&](compute::BoundsRequest request)
+              -> compute::AsyncTask<ExportProbeOutcome>
+            {
+                ExportProbeOutcome outcome;
+                auto submission = boundsService->submit(std::move(request));
                 if (!submission)
                 {
-                    throw std::runtime_error("WebGPU bounds service rejected the export request");
+                    outcome.errorMessage = "WebGPU bounds service rejected the export request";
+                    co_return outcome;
                 }
                 bool cancellationRequested = false;
                 while (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
@@ -1722,16 +1727,50 @@ namespace gladius
                 }
                 submission->wait();
                 throwIfCancelled();
-                bounds = submission->takeResult();
-                if (!bounds.has_value() || !bounds->isUsable())
+                outcome.errorMessage = submission->getErrorMessage();
+                outcome.result = submission->takeResult();
+                co_return outcome;
+            };
+
+            std::optional<compute::BoundsResult> bounds;
+            // Resolve the global probe's uncertainty in a local probe before selecting the
+            // Fine/UltraFine extraction domain; simply inflating it would reduce spatial quality.
+            for (std::size_t pass = 0U; pass < (isManifold ? 2U : 1U); ++pass)
+            {
+                for (std::size_t expansion = 0U;; ++expansion)
                 {
-                    auto const message = bounds.has_value() ? bounds->diagnostics.message
-                                                            : submission->getErrorMessage();
-                    throw std::runtime_error(
-                      fmt::format("WebGPU {} export requires authoritative, unclipped model bounds{}{}",
-                                  formatName,
-                                  message.empty() ? "" : ": ",
-                                  message));
+                    auto outcome = co_await runExportProbe(boundsRequest);
+                    bounds = std::move(outcome.result);
+                    if (!bounds.has_value())
+                    {
+                        throw std::runtime_error(fmt::format(
+                          "WebGPU {} export could not determine the model size: {}",
+                          formatName,
+                          outcome.errorMessage.empty()
+                            ? std::string{"the bounds service returned no result"}
+                            : outcome.errorMessage));
+                    }
+                    if (bounds->isUsable())
+                    {
+                        break;
+                    }
+                    // A bounded model that merely reaches the edge of the sampled region is
+                    // recoverable: grow the region past the touched faces and probe again.
+                    if (expansion < compute::MAX_BOUNDS_PROBE_EXPANSIONS)
+                    {
+                        auto const expanded =
+                          compute::expandedProbeDomain(*bounds, boundsRequest.probeDomain);
+                        if (expanded.has_value())
+                        {
+                            boundsRequest.probeDomain = *expanded;
+                            report(0.15, "Expanding model bounds");
+                            continue;
+                        }
+                    }
+                    throw std::runtime_error(fmt::format(
+                      "WebGPU {} export could not determine the model size. {}",
+                      formatName,
+                      compute::formatBoundsFailureForUser(*bounds)));
                 }
                 if (isManifold && pass == 0U)
                 {
@@ -2946,23 +2985,42 @@ namespace gladius
             boundsRequest.probeSettings.tileSize = {64u, 64u, 64u};
             boundsRequest.probeSettings.allowMetadataFallback = false;
 
-            auto submission = boundsService->submit(std::move(boundsRequest));
-            if (!submission)
+            std::optional<compute::BoundsResult> result;
+            for (std::size_t expansion = 0u;; ++expansion)
             {
-                throw std::runtime_error("WebGPU bounds service rejected the thumbnail request");
-            }
-            while (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
-            {
-                submission->progress();
-                if (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+                auto submission = boundsService->submit(boundsRequest);
+                if (!submission)
                 {
-                    co_await compute::AsyncYield{};
+                    throw std::runtime_error("WebGPU bounds service rejected the thumbnail request");
                 }
+                while (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+                {
+                    submission->progress();
+                    if (submission->getStatus() == compute::BoundsSubmissionStatus::Pending)
+                    {
+                        co_await compute::AsyncYield{};
+                    }
+                }
+                result = submission->takeResult();
+                if (result.has_value() && result->isUsable())
+                {
+                    break;
+                }
+                if (result.has_value() && expansion < compute::MAX_BOUNDS_PROBE_EXPANSIONS)
+                {
+                    auto const expanded =
+                      compute::expandedProbeDomain(*result, boundsRequest.probeDomain);
+                    if (expanded.has_value())
+                    {
+                        boundsRequest.probeDomain = *expanded;
+                        continue;
+                    }
+                }
+                break;
             }
             // An implicit surface that runs past the probe domain has no authoritative extent, but
             // the box the probe did measure still frames the camera, so the capture shows geometry
             // escaping the edge of the frame rather than failing outright.
-            auto const result = submission->takeResult();
             modelBounds = compute::resolveCaptureBounds(
               result.value_or(compute::BoundsResult{}), compute::kDesignDomainCaptureBounds);
             rememberCaptureBoundsFailure(generation, result);
@@ -4043,6 +4101,26 @@ namespace gladius
             result = co_await runProbeAsync(boundsRequest);
         }
 
+        for (std::size_t expansion = 0u;
+             expansion < compute::MAX_BOUNDS_PROBE_EXPANSIONS && result.has_value() &&
+             !result->isUsable() && result->touchesProbeDomain;
+             ++expansion)
+        {
+            auto const expanded =
+              compute::expandedProbeDomain(*result, boundsRequest.probeDomain);
+            if (!expanded.has_value())
+            {
+                break;
+            }
+            boundsRequest.probeDomain = *expanded;
+            auto const next = co_await runProbeAsync(boundsRequest);
+            if (!next.has_value())
+            {
+                break;
+            }
+            result = next;
+        }
+
         for (int pass = 0; pass < 2 && result.has_value(); ++pass)
         {
             auto const refined =
@@ -4209,6 +4287,25 @@ namespace gladius
         {
             boundsRequest.probeDomain = baseRequest.probeDomain;
             result = runProbe(boundsRequest);
+        }
+        for (std::size_t expansion = 0u;
+             expansion < compute::MAX_BOUNDS_PROBE_EXPANSIONS && result.has_value() &&
+             !result->isUsable() && result->touchesProbeDomain;
+             ++expansion)
+        {
+            auto const expanded =
+              compute::expandedProbeDomain(*result, boundsRequest.probeDomain);
+            if (!expanded.has_value())
+            {
+                break;
+            }
+            boundsRequest.probeDomain = *expanded;
+            auto const next = runProbe(boundsRequest);
+            if (!next.has_value())
+            {
+                break;
+            }
+            result = next;
         }
         // Stage 3: iteratively tighten when the domain still leaves a large error bound (e.g.
         // after a 1200 mm fallback), up to 2 local refinement passes for sub-0.25 mm accuracy.

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fmt/format.h>
 
 namespace gladius::compute
 {
@@ -122,6 +123,65 @@ namespace gladius::compute
     {
         return result.touchesProbeDomain || result.errorCode == BoundsErrorCode::DomainClipped ||
                result.diagnostics.touchedProbeDomain;
+    }
+
+    std::string formatBoundsFailureForUser(BoundsResult const & result)
+    {
+        auto const formatBox = [](RenderBounds const & bounds)
+        {
+            return fmt::format("({:g}, {:g}, {:g}) mm to ({:g}, {:g}, {:g}) mm",
+                                bounds.min[0],
+                                bounds.min[1],
+                                bounds.min[2],
+                                bounds.max[0],
+                                bounds.max[1],
+                                bounds.max[2]);
+        };
+        auto const & domain = result.probeDomain;
+        auto const sampledRegion = formatBox(
+          RenderBounds{.min = {domain.min[0], domain.min[1], domain.min[2]},
+                        .max = {domain.max[0], domain.max[1], domain.max[2]}});
+
+        if (isDomainClipped(result))
+        {
+            std::string message = fmt::format(
+              "The model surface reaches the edge of the measured region from {}, so its real "
+              "size is unknown.",
+              sampledRegion);
+            if (result.modelBounds.has_value() && result.modelBounds->isFiniteOrdered())
+            {
+                message += fmt::format(" The measured surface spans {}.",
+                                        formatBox(*result.modelBounds));
+            }
+            message +=
+              " If the model is larger than that region, move or scale it so it fits inside; if "
+              "the surface is unbounded, intersect it with a finite shape such as a box.";
+            return message;
+        }
+
+        if (result.errorCode == BoundsErrorCode::NoSurface)
+        {
+            return fmt::format(
+              "No surface was found inside the region from {}. Make sure the model is inside "
+              "that region and that the root shape output is connected.",
+              sampledRegion);
+        }
+
+        if (result.errorCode == BoundsErrorCode::NoFiniteDomain)
+        {
+            return fmt::format(
+              "The model's distance field returned non-finite values inside the region from {}. "
+              "Check the graph for invalid inputs or divisions by zero.",
+              sampledRegion);
+        }
+
+        if (!result.diagnostics.message.empty())
+        {
+            return result.diagnostics.message;
+        }
+
+        return fmt::format("The model size could not be determined ({}).",
+                            toString(result.errorCode));
     }
 
     BoundsFailureDiagnostic describeBoundsFailure(BoundsResult const & result,

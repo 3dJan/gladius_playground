@@ -76,6 +76,14 @@ namespace gladius::compute
       BoundsResult const & result, double domainHalfExtentMm = kDesignDomainHalfExtentMm);
 
     /**
+     * @brief Short, actionable explanation of why a bounds result cannot be used for an export.
+     * @details Built from the actual probe domain and measured box in the result rather than from
+     *          internal status names, so the text tells the user which region was sampled and
+     *          what to change.
+     */
+    [[nodiscard]] std::string formatBoundsFailureForUser(BoundsResult const & result);
+
+    /**
      * @brief Box an inspection capture can frame with, falling back to `fallback` when nothing was measured.
      * @details Uses the measured (clipped) bounds when the probe found surface samples, so the
      *          rendered image shows geometry running up to the edge of the frame instead of failing.

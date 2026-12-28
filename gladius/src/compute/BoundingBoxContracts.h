@@ -92,6 +92,12 @@ namespace gladius::compute
     /// @brief Surface tolerance used by an authoritative probe, matching the shipped probe kernel.
     inline constexpr float DEFAULT_BOUNDS_SURFACE_THRESHOLD = 0.0001f;
 
+    /// @brief How often a clipped probe domain is expanded and re-probed before giving up.
+    /// @details Two expansions grow the default 1200 mm span to 2400 mm and then 4800 mm, which
+    ///          covers any bounded model a 3D printer can consume without letting an unbounded
+    ///          surface pay for an arbitrary number of full probes.
+    inline constexpr std::size_t MAX_BOUNDS_PROBE_EXPANSIONS = 2u;
+
     /**
      * @brief OpenCL-compatible sampling and projection policy for a bounds request.
      */
@@ -387,6 +393,50 @@ namespace gladius::compute
             return std::nullopt;
         }
         return tightened;
+    }
+
+    /**
+     * @brief Probe domain for a retry after a probe was clipped by the current domain.
+     * @details Extends each face the measured box reaches by the current span of that axis, so a
+     *          bounded model that is larger than, or placed outside, the default domain is
+     *          enclosed by the retry. Returns nullopt when the result carries no numeric box, its
+     *          error bound is not finite, or no face is close enough to the domain edge to be the
+     *          clipped one.
+     */
+    [[nodiscard]] inline std::optional<RenderEvaluationDomain>
+    expandedProbeDomain(BoundsResult const & clipped,
+                          RenderEvaluationDomain const & currentDomain)
+    {
+        if (!clipped.isNumeric() || !std::isfinite(clipped.errorBound))
+        {
+            return std::nullopt;
+        }
+        auto const tolerance = std::max(clipped.errorBound, 0.0f);
+        RenderEvaluationDomain expanded = currentDomain;
+        bool changed = false;
+        for (std::size_t axis = 0u; axis < 3u; ++axis)
+        {
+            auto const span = currentDomain.max[axis] - currentDomain.min[axis];
+            if (!std::isfinite(span) || span <= 0.0f)
+            {
+                return std::nullopt;
+            }
+            if (clipped.modelBounds->min[axis] <= currentDomain.min[axis] + tolerance)
+            {
+                expanded.min[axis] = currentDomain.min[axis] - span;
+                changed = true;
+            }
+            if (clipped.modelBounds->max[axis] >= currentDomain.max[axis] - tolerance)
+            {
+                expanded.max[axis] = currentDomain.max[axis] + span;
+                changed = true;
+            }
+        }
+        if (!changed || !expanded.isValid())
+        {
+            return std::nullopt;
+        }
+        return expanded;
     }
 
     /**

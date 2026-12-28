@@ -96,6 +96,43 @@ namespace gladius::compute::tests
         EXPECT_NE(diagnostic.fix.find("root output"), std::string::npos);
     }
 
+    TEST(FormatBoundsFailureForUser, DomainClipped_NamesTheSampledRegionAndRemedy)
+    {
+        auto const text = formatBoundsFailureForUser(makeClippedResult());
+
+        EXPECT_NE(text.find("-400"), std::string::npos);
+        EXPECT_NE(text.find("800"), std::string::npos);
+        EXPECT_NE(text.find("measured region"), std::string::npos);
+        EXPECT_NE(text.find("move or scale"), std::string::npos);
+        EXPECT_NE(text.find("intersect"), std::string::npos);
+    }
+
+    TEST(FormatBoundsFailureForUser, NoSurface_NamesTheSampledRegionAndRootOutput)
+    {
+        BoundsResult result;
+        result.status = BoundsResultStatus::Empty;
+        result.errorCode = BoundsErrorCode::NoSurface;
+        result.probeDomain = {.min = {-10.0f, -10.0f, -10.0f}, .max = {10.0f, 10.0f, 10.0f}};
+
+        auto const text = formatBoundsFailureForUser(result);
+
+        EXPECT_NE(text.find("-10"), std::string::npos);
+        EXPECT_NE(text.find("root shape output"), std::string::npos);
+    }
+
+    TEST(FormatBoundsFailureForUser, NoFiniteDomain_NamesTheSampledRegion)
+    {
+        BoundsResult result;
+        result.status = BoundsResultStatus::Invalid;
+        result.errorCode = BoundsErrorCode::NoFiniteDomain;
+        result.probeDomain = {.min = {-5.0f, -5.0f, -5.0f}, .max = {5.0f, 5.0f, 5.0f}};
+
+        auto const text = formatBoundsFailureForUser(result);
+
+        EXPECT_NE(text.find("-5"), std::string::npos);
+        EXPECT_NE(text.find("non-finite"), std::string::npos);
+    }
+
     TEST(BoundsFailureDiagnostic_ToJson, DomainsAndCodesAreMachineReadable)
     {
         auto const json = describeBoundsFailure(makeClippedResult()).toJson();

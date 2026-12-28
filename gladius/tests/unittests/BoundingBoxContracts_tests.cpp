@@ -123,6 +123,59 @@ namespace gladius::compute::tests
         EXPECT_FALSE(tightenedProbeDomain(coarse).has_value());
     }
 
+    TEST(ExpandedProbeDomain, ClippedFace_GrowsByTheCurrentSpanOfThatAxis)
+    {
+        RenderEvaluationDomain const domain{.min = {-400.0f, -400.0f, -400.0f},
+                                             .max = {800.0f, 800.0f, 800.0f}};
+        auto clipped = numericCoarseResult(
+          {.min = {-400.0f, 100.0f, 100.0f}, .max = {200.0f, 200.0f, 200.0f}}, 8.0f);
+        clipped.touchesProbeDomain = true;
+
+        auto const expanded = expandedProbeDomain(clipped, domain);
+
+        ASSERT_TRUE(expanded.has_value());
+        EXPECT_EQ(expanded->min, (std::array<float, 3>{-1600.0f, -400.0f, -400.0f}));
+        EXPECT_EQ(expanded->max, (std::array<float, 3>{800.0f, 800.0f, 800.0f}));
+    }
+
+    TEST(ExpandedProbeDomain, ClippedOnBothSides_GrowsBothFaces)
+    {
+        RenderEvaluationDomain const domain{.min = {-1.0f, -1.0f, -1.0f},
+                                             .max = {1.0f, 1.0f, 1.0f}};
+        auto clipped = numericCoarseResult(
+          {.min = {-1.0f, 0.0f, 0.0f}, .max = {1.0f, 0.5f, 0.5f}}, 0.1f);
+        clipped.touchesProbeDomain = true;
+
+        auto const expanded = expandedProbeDomain(clipped, domain);
+
+        ASSERT_TRUE(expanded.has_value());
+        EXPECT_EQ(expanded->min, (std::array<float, 3>{-3.0f, -1.0f, -1.0f}));
+        EXPECT_EQ(expanded->max, (std::array<float, 3>{3.0f, 1.0f, 1.0f}));
+    }
+
+    TEST(ExpandedProbeDomain, BoxNotTouchingTheDomain_ReturnsNothing)
+    {
+        RenderEvaluationDomain const domain{.min = {-1.0f, -1.0f, -1.0f},
+                                             .max = {1.0f, 1.0f, 1.0f}};
+        auto inside = numericCoarseResult(
+          {.min = {-0.2f, -0.2f, -0.2f}, .max = {0.2f, 0.2f, 0.2f}}, 0.1f);
+
+        EXPECT_FALSE(expandedProbeDomain(inside, domain).has_value());
+    }
+
+    TEST(ExpandedProbeDomain, UnnumericOrNonFiniteResult_ReturnsNothing)
+    {
+        RenderEvaluationDomain const domain{.min = {-1.0f, -1.0f, -1.0f},
+                                             .max = {1.0f, 1.0f, 1.0f}};
+        BoundsResult empty;
+        EXPECT_FALSE(expandedProbeDomain(empty, domain).has_value());
+
+        auto noErrorBound =
+          numericCoarseResult({.min = {-1.0f, 0.0f, 0.0f}, .max = {1.0f, 1.0f, 1.0f}}, 1.0f);
+        noErrorBound.errorBound = std::numeric_limits<float>::quiet_NaN();
+        EXPECT_FALSE(expandedProbeDomain(noErrorBound, domain).has_value());
+    }
+
     TEST(CoarseSurfaceThreshold, DefaultDomainAtCoarseResolution_KeepsOneWholeCell)
     {
         BoundsRequest const request{.freshness = {.sceneGeneration = 1u}};
