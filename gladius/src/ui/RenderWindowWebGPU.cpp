@@ -1035,6 +1035,8 @@ namespace gladius::ui
         (void) tryRenderWithNeutralBackend(m_renderWindowState);
 
         auto const textureId = m_neutralFramePresenter ? m_neutralFramePresenter->getTextureId() : 0u;
+        auto imageMin = contentMin;
+        auto imageMax = contentMax;
         if (textureId != 0u)
         {
             auto const uvMax = m_neutralFramePresenter->getTextureUvMax();
@@ -1042,9 +1044,50 @@ namespace gladius::ui
                          {m_renderWindowSize_px.x, m_renderWindowSize_px.y},
                          {0.0f, 0.0f},
                          {uvMax[0], uvMax[1]});
+            imageMin = ImGui::GetItemRectMin();
+            imageMax = ImGui::GetItemRectMax();
         }
 
         slider(contentMin, contentMax);
+
+        if (m_pickComment.isEnabled())
+        {
+            auto const eye = m_camera.getEyePosition();
+            auto const matrix = m_camera.computeModelViewPerspectiveMatrix();
+            auto flags = m_neutralRenderSettings.flags;
+#if defined(GLADIUS_ENABLE_OPENCL)
+            if (!m_neutralBackendActive && m_core != nullptr)
+            {
+                flags = m_core->getResourceContext()->getRenderingSettings().flags;
+            }
+#endif
+            bool const canPick = m_document != nullptr && !m_document->hasStructuralEditPending() &&
+                                 isSettledForUiBenchmark() && m_cameraDragButton < 0 &&
+                                 (flags & RF_CUT_OFF_OBJECT) == 0u;
+            auto pickBounds = canPick ? getNeutralModelBounds() : std::nullopt;
+#if defined(GLADIUS_ENABLE_OPENCL)
+            if (canPick && !m_neutralBackendActive && m_core != nullptr)
+            {
+                if (auto const bounds = m_core->getBoundingBox(); isRenderableBoundingBox(bounds))
+                {
+                    pickBounds = compute::RenderBounds{
+                      {bounds->min.x, bounds->min.y, bounds->min.z},
+                      {bounds->max.x, bounds->max.y, bounds->max.z}};
+                }
+            }
+#endif
+            m_pickComment.render(imageMin,
+                                 imageMax,
+                                 canPick,
+                                 m_renderUpdateCoordinator.latestStamp().viewEpoch,
+                                 {.eyePosition = {eye.x, eye.y, eye.z},
+                                  .forwardDirection = {matrix.s8, matrix.s9, matrix.sa},
+                                  .rightDirection = {matrix.s0, matrix.s1, matrix.s2},
+                                  .upDirection = {matrix.s4, matrix.s5, matrix.s6},
+                                  .projection = m_camera.getProjectionMode()},
+                                 m_camera.getProjectionScale(OrbitalCamera::NEUTRAL_PROJECTION_SCALE),
+                                 pickBounds);
+        }
 
         if (!ImGui::IsAnyItemActive() || m_cameraDragButton >= 0)
         {
@@ -1336,7 +1379,7 @@ namespace gladius::ui
                 bool const clicked = (button == ImGuiMouseButton_Left && clickedLeft) ||
                                      (button == ImGuiMouseButton_Right && clickedRight) ||
                                      (button == ImGuiMouseButton_Middle && clickedMiddle);
-                if (clicked)
+                if (clicked && !(button == ImGuiMouseButton_Left && m_pickComment.isEnabled()))
                 {
                     m_cameraDragButton = button;
                     m_camera.mouseInputHandler(button, 0, mousePos.x, mousePos.y);
