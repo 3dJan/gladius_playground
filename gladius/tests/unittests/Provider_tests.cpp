@@ -597,6 +597,54 @@ namespace gladius::agent::tests
         EXPECT_FALSE(payload.contains("session_id"));
     }
 
+    TEST(OpenAiProvider, BuildPayload_SubQModel_UsesFixedTemperature)
+    {
+        // Arrange: SubQ Chat Completions rejects every temperature except 1
+        ProviderConfig cfg;
+        cfg.endpoint = "https://api.subq.ai/v1";
+        cfg.model = "subq-savant-1.5";
+        cfg.temperature = 0.2;
+        OpenAiProvider provider(cfg, std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const payload = provider.buildPayload(CompletionRequest{});
+
+        // Assert
+        EXPECT_DOUBLE_EQ(payload.value("temperature", 0.0), 1.0);
+    }
+
+    TEST(OpenAiProvider, BuildPayload_VendorPrefixedSubQModel_UsesFixedTemperature)
+    {
+        // Arrange: the OpenRouter listing prefixes the vendor and appends a context suffix
+        ProviderConfig cfg;
+        cfg.endpoint = "https://openrouter.ai/api/v1";
+        cfg.model = "anthropic/subquadratic/subq-savant-1.5[1m]";
+        cfg.temperature = 0.2;
+        OpenAiProvider provider(cfg, std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const payload = provider.buildPayload(CompletionRequest{});
+
+        // Assert
+        EXPECT_DOUBLE_EQ(payload.value("temperature", 0.0), 1.0);
+    }
+
+    TEST(OpenAiProvider, BuildPayload_OtherModel_KeepsConfiguredTemperature)
+    {
+        // Arrange
+        ProviderConfig cfg;
+        cfg.endpoint = "https://api.openai.com/v1";
+        cfg.model = "gpt-test";
+        cfg.temperature = 0.2;
+        OpenAiProvider provider(cfg, std::make_shared<MockHttpTransport>());
+
+        // Act
+        auto const payload = provider.buildPayload(CompletionRequest{});
+
+        // Assert
+        EXPECT_DOUBLE_EQ(payload.value("temperature", 0.0), 0.2);
+    }
+
     TEST(OpenAiProvider, BuildPayload_WithJpegImage_IncludesJpegDataUrl)
     {
         OpenAiProvider provider({"", "", "gpt-test"}, std::make_shared<MockHttpTransport>());
@@ -899,6 +947,58 @@ namespace gladius::agent::tests
         EXPECT_FALSE(result.visionCapabilityWarning.empty());
         profile.modelMetadata[result.metadata[0].id] = result.metadata[0];
         EXPECT_FALSE(modelSupportsVision(profile, result.metadata[0].id));
+    }
+
+    TEST(ModelDiscovery, FetchModels_SubQListingWithoutModalities_UsesKnownVisionCapability)
+    {
+        // Arrange: SubQ's Models API returns only ids, names and ownership
+        MockHttpTransport mock;
+        mock.nextResponse = HttpResponse{
+          200,
+          R"({"object":"list","data":[
+                {"id":"subq-savant-1.5","name":"subq-savant-1.5","object":"model","created":0,"owned_by":"subquadratic"},
+                {"id":"subq-snap-latest","name":"SubQ Snap Latest","object":"model","created":0,"owned_by":"subquadratic"}
+              ]})",
+          "",
+          false};
+        ProviderProfile profile{
+          "subq", "SubQ", ApiType::OpenAiCompatible, "https://api.subq.ai/v1", {}};
+        io::CancellationToken cancel;
+
+        // Act
+        auto const result = ModelDiscovery::fetchModels(profile, "sk-test", mock, cancel);
+
+        // Assert: both SubQ families accept image input even though the listing omits modalities
+        ASSERT_TRUE(result.success);
+        ASSERT_EQ(result.metadata.size(), 2u);
+        EXPECT_TRUE(result.metadata[0].visionKnown);
+        EXPECT_TRUE(result.metadata[0].supportsVision);
+        EXPECT_TRUE(result.metadata[1].visionKnown);
+        EXPECT_TRUE(result.metadata[1].supportsVision);
+        EXPECT_TRUE(result.visionCapabilityWarning.empty());
+        EXPECT_EQ(mock.getRequests.size(), 1u);
+    }
+
+    TEST(ModelDiscovery, FetchModels_VendorPrefixedSubQModel_UsesKnownVisionCapability)
+    {
+        // Arrange: OpenRouter-style prefixed id on an endpoint without modality metadata
+        MockHttpTransport mock;
+        mock.nextResponse = HttpResponse{
+          200,
+          R"({"data":[{"id":"anthropic/subquadratic/subq-savant-1.5[1m]"}]})", "", false};
+        ProviderProfile profile{
+          "proxy", "Proxy", ApiType::OpenAiCompatible, "https://provider.example/v1", {}};
+        io::CancellationToken cancel;
+
+        // Act
+        auto const result = ModelDiscovery::fetchModels(profile, "sk-test", mock, cancel);
+
+        // Assert
+        ASSERT_TRUE(result.success);
+        ASSERT_EQ(result.metadata.size(), 1u);
+        EXPECT_TRUE(result.metadata[0].visionKnown);
+        EXPECT_TRUE(result.metadata[0].supportsVision);
+        EXPECT_TRUE(result.visionCapabilityWarning.empty());
     }
 
     TEST(ModelDiscovery, FetchModelsAsync_UnknownVision_UsesAlternateProtocol)

@@ -1,5 +1,7 @@
 #include "ModelDiscovery.h"
 
+#include "ModelCapabilities.h"
+
 #include <algorithm>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -77,7 +79,9 @@ namespace gladius::agent
             return -1.0;
         }
 
-        ModelMetadata parseModelMetadata(nlohmann::json const & entry, bool localEndpoint)
+        ModelMetadata parseModelMetadata(nlohmann::json const & entry,
+                                         std::string const & endpoint,
+                                         bool localEndpoint)
         {
             ModelMetadata meta;
             meta.id = stringValue(entry, "id");
@@ -146,6 +150,16 @@ namespace gladius::agent
                     {
                         meta.supportsVision = true;
                     }
+                }
+            }
+
+            if (!meta.visionKnown)
+            {
+                if (auto const known = knownVisionCapability(endpoint, meta.id);
+                    known.has_value())
+                {
+                    meta.supportsVision = *known;
+                    meta.visionKnown = true;
                 }
             }
 
@@ -319,7 +333,7 @@ namespace gladius::agent
                 {
                     continue;
                 }
-                ModelMetadata meta = parseModelMetadata(entry, localEndpoint);
+                ModelMetadata meta = parseModelMetadata(entry, base, localEndpoint);
                 if (meta.id.empty())
                 {
                     continue;

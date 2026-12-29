@@ -1,6 +1,7 @@
 #include "OpenAiProvider.h"
 
 #include "CompletionStopwatch.h"
+#include "ModelCapabilities.h"
 #include "ProviderError.h"
 
 #include <algorithm>
@@ -196,11 +197,13 @@ namespace gladius::agent
             }
         }
 
+        double const temperature =
+          fixedTemperature(m_config.endpoint, m_config.model).value_or(m_config.temperature);
         nlohmann::json payload = {
             {"model", m_config.model},
             {"messages", std::move(messages)},
             {"max_tokens", m_config.maxTokens},
-            {"temperature", m_config.temperature},
+            {"temperature", temperature},
             {"stream", m_config.stream}
         };
 

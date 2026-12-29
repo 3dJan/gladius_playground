@@ -129,6 +129,11 @@
 
 ### Improvements
 
+- **Design Agent with SubQ**: SubQ's model listing does not report image modalities, so SubQ
+  Savant and Snap models are now recognised as vision-capable from their known model families.
+  Their Chat Completions endpoint also rejects every sampling temperature except `1`, so
+  requests to SubQ models now send `temperature: 1` instead of the generic default and no
+  longer fail with `400 unsupported_value` when images are enabled.
 - **Design Agent conversation section**: the transcript is no longer a flat list of `[Agent] ...`
   lines at the window margin. Each turn gets a role chip on the rail column and its text on the same
   content column the phase artifacts above use, so it reads as a continuation of the workflow;
