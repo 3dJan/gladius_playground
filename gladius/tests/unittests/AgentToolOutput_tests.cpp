@@ -60,6 +60,30 @@ namespace gladius::design::tests
         }
     }
 
+    TEST(compactDesignGraph, WithReferenceImage_PngBase64IsRemovedButMetadataStays)
+    {
+        nlohmann::json graph = {
+            {"referenceImages",
+             nlohmann::json::array(
+               {{{"id", "ref_1"},
+                 {"caption", "design_A.jpeg"},
+                 {"linkedNodeId", "body"},
+                 {"linkedVariantId", ""},
+                 {"mimeType", "image/png"},
+                 {"pngBase64", std::string(4000, 'A')}}})}};
+
+        auto const compacted = gladius::design::agent_tool_output::compactDesignGraph(graph);
+
+        ASSERT_EQ(compacted["referenceImages"].size(), 1u);
+        auto const & ref = compacted["referenceImages"][0];
+        EXPECT_FALSE(ref.contains("pngBase64"));
+        EXPECT_FALSE(ref.contains("linkedVariantId"));
+        EXPECT_EQ(ref["id"], "ref_1");
+        EXPECT_EQ(ref["caption"], "design_A.jpeg");
+        EXPECT_EQ(ref["linkedNodeId"], "body");
+        EXPECT_EQ(ref["mimeType"], "image/png");
+    }
+
     TEST(compactDesignGraph, WithWarnings_EvaluationIsKept)
     {
         // Arrange

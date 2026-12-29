@@ -369,6 +369,10 @@ namespace gladius::agent
         ContextBuilder contextBuilder;
         contextBuilder.setRole(AgentRole::Integrator);
         contextBuilder.setAvailableSkills(registry, skills);
+        if (m_contextPolicy.has_value())
+        {
+            contextBuilder.setContextPolicy(*m_contextPolicy);
+        }
 
         // Integration reuses the shared run conversation only in the all-runs mode.
         Conversation localConversation;

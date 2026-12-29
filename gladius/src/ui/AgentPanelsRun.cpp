@@ -645,6 +645,7 @@ namespace gladius::ui
                   session.setEventQueue(&m_eventQueue);
                   session.setRunControl(&m_runControl);
                   session.setPermissionPolicy(m_policy);
+                  session.setContextPolicy(m_contextBuilder.contextPolicy());
                   session.setRunHooks(agent::AgentRunHooks{
                     .confirmCallback =
                       [this](tools::ToolDefinition const &,

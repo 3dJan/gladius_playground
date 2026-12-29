@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -312,6 +313,12 @@ namespace gladius::agent
             m_permissionPolicySet = true;
         }
 
+        /// @brief Use the host's context policy as the base for every sub-run
+        void setContextPolicy(ContextPolicy policy)
+        {
+            m_contextPolicy = std::move(policy);
+        }
+
         /// @brief Forward host interaction hooks to every nested agent run
         void setRunHooks(AgentRunHooks hooks) noexcept
         {
@@ -473,6 +480,7 @@ namespace gladius::agent
         AgentRunControl * m_runControl = nullptr;
         PermissionPolicy m_policy;
         bool m_permissionPolicySet = false;
+        std::optional<ContextPolicy> m_contextPolicy;
         AgentRunHooks m_runHooks;
         /// @brief Optional conversation owned by the host; overrides the member when set
         Conversation * m_sharedConversationOverride = nullptr;

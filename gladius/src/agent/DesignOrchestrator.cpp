@@ -810,7 +810,8 @@ namespace gladius::agent
         // With conversationReuse the owner's history spans iterations, so unbounded renders would
         // replay on every later turn. Four is one full review's worth of views, so pruning never
         // cuts into the evidence of the iteration being decided; older iterations go first.
-        ContextPolicy poPolicy = contextBuilder.contextPolicy();
+        ContextPolicy poPolicy = m_contextPolicy.has_value() ? *m_contextPolicy
+                                                              : contextBuilder.contextPolicy();
         poPolicy.maxImagesInHistory = 4;
         poPolicy.imagePruneChunk = 4;
         contextBuilder.setContextPolicy(poPolicy);
@@ -1042,10 +1043,15 @@ namespace gladius::agent
         contextBuilder.setGeometryToolSurface(true);
         contextBuilder.setRole(AgentRole::Component);
         {
-            ContextPolicy compPolicy = contextBuilder.contextPolicy();
+            ContextPolicy compPolicy = m_contextPolicy.has_value()
+                                          ? *m_contextPolicy
+                                          : contextBuilder.contextPolicy();
             compPolicy.maxImagesInHistory = 2;
             compPolicy.imagePruneChunk = 2;
-            compPolicy.maxContextTokens = config.componentMaxContextTokens;
+            if (config.componentMaxContextTokens > 0)
+            {
+                compPolicy.maxContextTokens = config.componentMaxContextTokens;
+            }
             if (config.conversationReuse != ConversationReuse::FreshPerRun)
             {
                 // Shared conversations hold the history of every earlier run; pruning them

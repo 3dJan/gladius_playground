@@ -754,6 +754,7 @@ namespace gladius::agent::bench
           { return std::make_unique<SharedProvider>(*roleProviderPtr); });
         session.setComponentProviderFactory(std::move(componentProviderFactory));
         session.setEventQueue(&m_events);
+        session.setContextPolicy(m_contextBuilder.contextPolicy());
 
         agent::DesignSessionConfig config;
         config.autonomy = AutonomyLevel::WorkAutonomously;

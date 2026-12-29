@@ -16,6 +16,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -244,6 +245,13 @@ namespace gladius::agent
             m_permissionPolicySet = true;
         }
 
+        /// @brief Use the host's context policy (model window, payload and image budgets) in
+        ///        every phase instead of ContextBuilder's unlimited defaults
+        void setContextPolicy(ContextPolicy policy)
+        {
+            m_contextPolicy = std::move(policy);
+        }
+
         /// @brief Forward host interaction hooks to every nested agent run
         void setRunHooks(AgentRunHooks hooks) noexcept
         {
@@ -312,6 +320,7 @@ namespace gladius::agent
         AgentRunControl * m_runControl = nullptr;
         PermissionPolicy m_policy;
         bool m_permissionPolicySet = false;
+        std::optional<ContextPolicy> m_contextPolicy;
         AgentRunHooks m_runHooks;
         StallDecisionCallback m_stallDecisionCallback;
         PhaseRunner m_phaseRunner;

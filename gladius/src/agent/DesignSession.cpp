@@ -839,6 +839,17 @@ namespace gladius::agent
         ContextBuilder contextBuilder;
         contextBuilder.setRole(role);
         contextBuilder.setGeometryToolSurface(false);
+        if (m_contextPolicy.has_value())
+        {
+            contextBuilder.setContextPolicy(*m_contextPolicy);
+        }
+        else
+        {
+            ContextPolicy policy = contextBuilder.contextPolicy();
+            policy.maxImagesInHistory = 2;
+            policy.imagePruneChunk = 2;
+            contextBuilder.setContextPolicy(policy);
+        }
         if (m_ctx.skills != nullptr)
         {
             contextBuilder.setAvailableSkills(registry, *m_ctx.skills);
@@ -1015,6 +1026,10 @@ namespace gladius::agent
         ContextBuilder contextBuilder;
         contextBuilder.setRole(AgentRole::Concept);
         contextBuilder.setGeometryToolSurface(false);
+        if (m_contextPolicy.has_value())
+        {
+            contextBuilder.setContextPolicy(*m_contextPolicy);
+        }
         if (m_ctx.skills != nullptr)
         {
             contextBuilder.setAvailableSkills(registry, *m_ctx.skills);
@@ -1466,7 +1481,9 @@ namespace gladius::agent
                 contextBuilder.setAvailableSkills(registry, *m_ctx.skills);
             }
             {
-                ContextPolicy devPolicy = contextBuilder.contextPolicy();
+                ContextPolicy devPolicy = m_contextPolicy.has_value()
+                                              ? *m_contextPolicy
+                                              : contextBuilder.contextPolicy();
                 devPolicy.maxImagesInHistory = 2;
                 devPolicy.imagePruneChunk = 2;
                 if (config.orchestrator.componentMaxContextTokens > 0)
@@ -1924,6 +1941,10 @@ namespace gladius::agent
             orchestrator.setEventQueue(m_eventQueue);
             orchestrator.setRunControl(m_runControl);
             orchestrator.setPermissionPolicy(m_policy);
+            if (m_contextPolicy.has_value())
+            {
+                orchestrator.setContextPolicy(*m_contextPolicy);
+            }
             orchestrator.setRunHooks(m_runHooks);
             orchestrator.setUserRequest(userRequest);
             orchestrator.setSharedConversation(m_sharedRunConversation);

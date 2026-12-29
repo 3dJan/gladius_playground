@@ -12,15 +12,16 @@ namespace gladius::design::agent_tool_output
         /// @brief Base64 payloads the model cannot read and does not need to decide anything
         constexpr std::string_view kBase64Suffix = "Base64";
         /// @brief Internal id counters of the design graph, never useful to the model
-        constexpr std::array<std::string_view, 4> kInternalCounters = {
-          "nextReqId", "nextNodeId", "nextVariantId", "nextConfigId"};
+        constexpr std::array<std::string_view, 5> kInternalCounters = {
+          "nextReqId", "nextNodeId", "nextVariantId", "nextConfigId", "nextRefImageId"};
 
         /// @brief Removes values that carry no information for the model
         void dropEmptyValues(nlohmann::json & obj)
         {
             for (auto it = obj.begin(); it != obj.end();)
             {
-                bool const empty = it->is_null() || it->is_string()
+                bool const empty = it->is_null()
+                                 || (it->is_string() && it->get<std::string>().empty())
                                  || (it->is_array() && it->empty())
                                  || (it->is_object() && it->empty());
                 it = empty ? obj.erase(it) : std::next(it);
@@ -155,7 +156,7 @@ namespace gladius::design::agent_tool_output
             graph.erase(std::string{key});
         }
 
-        for (auto const section : {"variants", "configurations"})
+        for (auto const section : {"variants", "configurations", "referenceImages"})
         {
             auto found = graph.find(section);
             if (found == graph.end() || !found->is_array())
