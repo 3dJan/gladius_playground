@@ -118,6 +118,8 @@ box is usually enough. Worked gyroid and lattice examples are in the
   [Windows](building-windows.md#opencl-not-found-at-configure-time).
 - **Missing third-party packages:** initialise and bootstrap the vcpkg submodule
   (`git submodule update --init --recursive`, then `vcpkg/bootstrap-vcpkg`).
+- **`redefinition of 'ImVec2'` while building:** a stale precompiled header, not a code error —
+  see [stale precompiled headers](developer_onboarding.md#stale-precompiled-headers).
 - **Empty preview, no error:** check for a level set that references the function and a domain
   mesh ([core concepts](concepts.md)).
 - **Browser startup or WebGPU errors:** read the on-page status message and the

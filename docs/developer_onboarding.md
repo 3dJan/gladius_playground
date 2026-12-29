@@ -55,6 +55,29 @@ There is a “no OpenCL tests” preset:
 
 That preset sets `ENABLE_OPENCL_TESTS=OFF` so OpenCL-dependent tests won’t be compiled/enabled.
 
+### Stale precompiled headers
+
+`Build ALL` failing with `redefinition of 'ImVec2'`, `redefinition of 'ImVec4'` and a flood of
+`redefinition of default argument` inside `imgui.h` is not a code error: the precompiled header
+being used was built against replaced vcpkg headers. A `vcpkg.json` change reinstalls
+`out/build/<preset>/vcpkg_installed`, which rewrites every header with a new inode but identical
+bytes, and the `buildcache` launcher (`USE_CACHE=ON`) then hands back a pre reinstall PCH. Clang
+accepts it because `src/CMakeLists.txt` validates PCH inputs by content, so the PCH’s
+`#pragma once` state no longer matches the header on disk.
+
+Recovery — drop the generated PCHs and the cached copies, then build again:
+
+```bash
+find gladius/out/build/<preset>/src/CMakeFiles -name 'cmake_pch.hxx.pch' -delete
+find ~/.buildcache/c -type f -size +20M -exec dirname {} \; | xargs -n1 rm -rf   # cached PCH entries
+```
+
+A precompiled header is by far the largest cache entry, so the size filter selects exactly those;
+`buildcache -C` is the blunt alternative if you do not mind recompiling everything else.
+Deleting only the files in the build tree is not enough: the launcher regenerates the identical
+stale PCH because its key does not cover the PCH header list. The same applies after editing
+`GLADIUS_CORE_PCH_HEADERS`.
+
 ## Running
 
 ### From the build tree

@@ -330,10 +330,17 @@ set(GLADIUS_CORE_PCH_HEADERS
     <fmt/format.h>
 )
 
+# <imgui.h> stays out of the PCH on purpose. It guards itself with `#pragma once` only,
+# and that guard is keyed on the header's inode, unlike the `#ifndef` guards used by the
+# other PCH headers. vcpkg reinstalls rewrite installed headers (new inode, same bytes), so
+# a compile launcher can hand back a PCH whose pragma-once state points at the replaced
+# file; Clang accepts it (see GLADIUS_PCH_COMPILE_OPTIONS below) and every translation unit
+# that includes <imgui.h> then reparses it and fails with "redefinition of 'ImVec2'" and a
+# flood of "redefinition of default argument". The other PCH headers are macro-guarded, so
+# they survive that case; imgui.h is parsed per translation unit instead.
 if (NOT MSVC)
     list(APPEND GLADIUS_CORE_PCH_HEADERS
-        <Eigen/Core>
-        <imgui.h>)
+        <Eigen/Core>)
 endif()
 
 set(GLADIUS_MCP_PCH_HEADERS
@@ -355,6 +362,9 @@ target_precompile_headers(${BINARY} PRIVATE ${GLADIUS_CORE_PCH_HEADERS})
 # compile launcher such as buildcache can hand back a PCH built before that
 # reinstall). Comparing content instead of mtime keeps the PCH usable in both
 # cases and lets every Clang-based platform share one cache.
+# Consequence: a launcher-served PCH can be inode-stale without Clang noticing, so
+# only headers with `#ifndef` include guards may go into the PCH - a header that
+# relies on `#pragma once` alone would be reparsed. See the note above <imgui.h>.
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(GLADIUS_PCH_COMPILE_OPTIONS -fpch-validate-input-files-content)
 else()
