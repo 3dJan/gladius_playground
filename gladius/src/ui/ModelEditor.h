@@ -273,7 +273,7 @@ namespace gladius::ui
         bool isNodeSelected(nodes::NodeId nodeId);
         void switchModel();
         void outline();
-        void resourceOutline();
+        void meshResourceOutline();
         void functionOutline();
         void newModelDialog();
         void onQueryNewNode();

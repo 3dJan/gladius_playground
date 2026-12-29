@@ -128,11 +128,13 @@ namespace gladius::ui
 
     void ResourceView::render(SharedDocument document)
     {
+        renderMeshResources(document);
+        renderImageStacks(document);
+    }
+
+    void ResourceView::renderMeshResources(SharedDocument document)
+    {
         if (!document)
-        {
-            return;
-        }
-        if (!document->getCore())
         {
             return;
         }
@@ -140,7 +142,7 @@ namespace gladius::ui
         // Check if export is in progress - disable modifications
         bool const exportInProgress = m_exportState != nullptr && m_exportState->isExportInProgress();
         std::optional<ResourceKey> pendingResourceDeletion;
-        
+
         auto & resourceManager = document->getGeneratorContext().resourceManager;
 
         auto const & resources = resourceManager.getResourceMap();
@@ -149,19 +151,19 @@ namespace gladius::ui
                                              ImGuiTreeNodeFlags_OpenOnDoubleClick |
                                              ImGuiTreeNodeFlags_SpanAvailWidth;
 
-        ImGuiTreeNodeFlags nodeFlags = baseFlags | ImGuiTreeNodeFlags_Leaf;
-        ImGuiTreeNodeFlags infoNodeFlags = ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_DefaultOpen;
-
         ImGui::BeginGroup();
         if (ImGui::TreeNodeEx("Mesh Resources", baseFlags | ImGuiTreeNodeFlags_DefaultOpen))
         {
             ImGui::Indent();
             ImGui::BeginDisabled(exportInProgress);
+#if defined(GLADIUS_ENABLE_OPENCL) && defined(GLADIUS_ENABLE_OPENVDB)
             if (ImGui::Button("Import STL"))
             {
                 addMesh(document);
             }
+#endif
 
+#if defined(GLADIUS_ENABLE_OPENVDB)
             if (ImGui::Button("Add current bounding box"))
             {
                 document->addBoundingBoxAsMesh();
@@ -171,6 +173,7 @@ namespace gladius::ui
             {
                 m_showCustomBoxDialog = true;
             }
+#endif
             ImGui::EndDisabled();
 
             ImGui::Unindent();
@@ -412,6 +415,36 @@ namespace gladius::ui
                      "Traditional 3D models made of triangles.\n"
                      "Meshes define the surface of your objects using connected triangles\n"
                      "and can include properties like color and texture.");
+
+        // Process async file dialog results
+        processAsyncFileDialog(document);
+
+        if (pendingResourceDeletion.has_value())
+        {
+            document->deleteResource(*pendingResourceDeletion);
+        }
+    }
+
+    void ResourceView::renderImageStacks(SharedDocument document)
+    {
+        if (!document || !document->getCore())
+        {
+            return;
+        }
+
+        // Check if export is in progress - disable modifications
+        bool const exportInProgress = m_exportState != nullptr && m_exportState->isExportInProgress();
+        std::optional<ResourceKey> pendingResourceDeletion;
+
+        auto & resourceManager = document->getGeneratorContext().resourceManager;
+
+        auto const & resources = resourceManager.getResourceMap();
+
+        ImGuiTreeNodeFlags const baseFlags = ImGuiTreeNodeFlags_OpenOnArrow |
+                                             ImGuiTreeNodeFlags_OpenOnDoubleClick |
+                                             ImGuiTreeNodeFlags_SpanAvailWidth;
+
+        ImGuiTreeNodeFlags infoNodeFlags = ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_DefaultOpen;
 
         // Process async file dialog results
         processAsyncFileDialog(document);

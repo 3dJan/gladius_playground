@@ -23,7 +23,14 @@ namespace gladius::ui
     class ResourceView
     {
       public:
+        /// @brief Render all resource sections (mesh resources followed by image stacks).
         void render(SharedDocument document);
+
+        /// @brief Render the mesh resources section.
+        void renderMeshResources(SharedDocument document);
+
+        /// @brief Render the image stacks section.
+        void renderImageStacks(SharedDocument document);
 
         /// @brief Set the export state for blocking UI modifications during export
         void setExportState(ExportState * state)

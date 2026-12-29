@@ -436,6 +436,8 @@ namespace gladius::ui
             markModelAsModified();
         }
 
+        meshResourceOutline();
+
         ImGui::BeginGroup();
         if (ImGui::TreeNodeEx("Advanced (3MF)", baseFlags))
         {
@@ -520,7 +522,7 @@ namespace gladius::ui
                          "Import beam lattices from 3MF files with embedded beam lattice data,\n"
                          "or create them programmatically using beam and ball primitive data.\n");
 
-            resourceOutline();
+            m_resourceView.renderImageStacks(m_doc);
 
             ImGui::TreePop();
         }
@@ -535,9 +537,9 @@ namespace gladius::ui
         ImGui::End();
     }
 
-    void ModelEditor::resourceOutline()
+    void ModelEditor::meshResourceOutline()
     {
-        m_resourceView.render(m_doc);
+        m_resourceView.renderMeshResources(m_doc);
     }
 
     void ModelEditor::functionOutline()
