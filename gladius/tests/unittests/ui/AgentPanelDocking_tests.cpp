@@ -14,6 +14,11 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
 
 namespace gladius::ui::tests
 {
@@ -138,6 +143,55 @@ namespace gladius::ui::tests
             return std::clamp(kDockspaceSize.x * agentMetrics::panelDefaultWidthRatio,
                                agentMetrics::panelMinWidthPx,
                                agentMetrics::panelMaxWidthPx);
+        }
+
+        /// @brief Reads the shipped default layout, resolved without relying on the working directory
+        [[nodiscard]] std::string loadShippedImguiIni()
+        {
+            namespace fs = std::filesystem;
+            // The shipped layout lives at <project root>/src/imgui.ini. Resolve it from the test
+            // source location first, then from the working directories a test run may use.
+            std::vector<fs::path> const roots = {
+              fs::path(__FILE__).parent_path().parent_path().parent_path(),
+              fs::path{},
+              fs::path{"../../.."},
+              fs::path{"../../../.."},
+              fs::path{"../../../../.."},
+              fs::path{"../../../../../.."},
+            };
+            for (fs::path const & root : roots)
+            {
+                std::vector<fs::path> const candidates = {
+                  root / "src" / "imgui.ini",
+                  root / "gladius" / "src" / "imgui.ini",
+                };
+                for (fs::path const & candidate : candidates)
+                {
+                    if (fs::exists(candidate))
+                    {
+                        std::ifstream file(candidate);
+                        return std::string(std::istreambuf_iterator<char>(file),
+                                           std::istreambuf_iterator<char>());
+                    }
+                }
+            }
+            return {};
+        }
+
+        /// @brief Dockspace id recorded in an ini's [Docking][Data] section
+        [[nodiscard]] ImGuiID shippedDockspaceID(std::string const & ini)
+        {
+            auto const dockSpacePos = ini.find("DockSpace");
+            if (dockSpacePos == std::string::npos)
+            {
+                return 0;
+            }
+            auto const idPos = ini.find("ID=0x", dockSpacePos);
+            if (idPos == std::string::npos)
+            {
+                return 0;
+            }
+            return static_cast<ImGuiID>(std::stoul(ini.substr(idPos + 5, 8), nullptr, 16));
         }
 
         /// @brief Backend-less ImGui context with docking enabled and no ini file
@@ -373,5 +427,77 @@ namespace gladius::ui::tests
         ImGuiWindow * panel = panelWindow();
         ASSERT_NE(panel, nullptr);
         EXPECT_EQ(panel->DockId, 0u);
+    }
+
+    TEST_F(AgentPanelDockingFixture, ShippedDefaultLayout_DefaultPanelPass_PanelDockedToRightOfShippedTree)
+    {
+        // This is the "Reset Window Layout" path on a desktop surface: the shipped tree loads
+        // without any Design Agent entry, and the one-shot default pass has to dock the panel to
+        // the right of it without losing the rest of the tree.
+        std::string const shippedIni = loadShippedImguiIni();
+        ASSERT_FALSE(shippedIni.empty()) << "shipped src/imgui.ini could not be located";
+        ImGui::LoadIniSettingsFromMemory(shippedIni.data(), shippedIni.size());
+
+        FrameOptions const options{.extraWindowName = kPreviewWindowName};
+        DockedPanelFrame frame(LayoutPass::Default, options);
+        DockedPanelFrame settled(LayoutPass::None, options);
+
+        // The fixture recreates the app's dockspace call sequence, so its id must match the one
+        // recorded in the shipped layout; otherwise the shipped dock tree never attaches.
+        EXPECT_EQ(frame.dockspaceID(), shippedDockspaceID(shippedIni));
+
+        ImGuiWindow * panel = panelWindow();
+        ASSERT_NE(panel, nullptr);
+        ASSERT_NE(panel->DockNode, nullptr);
+        EXPECT_NE(panel->DockId, 0u);
+        EXPECT_EQ(ImGui::DockNodeGetRootNode(panel->DockNode)->ID, frame.dockspaceID());
+
+        ImGuiDockNode * parent = panel->DockNode->ParentNode;
+        ASSERT_NE(parent, nullptr);
+        EXPECT_EQ(parent->SplitAxis, ImGuiAxis_X);
+        EXPECT_EQ(parent->ChildNodes[1], panel->DockNode);
+
+        // The shipped tree survives next to the panel: Preview keeps a central slot to the left.
+        ImGuiWindow * preview = ImGui::FindWindowByName(kPreviewWindowName);
+        ASSERT_NE(preview, nullptr);
+        ASSERT_NE(preview->DockNode, nullptr);
+        ImGuiDockNode * root = ImGui::DockNodeGetRootNode(preview->DockNode);
+        EXPECT_NE(root->CentralNode, nullptr);
+        EXPECT_LE(root->CentralNode->Pos.x + root->CentralNode->Size.x, panel->DockNode->Pos.x);
+    }
+
+    TEST_F(AgentPanelDockingFixture, ProfileRoundTrip_CompactBackToDesktop_PanelRedockedToRight)
+    {
+        // Desktop first run: the default layout docks the panel to the right.
+        DockedPanelFrame desktopFirst(LayoutPass::Default);
+        DockedPanelFrame desktopSettled(LayoutPass::None);
+
+        // Resize to phone width: the profile switch clears the stored layout and the compact
+        // layout hands the whole main space to the panel.
+        FrameOptions const phone{.size = kPhoneSize};
+        clearStoredLayout(desktopSettled.dockspaceID(), {kAgentPanelWindowName});
+        DockedPanelFrame compact(LayoutPass::Compact, phone);
+        DockedPanelFrame compactSettled(LayoutPass::None, phone);
+        ImGuiWindow * phonePanel = panelWindow();
+        ASSERT_NE(phonePanel, nullptr);
+        ASSERT_NE(phonePanel->DockNode, nullptr);
+        EXPECT_EQ(phonePanel->DockNode->ParentNode, nullptr);
+        EXPECT_NEAR(phonePanel->Size.x, kPhoneSize.x, 8.f);
+
+        // Resize back: the second profile switch must rebuild the right-hand column.
+        clearStoredLayout(compactSettled.dockspaceID(), {kAgentPanelWindowName});
+        DockedPanelFrame desktopAgain(LayoutPass::Default);
+        DockedPanelFrame desktopAgainSettled(LayoutPass::None);
+
+        ImGuiWindow * panel = panelWindow();
+        ASSERT_NE(panel, nullptr);
+        ASSERT_NE(panel->DockNode, nullptr);
+        EXPECT_NE(panel->DockId, 0u);
+        ImGuiDockNode * parent = panel->DockNode->ParentNode;
+        ASSERT_NE(parent, nullptr);
+        EXPECT_EQ(parent->SplitAxis, ImGuiAxis_X);
+        EXPECT_EQ(parent->ChildNodes[1], panel->DockNode);
+        EXPECT_GT(panel->DockNode->Pos.x, parent->ChildNodes[0]->Pos.x);
+        EXPECT_NEAR(panel->Size.x, expectedPanelWidth(), 8.f);
     }
 } // namespace gladius::ui::tests

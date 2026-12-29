@@ -2123,6 +2123,12 @@ namespace gladius::ui
             clearStoredLayout(dockspaceID, {kAgentPanelWindowName});
             m_surfaceProfile = profile;
             m_defaultAgentPanelLayoutApplied = false;
+            if (profile == ui::SurfaceProfile::Desktop)
+            {
+                // The compact layout hid the panels that compete for the main space; bring back
+                // the ones that were visible so the desktop layout is complete again.
+                restorePanelsHiddenForCompact();
+            }
         }
 
         if (!m_defaultAgentPanelLayoutApplied &&
@@ -2132,9 +2138,13 @@ namespace gladius::ui
             m_defaultAgentPanelLayoutApplied = true;
 
             // On a phone the panel owns the main space, so the panels that compete for it start
-            // hidden; the top bar toggles bring them back one at a time.
+            // hidden; the top bar toggles bring them back one at a time. Remember which of them
+            // were visible so the return to Desktop can restore them.
             if (profile == ui::SurfaceProfile::Compact)
             {
+                m_compactHiddenPanels.capture(m_modelEditor.isVisible(),
+                                              m_sliceView.isVisible(),
+                                              m_renderWindow.isVisible());
                 m_modelEditor.setVisibility(false);
                 m_sliceView.hide();
                 m_isSlicePreviewVisible = false;
@@ -2200,6 +2210,15 @@ namespace gladius::ui
             std::cerr << "Warning: Failed to load the default window layout: " << ex.what() << "\n";
         }
 
+        // Let the next frame re-apply the profile's default dock layout on top of the bundled
+        // tree: the shipped layout may predate panels added after it was recorded (e.g. the
+        // Design Agent), and the bundled tree alone carries no dock reference for them.
+        m_defaultAgentPanelLayoutApplied = false;
+
+        // The reset also brings back panels the compact layout hid, so the desktop layout is
+        // complete again instead of leaving them hidden.
+        restorePanelsHiddenForCompact();
+
         // Write the reset layout to disk right away so a crash or browser close cannot lose it.
         m_mainView.storeWindowSettings();
 
@@ -2207,6 +2226,29 @@ namespace gladius::ui
         {
             m_logger->addEvent({"Window layout reset to defaults", events::Severity::Info});
         }
+    }
+
+    void MainWindow::restorePanelsHiddenForCompact()
+    {
+        if (!m_compactHiddenPanels.any())
+        {
+            return;
+        }
+
+        if (m_compactHiddenPanels.restoreModelEditor)
+        {
+            m_modelEditor.setVisibility(true);
+        }
+        if (m_compactHiddenPanels.restoreSlice)
+        {
+            m_sliceView.show();
+        }
+        if (m_compactHiddenPanels.restorePreview)
+        {
+            m_renderWindow.show();
+        }
+
+        m_compactHiddenPanels.clear();
     }
 
     void MainWindow::showCompactMainSpaceWindow(char const * windowName)

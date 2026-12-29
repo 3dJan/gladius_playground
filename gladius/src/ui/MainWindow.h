@@ -18,6 +18,7 @@
 #if defined(GLADIUS_ENABLE_OPENCL)
 #include "CliExportDialog.h"
 #endif
+#include "CompactHiddenPanels.h"
 #include "ExportState.h"
 #include "FileDialogService.h"
 #include "GLView.h"
@@ -369,6 +370,8 @@ namespace gladius::ui
         bool m_showSaveBeforeFileOperation{false};
         /// @brief Guards the one-shot default right-dock of the Design Agent panel
         bool m_defaultAgentPanelLayoutApplied{false};
+        /// @brief Panels the compact layout hid, so returning to Desktop can restore them
+        ui::CompactHiddenPanels m_compactHiddenPanels;
         /// @brief Surface profile the current dock layout was built for
         ui::SurfaceProfile m_surfaceProfile{ui::SurfaceProfile::Desktop};
         /// @brief ID of the main window dockspace, valid while the docking area is submitted
@@ -389,6 +392,9 @@ namespace gladius::ui
 
         /// @brief Restores the bundled default window layout and persists it immediately
         void resetWindowLayout();
+
+        /// @brief Re-shows the panels the compact layout hid and clears the record
+        void restorePanelsHiddenForCompact();
         bool m_showExportInProgressWarning{false};
         PendingFileOperation m_pendingFileOperation{PendingFileOperation::None};
         std::optional<std::filesystem::path> m_pendingOpenFilename;
