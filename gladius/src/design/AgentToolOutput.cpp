@@ -187,6 +187,26 @@ namespace gladius::design::agent_tool_output
 
         capCollection(graph["nodes"], 4096, "nodes");
         capCollection(graph["requirements"], 2048, "requirements");
+        if (auto changes = graph.find("pendingRequirementChanges");
+            changes != graph.end() && changes->is_array())
+        {
+            constexpr std::size_t MAX_PENDING_REQUIREMENT_CHANGES = 3;
+            if (changes->size() > MAX_PENDING_REQUIREMENT_CHANGES)
+            {
+                std::size_t const omitted = changes->size() - MAX_PENDING_REQUIREMENT_CHANGES;
+                nlohmann::json kept = nlohmann::json::array();
+                for (std::size_t index = changes->size() - MAX_PENDING_REQUIREMENT_CHANGES;
+                     index < changes->size();
+                     ++index)
+                {
+                    kept.push_back((*changes)[index]);
+                }
+                kept.push_back({{"trimmed", "pendingRequirementChanges"},
+                                 {"omitted", omitted},
+                                 {"note", "older requirement changes omitted"}});
+                *changes = std::move(kept);
+            }
+        }
         return graph;
     }
 
@@ -253,6 +273,41 @@ namespace gladius::design::agent_tool_output
             }
         }
         return names;
+    }
+
+    nlohmann::json ambiguousProgramFunctions(std::string const & snippet,
+                                              std::vector<std::string> const & wanted)
+    {
+        nlohmann::json ambiguous = nlohmann::json::array();
+        if (wanted.empty())
+        {
+            return ambiguous;
+        }
+        std::vector<std::pair<std::string, unsigned>> functions;
+        for (auto const & block : splitFunctions(snippet))
+        {
+            std::string const name = headerName(block);
+            if (!name.empty())
+            {
+                functions.emplace_back(name, headerId(block));
+            }
+        }
+        for (auto const & request : wanted)
+        {
+            std::vector<unsigned> ids;
+            for (auto const & [name, id] : functions)
+            {
+                if (name == request)
+                {
+                    ids.push_back(id);
+                }
+            }
+            if (ids.size() > 1)
+            {
+                ambiguous.push_back({{"name", request}, {"ids", ids}});
+            }
+        }
+        return ambiguous;
     }
 
     std::vector<std::string> programFunctionEntries(std::string const & snippet)

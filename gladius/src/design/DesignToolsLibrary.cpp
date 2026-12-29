@@ -8,6 +8,7 @@
 #include "../io/3mf/Lib3mfLoader.h"
 #include "../io/3mf/LibraryMetadata.h"
 #include "../nodes/Assembly.h"
+#include "../nodes/FunctionDeduplicator.h"
 
 #include <algorithm>
 #include <cctype>
@@ -235,11 +236,82 @@ namespace gladius::design::detail
                       return {{"success", false}, {"error", "Library item contains no functions"}};
                   }
 
+                  std::set<nodes::ResourceId> preExistingIds;
+                  if (auto const assembly = ctx.document->getAssembly())
+                  {
+                      for (auto const & [id, model] : assembly->getFunctions())
+                      {
+                          preExistingIds.insert(id);
+                          if (model
+                              && model->getDisplayName().value_or("") == targetFuncName)
+                          {
+                              return {{"success", true},
+                                      {"alreadyImported", true},
+                                      {"functionId", id},
+                                      {"functionName", targetFuncName},
+                                      {"snippet",
+                                       ExpressionToGraphConverter::convertGraphToSnippet(
+                                         *model)}};
+                          }
+                      }
+                  }
+
                   auto const match = ctx.document->mergeAndResolve(entryPath, targetFuncName);
                   if (match.id == 0)
                   {
                       return {{"success", false},
                               {"error", "Failed to import library function: " + targetFuncName}};
+                  }
+
+                  nodes::ResourceId resolvedId = match.id;
+                  nlohmann::json deduplicatedFunctions = nlohmann::json::array();
+                  if (auto const assembly = ctx.document->getAssembly())
+                  {
+                      auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                      std::vector<nodes::ResourceId> newIds;
+                      for (auto const & [id, model] : assembly->getFunctions())
+                      {
+                          if (model && !preExistingIds.contains(id)
+                              && id != assembly->getAssemblyModelId())
+                          {
+                              newIds.push_back(id);
+                          }
+                      }
+                      for (auto const newId : newIds)
+                      {
+                          auto const newModel = assembly->findModel(newId);
+                          if (!newModel)
+                          {
+                              continue;
+                          }
+                          nodes::ResourceId keep = 0;
+                          for (auto const & [oldId, oldModel] : assembly->getFunctions())
+                          {
+                              if (oldId == assembly->getAssemblyModelId() || !oldModel
+                                  || preExistingIds.find(oldId) == preExistingIds.end())
+                              {
+                                  continue;
+                              }
+                              if (oldModel->getDisplayName().value_or("")
+                                    == newModel->getDisplayName().value_or("")
+                                  && nodes::sameFunctionGraph(*oldModel, *newModel))
+                              {
+                                  keep = oldId;
+                                  break;
+                              }
+                          }
+                          if (keep != 0)
+                          {
+                              (void) nodes::FunctionDeduplicator::mergeInto(
+                                *assembly, newId, keep);
+                              deduplicatedFunctions.push_back(
+                                {{"removedId", newId}, {"keptId", keep}});
+                              if (resolvedId == newId)
+                              {
+                                  resolvedId = keep;
+                              }
+                          }
+                      }
                   }
 
                   ctx.document->update3mfModel();
@@ -259,7 +331,7 @@ namespace gladius::design::detail
                   if (auto const assembly = ctx.document->getAssembly())
                   {
                       auto const assemblyToken = ctx.document->waitForAssemblyToken();
-                      if (auto const it = assembly->getFunctions().find(match.id);
+                      if (auto const it = assembly->getFunctions().find(resolvedId);
                           it != assembly->getFunctions().end() && it->second)
                       {
                           importedSnippet =
@@ -267,12 +339,19 @@ namespace gladius::design::detail
                       }
                   }
 
-                  return {{"success", true},
-                          {"functionId", match.id},
-                          {"functionName",
-                           match.model ? match.model->getDisplayName().value_or(targetFuncName)
-                                       : targetFuncName},
-                          {"snippet", importedSnippet}};
+                  nlohmann::json res = {
+                    {"success", true},
+                    {"functionId", resolvedId},
+                    {"functionName",
+                     resolvedId == match.id && match.model
+                       ? match.model->getDisplayName().value_or(targetFuncName)
+                       : targetFuncName},
+                    {"snippet", importedSnippet}};
+                  if (!deduplicatedFunctions.empty())
+                  {
+                      res["deduplicatedFunctions"] = std::move(deduplicatedFunctions);
+                  }
+                  return res;
               }
               catch (std::exception const & ex)
               {

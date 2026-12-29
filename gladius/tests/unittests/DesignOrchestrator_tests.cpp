@@ -764,6 +764,16 @@ namespace gladius::agent::tests
                                                  "  return length(pos) - 1.0;\n}\n");
         EXPECT_EQ(foreign.find("node_1_leaf_studs (ID: 4)"), std::string::npos);
         EXPECT_NE(foreign.find("node_1_leaf_studs (ID: "), std::string::npos);
+
+        // Act 3: even a free guessed id is replaced by the next monotonic id, never reused
+        std::string const freeGuess =
+          design::detail::normalizeScopedSnippet(ctx,
+                                                 "// Function: node_1_leaf_trim (ID: 500)\n"
+                                                 "float node_1_leaf_trim_500(vec3 pos) {\n"
+                                                 "  return length(pos) - 2.0;\n}\n");
+        EXPECT_EQ(freeGuess.find("node_1_leaf_trim (ID: 500)"), std::string::npos);
+        EXPECT_NE(freeGuess.find("node_1_leaf_trim (ID: 222)"), std::string::npos)
+          << freeGuess;
     }
 
     TEST(NormalizeScopedSnippet, DuplicateHeadersAndStaleCalls_AllPointAtSurvivingId)
@@ -1871,6 +1881,19 @@ namespace gladius::agent::tests
             EXPECT_EQ(secondAt, std::string::npos)
               << "fresh mode must not stack leaf prompts on one conversation";
         }
+    }
+
+    TEST(DesignOrchestrator_ConversationReuse, LeafStaticContext_OmitsTemplateBuiltinsFromInventory)
+    {
+        // Act
+        auto const requests = runTwoComponentsWithReuse(ConversationReuse::SharedPrefix);
+
+        // Assert: the opening inventory names the component namespace instead of spending the
+        // 24-line budget on template builtins 1..24
+        ASSERT_FALSE(requests.empty());
+        auto const text = allRequestText(requests.front());
+        EXPECT_NE(text.find("No own or imported functions yet"), std::string::npos);
+        EXPECT_EQ(text.find("- 1: "), std::string::npos);
     }
 
     TEST(DesignOrchestrator_ConversationReuse, SharedPrefix_SharesImmutablePrefixWithoutLeafBleed)

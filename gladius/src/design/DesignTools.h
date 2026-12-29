@@ -151,8 +151,23 @@ namespace gladius::design
         /// @details The listing is large and append-only history keeps it cached; re-sending an
         ///          unchanged copy only costs tokens, so a repeat request answers "unchanged".
         std::uint64_t lastSentSnippetRevision = std::numeric_limits<std::uint64_t>::max();
+        /// @brief Revision of the last filtered program listing sent to the model
+        std::uint64_t lastFilteredSnippetRevision = std::numeric_limits<std::uint64_t>::max();
+        /// @brief Requested names of the last filtered program listing
+        std::string lastFilteredSnippetKey;
         std::uint64_t cachedSummaryRevision = 0;
+        std::uint64_t cachedSummaryPreviewRevision = 0;
+        std::string cachedSummaryKey;
         nlohmann::json cachedModelSummary;
+        std::uint64_t cachedBoundingBoxRevision = std::numeric_limits<std::uint64_t>::max();
+        std::uint64_t cachedBoundingBoxPreviewRevision = 0;
+        nlohmann::json cachedBoundingBox;
+        std::uint64_t lastSpatialContextRevision = std::numeric_limits<std::uint64_t>::max();
+        std::uint64_t lastSpatialContextPreviewRevision = 0;
+        std::uint64_t lastPlaneRevision = std::numeric_limits<std::uint64_t>::max();
+        std::uint64_t lastPlanePreviewRevision = 0;
+        std::string lastPlaneKey;
+        nlohmann::json lastPlaneResult;
         std::uint64_t lastAppliedSnippetRevision = std::numeric_limits<std::uint64_t>::max();
         std::string lastAppliedSnippet;
 

@@ -524,7 +524,7 @@ namespace gladius::design::detail
                     {"success", false},
                     {"error", capture.error.empty() ? "Viewport capture returned empty image"
                                                     : capture.error}};
-                  (void) attachProgramValidationIfInvalid(ctx.document, err);
+                  (void) attachProgramValidationBriefIfInvalid(ctx.document, err);
                   co_return err;
               }
               if (!fromCache)
@@ -601,7 +601,7 @@ namespace gladius::design::detail
                   {
                       res["boundsWarning"] = failure->toText();
                   }
-                  (void) attachProgramValidationIfInvalid(ctx.document, res);
+                  (void) attachProgramValidationBriefIfInvalid(ctx.document, res);
               }
               co_return res;
           });
@@ -641,7 +641,16 @@ namespace gladius::design::detail
                 {"description", "View width in mm (0 = auto-fit to model bounds)"}}},
               {"gridSpacingMm",
                {{"type", "number"},
-                {"description", "Coordinate grid spacing in mm (default: 10, 0 = off)"}}}}}},
+                {"description", "Coordinate grid spacing in mm (default: 10, 0 = off)"}}},
+              {"includeSpatialContext",
+               {{"type", "boolean"},
+                {"description",
+                 "Include the world-placement scene graph even when it was already sent for this "
+                 "document revision"}}},
+              {"force",
+               {{"type", "boolean"},
+                {"description",
+                 "Re-render even when the same plane was already rendered for this revision"}}}}}},
            tools::ToolPolicy::ReadOnly},
           [&ctx](nlohmann::json const & args) -> coro::task<nlohmann::json>
           {
@@ -681,6 +690,37 @@ namespace gladius::design::detail
                     std::clamp(args.value("height", 512), 64, 1024));
                   spec.spanMm = std::max(0.0f, args.value("spanMm", 0.0f));
                   spec.gridSpacingMm = std::max(0.0f, args.value("gridSpacingMm", 10.0f));
+                  ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
+                  std::string const planeKey = args.dump();
+                  if (!args.value("force", false)
+                      && ctx.cache.lastPlaneRevision == ctx.cache.assemblyRevision
+                      && ctx.cache.lastPlanePreviewRevision
+                           == ctx.cache.lastPreviewTargetRevision
+                      && ctx.cache.lastPlaneKey == planeKey
+                      && ctx.cache.lastPlaneResult.is_object())
+                  {
+                      nlohmann::json cached = ctx.cache.lastPlaneResult;
+                      cached["unchanged"] = true;
+                      cached["note"] =
+                        "Same plane and document revision as the previous result; the image was "
+                        "not re-rendered. Pass force=true to resend it.";
+                      co_return cached;
+                  }
+
+                  auto attachSpatialContext = [&](nlohmann::json & response)
+                  {
+                      bool const changed =
+                        ctx.cache.lastSpatialContextRevision != ctx.cache.assemblyRevision
+                        || ctx.cache.lastSpatialContextPreviewRevision
+                             != ctx.cache.lastPreviewTargetRevision;
+                      if (changed || args.value("includeSpatialContext", false))
+                      {
+                          response["spatialContext"] = spatialContext(*ctx.document);
+                          ctx.cache.lastSpatialContextRevision = ctx.cache.assemblyRevision;
+                          ctx.cache.lastSpatialContextPreviewRevision =
+                            ctx.cache.lastPreviewTargetRevision;
+                      }
+                  };
 
 #if defined(GLADIUS_ENABLE_WEBGPU)
                   auto const pumpWebGpu = [&ctx]
@@ -719,12 +759,12 @@ namespace gladius::design::detail
                                             {"emptySceneNote", note},
                                             {"planeHint", note}};
                       res.update(framing.toJson());
-                      res["spatialContext"] = spatialContext(*ctx.document);
+                      attachSpatialContext(res);
                       if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
                       {
                           res["boundsWarning"] = failure->toText();
                       }
-                      (void) attachProgramValidationIfInvalid(ctx.document, res);
+                      (void) attachProgramValidationBriefIfInvalid(ctx.document, res);
                       co_return res;
                   }
 #if defined(GLADIUS_ENABLE_WEBGPU)
@@ -763,7 +803,6 @@ namespace gladius::design::detail
                                  image.data.end(),
                                  bytes.begin(),
                                  [](unsigned char b) { return static_cast<std::byte>(b); });
-                  nlohmann::json spatial = spatialContext(*ctx.document);
                   nlohmann::json res = {{"success", true},
                                         {"mimeType", "image/png"},
                                         {"base64", agent::encodeBase64(bytes)},
@@ -771,7 +810,7 @@ namespace gladius::design::detail
                                         {"metrics", metrics.toJson()}};
                   res.update(detail::previewTargetMetadata(*ctx.document));
                   res.update(framing.toJson());
-                  res["spatialContext"] = std::move(spatial);
+                  attachSpatialContext(res);
                   if (auto const failure = ctx.document->getBoundsFailure(); failure.has_value())
                   {
                       res["boundsWarning"] = failure->toText();
@@ -811,13 +850,21 @@ namespace gladius::design::detail
                             "pass originMm at the model centre.";
                       }
                   }
-                  (void) attachProgramValidationIfInvalid(ctx.document, res);
+                  (void) attachProgramValidationBriefIfInvalid(ctx.document, res);
+                  {
+                      nlohmann::json cached = res;
+                      cached.erase("base64");
+                      ctx.cache.lastPlaneRevision = ctx.cache.assemblyRevision;
+                      ctx.cache.lastPlanePreviewRevision = ctx.cache.lastPreviewTargetRevision;
+                      ctx.cache.lastPlaneKey = planeKey;
+                      ctx.cache.lastPlaneResult = std::move(cached);
+                  }
                   co_return res;
               }
               catch (std::exception const & ex)
               {
                   nlohmann::json err = {{"success", false}, {"error", ex.what()}};
-                  (void) attachProgramValidationIfInvalid(ctx.document, err);
+                  (void) attachProgramValidationBriefIfInvalid(ctx.document, err);
                   co_return err;
               }
           });
@@ -989,7 +1036,11 @@ namespace gladius::design::detail
                   {
                       invalidResp["success"] = false;
                       invalidResp["valid"] = false;
-                      invalidResp["error"] = invalidResp["validationSummary"];
+                      invalidResp["error"] =
+                        "Program is in an invalid state (" +
+                        std::to_string(invalidResp.value("validationErrorCount", 0)) +
+                        " error(s)); fix the validationErrors with set_program_snippet, then call "
+                        "finish_design again.";
                       invalidResp["hint"] =
                         "Fix the reported graph validation errors (such as missing connections or "
                         "type mismatches) with set_program_snippet, then call finish_design again.";
@@ -1335,13 +1386,23 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", "No active document"}};
               }
+              ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
+              if (ctx.cache.cachedBoundingBoxRevision == ctx.cache.assemblyRevision
+                  && ctx.cache.cachedBoundingBoxPreviewRevision
+                       == ctx.cache.lastPreviewTargetRevision
+                  && ctx.cache.cachedBoundingBox.is_object())
+              {
+                  nlohmann::json cached = ctx.cache.cachedBoundingBox;
+                  cached["cached"] = true;
+                  return cached;
+              }
               auto const bbox = ctx.document->computeBoundingBox();
               bool const valid =
                 bbox.min.x < bbox.max.x && bbox.min.y < bbox.max.y && bbox.min.z < bbox.max.z;
               if (!valid)
               {
                   nlohmann::json err = {{"success", false}, {"error", "Bounding box is empty or invalid"}};
-                  (void) attachProgramValidationIfInvalid(ctx.document, err);
+                  (void) attachProgramValidationBriefIfInvalid(ctx.document, err);
                   return err;
               }
               double const centerX = 0.5 * (static_cast<double>(bbox.min.x) + bbox.max.x);
@@ -1375,29 +1436,17 @@ namespace gladius::design::detail
               std::string domainInterpretation;
               if (entirelyOutside)
               {
-                  // The old |coordinate| >= halfExtent test called this "clipped", which sent the
-                  // agent looking for a geometry bug when the model is simply placed elsewhere.
-                  std::string const originText =
-                    std::to_string(objectOrigin[0]) + ", " + std::to_string(objectOrigin[1]) +
-                    ", " + std::to_string(objectOrigin[2]);
                   domainInterpretation =
-                    "The model is placed at (" + std::to_string(centerX) + ", " +
-                    std::to_string(centerY) + ", " + std::to_string(centerZ) +
-                    ") by the document's 3MF transform (object origin (" + originText +
-                    ")), so it lies outside the default +/-" + std::to_string(halfExtent) +
-                    " mm evaluation domain, which is centred on the world origin. This is a "
-                    "placement fact, not a geometry bug: do NOT move the geometry to the "
-                    "origin. Pass an explicit minPoint/maxPoint around the model (or let the "
-                    "tool default to the model bounds) when the domain matters. Bounds are "
-                    "world coordinates measured against the origin.";
+                    "World coordinates: the document transform places the model away from the "
+                    "origin; do not move the geometry. Use minPoint/maxPoint around the model "
+                    "when the domain matters.";
               }
               else if (crossesDomain)
               {
                   domainInterpretation =
-                    "The box crosses the evaluation domain of +/-" + std::to_string(halfExtent)
-                    + " mm, so the part is clipped to flat faces at the boundary. Bounds are "
-                      "world coordinates measured against the origin, not against the box's own "
-                      "center.";
+                    "World coordinates: the box crosses the +/-"
+                    + std::to_string(halfExtent)
+                    + " mm evaluation domain and is clipped at the boundary.";
               }
               else if (std::abs(bbox.min.x) > halfExtent * 0.5 || std::abs(bbox.max.x) > halfExtent * 0.5
                        || std::abs(bbox.min.y) > halfExtent * 0.5
@@ -1406,10 +1455,9 @@ namespace gladius::design::detail
                        || std::abs(bbox.max.z) > halfExtent * 0.5)
               {
                   domainInterpretation =
-                    "The box is offset from the origin; the domain gates compare each coordinate "
-                    "with +/-"
-                    + std::to_string(halfExtent)
-                    + " mm, not the box extent about its own center.";
+                    "World coordinates: the box is offset from the origin; domain gates compare "
+                    "each coordinate with +/-"
+                    + std::to_string(halfExtent) + " mm, not the box extent.";
               }
               if (!domainInterpretation.empty())
               {
@@ -1440,21 +1488,22 @@ namespace gladius::design::detail
                                            {probe->probeDomain.max[0],
                                             probe->probeDomain.max[1],
                                             probe->probeDomain.max[2]}}};
-                  std::string probeInterpretation =
-                    std::string{"probe result: min/max are world coordinates, so the model may "
-                                "sit away from the origin (see offsetFromOriginMm) without being "
-                                "wrong; expect per-axis dimensional error up to +/-"} +
-                    std::to_string(probe->errorBound) +
-                    " mm from the voxel grid; treat the model as matching a nominal size when "
-                    "the measured size is within the error margin plus the checklist tolerance";
+                  std::string const probeNote =
+                    "Voxel probe error: +/-" + std::to_string(probe->errorBound) + " mm per axis.";
                   if (res.contains("interpretation"))
                   {
-                      probeInterpretation =
-                        res["interpretation"].get<std::string>() + " " + probeInterpretation;
+                      res["interpretation"] =
+                        res["interpretation"].get<std::string>() + " " + probeNote;
                   }
-                  res["interpretation"] = std::move(probeInterpretation);
+                  else
+                  {
+                      res["interpretation"] = probeNote;
+                  }
               }
-              (void) attachProgramValidationIfInvalid(ctx.document, res);
+              (void) attachProgramValidationBriefIfInvalid(ctx.document, res);
+              ctx.cache.cachedBoundingBoxRevision = ctx.cache.assemblyRevision;
+              ctx.cache.cachedBoundingBoxPreviewRevision = ctx.cache.lastPreviewTargetRevision;
+              ctx.cache.cachedBoundingBox = res;
               return res;
           });
 
@@ -1485,7 +1534,7 @@ namespace gladius::design::detail
                                      report.minWallThicknessMm <= 0.0
                                        || report.minWallThicknessMm >= limits.minWallThicknessMm},
                                     {"warnings", report.warnings}};
-              (void) attachProgramValidationIfInvalid(ctx.document, res);
+              (void) attachProgramValidationBriefIfInvalid(ctx.document, res);
               return res;
           });
 
@@ -1522,7 +1571,7 @@ namespace gladius::design::detail
               // "Not measured on purpose" must never read as "measured and clean".
               res["analysisSkipped"] = ruleSet.isUnconstrained();
               res["blockingViolations"] = hasBlockingViolations(evaluateRules(report, ruleSet));
-              (void) attachProgramValidationIfInvalid(ctx.document, res);
+              (void) attachProgramValidationBriefIfInvalid(ctx.document, res);
               return res;
           });
 

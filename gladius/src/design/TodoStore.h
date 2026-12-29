@@ -241,7 +241,11 @@ namespace gladius::design
                                           {"properties",
                                            {{"label", {{"type", "string"}}},
                                             {"checked", {{"type", "boolean"}}},
-                                            {"scopeNodeId", {{"type", "string"}}},
+                                            {"scopeNodeId",
+                                             {{"type", "string"},
+                                              {"description",
+                                               "Leaf node id this entry verifies; required on "
+                                               "component leaf entries during decomposition."}}},
                                             {"evidence", {{"type", "object"}}},
                                             {"assumed", {{"type", "boolean"}}},
                                             {"specification", std::move(specification)}}}};

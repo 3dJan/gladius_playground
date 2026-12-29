@@ -280,10 +280,43 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", error}};
               }
+              bool const hasChecks = !checks.empty();
+              bool const scoped = std::any_of(
+                checks.begin(),
+                checks.end(),
+                [](ChecklistEntry const & entry) { return !entry.scopeNodeId.empty(); });
               std::string const id = ctx.todos->addItem(
                 args.value("title", ""), args.value("description", ""), std::move(checks));
               notifyDesignStateChanged(ctx);
-              return {{"success", true}, {"todoId", id}};
+              nlohmann::json res = {{"success", true}, {"todoId", id}};
+              std::vector<std::string> leafIds;
+              for (auto const & [nodeId, node] : ctx.graph.nodes())
+              {
+                  if (node.children.empty()
+                      && (node.type == DesignNodeType::Component
+                          || node.type == DesignNodeType::Function
+                          || node.type == DesignNodeType::Feature))
+                  {
+                      leafIds.push_back(nodeId);
+                  }
+              }
+              if (!leafIds.empty() && hasChecks && !scoped)
+              {
+                  std::string names;
+                  for (std::size_t index = 0; index < leafIds.size() && index < 8; ++index)
+                  {
+                      if (!names.empty())
+                      {
+                          names += ", ";
+                      }
+                      names += leafIds[index];
+                  }
+                  res["warning"] =
+                    "None of these checklist entries carries a scopeNodeId. The decomposition "
+                    "gate requires at least one entry scoped to each leaf (" +
+                    names + ").";
+              }
+              return res;
           });
 
         registry.registerSyncTool(
@@ -542,7 +575,11 @@ namespace gladius::design::detail
               {
                   result["note"] = "Result capped at the requested limit; refine the query if needed.";
               }
-              result["hint"] = "Use get_knowledge with an entry id to read a truncated summary in full.";
+              result["hint"] =
+                hits.empty()
+                  ? std::string{"No matching knowledge entries were found; do not repeat the search "
+                                 "with a near-identical query."}
+                  : std::string{"Use get_knowledge with an entry id to read a truncated summary in full."};
               return result;
           });
 

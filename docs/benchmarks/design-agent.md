@@ -131,10 +131,12 @@ aggregate report test must see the other runs in the same process.
 | `GLADIUS_AGENT_BENCH_OUTPUT` | `agent_bench` | output directory for report + artifacts |
 | `GLADIUS_USER_LIBRARY_DIR` | unset | hermetic user-library sandbox (also used by the benchmark) |
 | `GLADIUS_AGENT_PROVIDER_DUMP` | unset | write each provider request as `request-NNN.json` in this directory (images redacted to their byte count). This is how a prompt-cache regression is found: diff consecutive requests and check that every byte sent before is still sent unchanged |
+| `GLADIUS_AGENT_BENCH_PROMPT_DUMP` | `1` | include the complete request and response of every turn in the trace; `0` writes a compact trace without the conversation bodies |
 
 Benchmark runs are always traced (`<output>/<taskId>/trace.jsonl`). For the interactive app the
-trace is opt-in — see [Profiling and bottleneck analysis](#profiling-and-bottleneck-analysis):
-`GLADIUS_AGENT_TRACE=<file>` and `GLADIUS_AGENT_TRACE_PROMPT=1`.
+trace is opt-in with `GLADIUS_AGENT_TRACE=<file>` — see
+[Profiling and bottleneck analysis](#profiling-and-bottleneck-analysis); the full conversation is
+included by default and `GLADIUS_AGENT_TRACE_PROMPT=0` disables it.
 
 ## Metrics
 
@@ -265,14 +267,18 @@ Every run writes `<output>/<taskId>/trace.jsonl`, one JSON object per line. All 
 | `type` | emitted by | interesting fields |
 | --- | --- | --- |
 | `run_meta` | host | model, endpoint, limits — describes the run, never a timeline span |
-| `turn` | `AgentLoop` | `durationMs`, `buildMs` (context assembly), `completionMs`, `ttftMs`, `firstTokenMs` (first generated token, reasoning included), `firstContentMs` (first *visible* output), `streamEvents`, `thinkingChars`, `textChars`, `toolJsonChars`, `promptBytes` (per component), `context` (`imagesKept`, `messagesSent`, `messagesPruned`), `usage`, `stopReason` |
+| `turn` | `AgentLoop` | `durationMs`, `buildMs` (context assembly), `completionMs`, `ttftMs`, `firstTokenMs` (first generated token, reasoning included), `firstContentMs` (first *visible* output), `streamEvents`, `thinkingChars`, `textChars`, `toolJsonChars`, `promptBytes` (per component), `context` (`imagesKept`, `messagesSent`, `messagesPruned`), `usage`, `tokenCost` (`newInputTokens`, `cachedInputTokens`, `cacheWriteTokens`, `outputTokens`, `totalPromptTokens`, `totalTokens`), `request` (full conversation sent: system prompt, message parts and tool definitions), `response` (full answer: text, reasoning, tool calls, stop reason, success, error, usage, timing), `stopReason` |
 | `tool_call` | `AgentLoop` | `name`, `policy`, `durationMs`, `success`, `denied`, `argsBytes`, `resultBytes`, trimmed `error` |
-| `phase` | harness | `name` (`seed_document`, `export_stl`, `measure_mesh`, `save_document`, `render:isometric`, `judge`), `durationMs` |
-| `note` | `AgentLoop` | `kind`: `retry_after_failure`, `autonomous_nudge`, `truncation_nudge`, `empty_completion_retry` — this is how wasted turns get attributed |
+| `phase` | harness | `name` (`seed_document`, `export_stl`, `measure_mesh`, `save_document`, `render:isometric`, `judge`), `durationMs`; the judge phase also carries its `tokenCost` and, with the conversation dump enabled, `request`/`response` |
+| `note` | `AgentLoop` | `kind`: `retry_after_failure`, `autonomous_nudge`, `truncation_nudge`, `empty_completion_retry` — this is how wasted turns get attributed. `llm_call` notes carry the complete `request`/`response` and `tokenCost` of side calls (history compaction, vision judge) |
 
-With `GLADIUS_AGENT_TRACE_PROMPT=1` each `turn` also carries the full request (system prompt plus
-messages). That is megabytes per run, so it stays opt-in; it is the only way to see *what* the model
-was actually sent when the aggregate says the prompt is too big.
+Every `turn` carries the full conversation in both directions by default: `request` is what was sent
+(system prompt, all messages including tool calls, tool results and image descriptors, and the tool
+definitions) and `response` is what came back (text, reasoning, tool calls, stop reason, success and
+error). That is megabytes per run, so `GLADIUS_AGENT_TRACE_PROMPT=0` (or
+`GLADIUS_AGENT_BENCH_PROMPT_DUMP=0`) disables the conversation bodies while keeping `tokenCost`.
+The token cost splits the new (uncached) input tokens from the cached input tokens and also reports
+cache writes and output, which makes prompt-cache and prefill bottlenecks directly visible.
 
 Alongside it, `<output>/<taskId>/timeline.json` is Chrome Trace Event JSON: open it in
 [Perfetto](https://ui.perfetto.dev) or `chrome://tracing`. Two lanes keep agent work and measurement
@@ -296,6 +302,7 @@ python3 scripts/agent_bench_profile.py /tmp/agent_bench_v4 /tmp/agent_bench_v6  
 | Is the harness or the model the bottleneck? | time split: `modelMs` / `toolMs` / `harnessMs` / `contextBuildMs` / `unaccountedMs` (`unaccountedMs` is reported instead of being hidden) |
 | Is a turn slow because of prefill, hidden reasoning, or decoding? | `modelPrefillMs` / `modelThinkingMs` / `modelGenerateMs`, `ttftP50Ms`/`ttftP95Ms` and `prefillTokPerSec`/`decodeTokPerSec` — prefill ends at the **first generated token**, because a reasoning model starts generating long before any of it is visible; thinking is the gap to the first visible output |
 | Is the prompt cache working at all? | `cacheMissTurns`, `cacheRewindTurns` (turns whose cached prefix got *shorter* — the signature of history being rewritten in place), `systemPromptMutations`, `historyPrunes` / `prunedMessages` |
+| What did the tokens cost, new vs cached? | `tokenCost.newInputTokens`, `tokenCost.cachedInputTokens`, `tokenCost.cacheWriteTokens`, `tokenCost.outputTokens`, `tokenCost.totalTokens` (also printed by `agent_bench_profile.py` and `formatProfileSummary`) |
 | Is the prompt the problem, and which part of it? | `contextTax` (Σ per-turn prompt tokens ÷ final-turn prompt tokens — how much history is re-sent), `promptBytesByComponent` |
 | Did one tool result poison the context? | `largestToolResultBytes` + turn |
 | Which tool should be made cheaper first? | tool ranking by total time, with failures and output bytes |
@@ -538,12 +545,12 @@ reproduced as a test:
 
 ```bash
 GLADIUS_AGENT_TRACE=/tmp/gladius_agent/trace.jsonl \
-GLADIUS_AGENT_TRACE_PROMPT=1 \
 ./gladius
 ```
 
-On run completion the profile summary goes to `stderr` and `trace.jsonl.timeline.json` is written next
-to the trace.
+On run completion the profile summary (including the new/cached token cost) goes to `stderr` and
+`trace.jsonl.timeline.json` is written next to the trace. Set `GLADIUS_AGENT_TRACE_PROMPT=0` to omit
+the conversation bodies from the trace.
 
 ### LEGO brick: hardened gates and the 5-minute objective
 

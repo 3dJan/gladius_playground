@@ -167,6 +167,24 @@ namespace gladius::nodes
         return best;
     }
 
+    size_t FunctionDeduplicator::mergeInto(Assembly & assembly,
+                                           ResourceId duplicateId,
+                                           ResourceId canonicalId)
+    {
+        if (duplicateId == 0 || canonicalId == 0 || duplicateId == canonicalId)
+        {
+            return 0;
+        }
+        if (assembly.findModel(duplicateId) == nullptr
+            || assembly.findModel(canonicalId) == nullptr)
+        {
+            return 0;
+        }
+        size_t const updated = updateInternalReferences(assembly, duplicateId, canonicalId);
+        assembly.deleteModel(duplicateId);
+        return updated;
+    }
+
     size_t FunctionDeduplicator::countInternalReferences(
         ResourceId functionId,
         Assembly const & assembly)

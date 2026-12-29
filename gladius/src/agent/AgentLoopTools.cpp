@@ -237,6 +237,26 @@ namespace gladius::agent
               {"denied", outcome.denied},
               {"argsBytes", call.arguments.dump().size()},
               {"resultBytes", outcome.result.dump().size()}};
+            if (outcome.result.is_object())
+            {
+                std::size_t validationBytes = 0;
+                for (auto const * key : {"validationErrors", "validationSummary"})
+                {
+                    if (outcome.result.contains(key))
+                    {
+                        validationBytes += outcome.result[key].dump().size();
+                    }
+                }
+                if (validationBytes > 0)
+                {
+                    record["validationPayloadBytes"] = validationBytes;
+                }
+                if (outcome.result.contains("candidateSnippet"))
+                {
+                    record["candidateSnippetBytes"] =
+                      outcome.result["candidateSnippet"].dump().size();
+                }
+            }
             if (!outcome.success && outcome.result.is_object()
                 && outcome.result.contains("error") && outcome.result["error"].is_string())
             {

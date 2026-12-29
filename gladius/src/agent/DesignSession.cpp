@@ -18,6 +18,59 @@ namespace gladius::agent
 {
     namespace
     {
+        /// @brief Todo summary that hides items whose scoped entries point at nodes no longer in the graph
+        /// @details A run resumed after a failed/older session can carry todos scoped to deleted nodes
+        ///          (e.g. level_0/stack_assembly). Showing them makes the model invent nodes to satisfy
+        ///          them, so they are collapsed into one stale-count line instead.
+        std::string summarizeTodosForGraph(design::TodoStore const & todos,
+                                            design::DesignGraph const & graph)
+        {
+            std::ostringstream out;
+            std::size_t staleItems = 0;
+            for (auto const & item : todos.items())
+            {
+                if (!item.checklist.empty())
+                {
+                    bool anyVisible = false;
+                    for (auto const & entry : item.checklist)
+                    {
+                        if (entry.scopeNodeId.empty()
+                            || graph.findNode(entry.scopeNodeId) != nullptr)
+                        {
+                            anyVisible = true;
+                            break;
+                        }
+                    }
+                    if (!anyVisible)
+                    {
+                        ++staleItems;
+                        continue;
+                    }
+                }
+                out << "- [" << design::toString(item.status) << "] " << item.id << ": "
+                    << item.title;
+                if (!item.checklist.empty())
+                {
+                    std::size_t doneCount = 0;
+                    for (auto const & entry : item.checklist)
+                    {
+                        if (entry.checked)
+                        {
+                            ++doneCount;
+                        }
+                    }
+                    out << " (" << doneCount << "/" << item.checklist.size() << " checks)";
+                }
+                out << "\n";
+            }
+            if (staleItems > 0)
+            {
+                out << "- (" << staleItems
+                    << " stale todo item(s) scoped to missing nodes omitted)\n";
+            }
+            return out.str();
+        }
+
         bool hasScopedChecklistEntry(design::TodoStore const & todos, std::string const & nodeId)
         {
             for (auto const & item : todos.items())
@@ -927,7 +980,7 @@ namespace gladius::agent
                                                   + "] \"" + requirement.description + "\"\n";
                   }
                   snap.designGraphSummary = m_graph.summarize();
-                  snap.todoSummary = m_todos.summarize();
+                  snap.todoSummary = summarizeTodosForGraph(m_todos, m_graph);
                   return snap;
               },
             .traceRecorder = trace,
@@ -1084,7 +1137,7 @@ namespace gladius::agent
                                                   + "] \"" + requirement.description + "\"\n";
                   }
                   snap.designGraphSummary = m_graph.summarize();
-                  snap.todoSummary = m_todos.summarize();
+                  snap.todoSummary = summarizeTodosForGraph(m_todos, m_graph);
                   snap.designPlanSummary = m_graph.plan().summarizeCard();
                   return snap;
               },
@@ -1349,6 +1402,9 @@ namespace gladius::agent
                 session.error = gateError;
                 return session;
             }
+            // The requirements role is the one that must reconcile user edits; later roles
+            // must not re-read the whole (possibly stale) pending-change list.
+            (void) m_graph.consumePendingRequirementChanges();
         }
 
         if (config.runConcept && config.designPlanMode != DesignPlanMode::Off
@@ -1624,7 +1680,7 @@ namespace gladius::agent
                           snap.requirementsSummary = currentRequirements;
                       }
                       snap.designGraphSummary = m_graph.summarize();
-                      snap.todoSummary = m_todos.summarize();
+                      snap.todoSummary = summarizeTodosForGraph(m_todos, m_graph);
                       snap.designPlanSummary = m_graph.plan().summarizeCard();
                       if (m_ctx.visualJudge && m_ctx.captureViewport)
                       {

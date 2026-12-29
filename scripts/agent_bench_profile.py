@@ -8,8 +8,9 @@ Usage:
 
 A trace is the `trace.jsonl` written by GLADIUS_AGENT_TRACE or by a benchmark run
 (`<output>/<task>/trace.jsonl`). Records are `run_meta`, `turn`, `tool_call`, `phase`
-and `note`; the aggregation mirrors `analyzeTrace()` in src/agent/trace so the script
-and the benchmark report can never disagree about a number.
+and `note` (`llm_call` notes hold side completions such as history compaction or the
+vision judge); the aggregation mirrors `analyzeTrace()` in src/agent/trace so the
+script and the benchmark report can never disagree about a number.
 
 The output is ordered by what an optimization could actually win: time split first,
 then the model-turn shape (prefill versus generation), then context growth, then the
@@ -91,7 +92,10 @@ def analyze(records, wall_ms=0):
         "lastPromptTokens": 0,
         "peakPromptTokens": 0,
         "totalPromptTokens": 0,
+        "newInputTokens": 0,
         "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "outputTokens": 0,
         "contextTax": 0.0,
         "cacheHitRate": 0.0,
         "cacheMissTurns": 0,
@@ -166,7 +170,11 @@ def analyze(records, wall_ms=0):
                 ttft_samples.append(ttft)
 
             usage = rec.get("usage", {})
-            cache_read = usage.get("cacheReadTokens", 0)
+            token_cost = rec.get("tokenCost") or {}
+            new_input = token_cost.get("newInputTokens", usage.get("inputTokens", 0))
+            cache_read = token_cost.get("cachedInputTokens", usage.get("cacheReadTokens", 0))
+            cache_write = token_cost.get("cacheWriteTokens", usage.get("cacheWriteTokens", 0))
+            output = token_cost.get("outputTokens", usage.get("outputTokens", 0))
             if cache_read <= 0:
                 out["cacheMissTurns"] += 1
             # The cached prefix can only shrink if bytes sent before were rewritten. On a growing
@@ -188,10 +196,12 @@ def analyze(records, wall_ms=0):
             if ctx.get("messagesPruned", 0) > 0:
                 out["historyPrunes"] += 1
 
-            prompt = usage.get("totalPromptTokens", 0)
-            output = usage.get("outputTokens", 0)
+            prompt = token_cost.get("totalPromptTokens", usage.get("totalPromptTokens", 0))
             out["totalPromptTokens"] += prompt
-            out["cacheReadTokens"] += usage.get("cacheReadTokens", 0)
+            out["newInputTokens"] += new_input
+            out["cacheReadTokens"] += cache_read
+            out["cacheWriteTokens"] += cache_write
+            out["outputTokens"] += output
             if turn_index == 1:
                 out["firstPromptTokens"] = prompt
             out["lastPromptTokens"] = prompt
@@ -351,6 +361,10 @@ def print_profile(profile, label):
                                     profile["totalPromptTokens"],
                                     profile["contextTax"],
                                     profile["cacheHitRate"] * 100.0))
+    print("  token cost: new={} cached={} cacheWrite={} output={} total={}".format(
+        profile["newInputTokens"], profile["cacheReadTokens"], profile["cacheWriteTokens"],
+        profile["outputTokens"],
+        profile["totalPromptTokens"] + profile["outputTokens"]))
     print("  prompt cache: misses={}/{} rewrites={} systemPromptMutations={} | images kept={} "
           "inLastTurn={} | historyPrunes={} prunedMessages={}".format(
               profile["cacheMissTurns"], profile["turns"], profile["cacheRewindTurns"],
@@ -398,6 +412,7 @@ SCALAR_KEYS = (
     "unaccountedMs", "turnP50Ms", "turnP95Ms", "turnMaxMs", "ttftP50Ms", "ttftP95Ms",
     "prefillTokPerSec", "decodeTokPerSec", "thinkingChars", "textChars", "toolJsonChars",
     "firstPromptTokens", "lastPromptTokens", "peakPromptTokens", "totalPromptTokens",
+    "newInputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens",
     "contextTax", "cacheHitRate", "cacheMissTurns", "cacheRewindTurns", "systemPromptMutations",
     "imagesKept", "imagesInHistoryLastTurn", "historyPrunes", "prunedMessages",
     "failedToolCalls", "turnsAfterFailure",

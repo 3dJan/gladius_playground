@@ -22,6 +22,7 @@
 #include <optional>
 #include <sstream>
 #include <string_view>
+#include <tuple>
 
 namespace gladius::design::detail
 {
@@ -530,8 +531,9 @@ namespace gladius::design::detail
         {
             evidence = {{"validationErrors", programErrors.value("validationErrors",
                                                                 nlohmann::json::array())}};
-            return programErrors.value("validationSummary",
-                                       std::string{"The program does not compile"});
+            return "The program does not compile (" +
+                   std::to_string(programErrors.value("validationErrorCount", 0)) +
+                   " validation error(s))";
         }
         auto const facts = collectRenderabilityFacts(ctx.document);
         if (!facts.isRenderable())
@@ -1154,8 +1156,7 @@ namespace gladius::design::detail
         auto const assembly = ctx.document->getAssembly();
 
         std::map<std::string, unsigned> idByName;
-        std::map<unsigned, std::string> nameById;
-        unsigned maxId = 0;
+        unsigned maxId = ctx.graph.functionIdHighWater();
         for (auto const & [fid, model] : assembly->getFunctions())
         {
             maxId = std::max(maxId, static_cast<unsigned>(fid));
@@ -1168,7 +1169,6 @@ namespace gladius::design::detail
             {
                 continue;
             }
-            nameById[fid] = name;
             auto const it = idByName.find(name);
             if (it == idByName.end() || fid > it->second)
             {
@@ -1199,8 +1199,11 @@ namespace gladius::design::detail
             {
                 target = existing->second;
             }
-            else if (header.id == 0 || nameById.contains(header.id))
+            else
             {
+                // A component never chooses a raw function ID: allocate a fresh one from the
+                // monotonic high-water mark so rollbacks and retries cannot hand out an ID that
+                // another component or an earlier attempt still references.
                 target = ++maxId;
             }
             // Remember the resolved id so a second header with the same name in the same
@@ -1221,6 +1224,7 @@ namespace gladius::design::detail
                 }
             }
         }
+        ctx.graph.raiseFunctionIdHighWater(maxId);
         for (auto const & [name, target] : remapByName)
         {
             // One pass per name rewrites both the bare and every stale qualified call form to
@@ -1551,26 +1555,75 @@ namespace gladius::design::detail
         }
     } // namespace
 
-    bool attachProgramValidationIfInvalid(Document * document, nlohmann::json & response)
+    namespace
+    {
+        std::string clipValidationText(std::string const & text, std::size_t maxChars)
+        {
+            if (text.size() <= maxChars)
+            {
+                return text;
+            }
+            return text.substr(0, maxChars) + "...";
+        }
+
+        struct GroupedIssue
+        {
+            nodes::ValidationIssue issue;
+            std::size_t occurrences = 0;
+        };
+    } // namespace
+
+    std::string validationIssueSignature(nodes::ValidationIssue const & issue)
+    {
+        return std::string{issueTypeName(issue.type)} + '|' + std::to_string(issue.modelId)
+               + '|' + issue.model + '|' + issue.node + '|' + issue.parameter + '|'
+               + issue.message;
+    }
+
+    std::vector<std::string> validationIssueSignatures(nodes::IssueList const & issueList)
+    {
+        std::vector<std::string> signatures;
+        for (auto const & issue : issueList.getAll())
+        {
+            if (issue.severity != nodes::IssueSeverity::Error)
+            {
+                continue;
+            }
+            signatures.push_back(validationIssueSignature(issue));
+        }
+        return signatures;
+    }
+
+    bool attachProgramValidationIfInvalid(Document * document,
+                                          nlohmann::json & response,
+                                          ValidationAttachmentOptions const & options)
     {
         if (document == nullptr || !document->getAssembly())
         {
             return false;
         }
-        bool const valid = document->validateAssemblyIfDirty(nodes::ValidationContext::Interactive);
+        (void) document->validateAssemblyIfDirty(nodes::ValidationContext::Interactive);
         auto const & issueList = document->getIssueList();
-        if (valid && !issueList.hasErrors())
+        if (!issueList.hasErrors())
         {
             return false;
         }
-        return appendProgramValidation(issueList, response);
+        return appendProgramValidation(issueList, response, options);
     }
 
-    bool appendProgramValidation(nodes::IssueList const & issueList, nlohmann::json & response)
+    bool attachProgramValidationBriefIfInvalid(Document * document, nlohmann::json & response)
+    {
+        ValidationAttachmentOptions options;
+        options.detail = ValidationDetail::Count;
+        return attachProgramValidationIfInvalid(document, response, options);
+    }
+
+    bool appendProgramValidation(nodes::IssueList const & issueList,
+                                  nlohmann::json & response,
+                                  ValidationAttachmentOptions const & options)
     {
         auto const issues = issueList.getAll();
-        nlohmann::json errorArray = nlohmann::json::array();
-        std::ostringstream summary;
+        std::vector<GroupedIssue> grouped;
         std::size_t errorCount = 0;
         for (auto const & issue : issues)
         {
@@ -1579,39 +1632,18 @@ namespace gladius::design::detail
                 continue;
             }
             ++errorCount;
-            char const * const typeStr = issueTypeName(issue.type);
-            errorArray.push_back({{"type", typeStr},
-                                  {"model", issue.model},
-                                  {"modelId", issue.modelId},
-                                  {"node", issue.node},
-                                  {"nodeId", issue.nodeId},
-                                  {"parameter", issue.parameter},
-                                  {"port", issue.port},
-                                  {"message", issue.message},
-                                  {"fixSuggestion", issue.fixSuggestion}});
-            summary << "- [" << typeStr << "] ";
-            if (!issue.model.empty())
+            auto const existing = std::find_if(grouped.begin(),
+                                                grouped.end(),
+                                                [&](GroupedIssue const & entry)
+                                                { return validationIssueSignature(entry.issue) == validationIssueSignature(issue); });
+            if (existing != grouped.end())
             {
-                summary << "In '" << issue.model << "'";
+                ++existing->occurrences;
             }
-            if (!issue.node.empty())
+            else
             {
-                summary << ", node '" << issue.node << "'";
+                grouped.push_back({issue, 1});
             }
-            if (!issue.parameter.empty())
-            {
-                summary << ", parameter '" << issue.parameter << "'";
-            }
-            if (!issue.model.empty() || !issue.node.empty() || !issue.parameter.empty())
-            {
-                summary << ": ";
-            }
-            summary << issue.message;
-            if (!issue.fixSuggestion.empty())
-            {
-                summary << " Fix: " << issue.fixSuggestion;
-            }
-            summary << "\n";
         }
 
         if (errorCount == 0)
@@ -1619,14 +1651,69 @@ namespace gladius::design::detail
             return false;
         }
 
-        std::string const header =
-          "Program is in an invalid state (" + std::to_string(errorCount)
-          + " error(s)) and cannot be compiled/rendered until fixed; reported geometry or "
-            "renders may be stale:\n";
         response["programValid"] = false;
         response["validationErrorCount"] = errorCount;
-        response["validationSummary"] = header + summary.str();
+        if (options.detail == ValidationDetail::Count)
+        {
+            return true;
+        }
+
+        std::sort(grouped.begin(),
+                  grouped.end(),
+                  [](GroupedIssue const & lhs, GroupedIssue const & rhs)
+                  {
+                      auto const key = [](nodes::ValidationIssue const & issue)
+                      {
+                          return std::make_tuple(issue.modelId,
+                                                 issue.model,
+                                                 issue.node,
+                                                 issue.parameter,
+                                                 static_cast<int>(issue.type),
+                                                 issue.message);
+                      };
+                      return key(lhs.issue) < key(rhs.issue);
+                  });
+
+        nlohmann::json errorArray = nlohmann::json::array();
+        std::size_t included = 0;
+        for (auto const & entry : grouped)
+        {
+            if (errorArray.size() >= options.maxErrors)
+            {
+                break;
+            }
+            auto const & issue = entry.issue;
+            nlohmann::json item = {{"type", issueTypeName(issue.type)},
+                                    {"modelId", issue.modelId},
+                                    {"message", clipValidationText(issue.message, 240)}};
+            if (!issue.model.empty())
+            {
+                item["model"] = issue.model;
+            }
+            if (!issue.node.empty())
+            {
+                item["node"] = issue.node;
+            }
+            if (!issue.parameter.empty())
+            {
+                item["parameter"] = issue.parameter;
+            }
+            if (!issue.fixSuggestion.empty())
+            {
+                item["fixSuggestion"] = clipValidationText(issue.fixSuggestion, 120);
+            }
+            if (entry.occurrences > 1)
+            {
+                item["occurrences"] = entry.occurrences;
+            }
+            included += entry.occurrences;
+            errorArray.push_back(std::move(item));
+        }
         response["validationErrors"] = std::move(errorArray);
+        if (included < errorCount)
+        {
+            response["omittedValidationErrorCount"] = errorCount - included;
+        }
         return true;
     }
 

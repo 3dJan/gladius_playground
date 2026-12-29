@@ -11,6 +11,7 @@
 #include "EnvironmentVariableOverrides.h"
 #include "TestDataPath.h"
 #include "nodes/DerivedNodes.h"
+#include "nodes/IssueList.h"
 #include "design/DesignCatalogue.h"
 #include "design/DesignGraph.h"
 #include "design/DesignTools.h"
@@ -26,6 +27,7 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <cstdlib>
 #include <memory>
@@ -632,7 +634,8 @@ namespace gladius::design::tests
           << result.dump();
     }
 
-    TEST(QueryTools_InvalidProgramState, ToolCalls_ReturnValidationSummaryAndErrors)    {
+    TEST(QueryTools_InvalidProgramState, ToolCalls_ReturnOnlyProgramValidAndErrorCount)
+    {
         // Arrange: create a function with an unconnected Addition node (MissingConnection)
         DocumentHarness harness{true, DesignToolSurface::Full};
         auto const fnId = harness.addShapeFunction("broken_fn", 60);
@@ -642,7 +645,7 @@ namespace gladius::design::tests
         ASSERT_NE(addNode, nullptr);
         harness.document->markValidationDirty();
 
-        // Act: query tools should all surface the invalid program state
+        // Act: query tools surface only the invalid state and its count
         auto const summaryResult = harness.executor.executeSync(
           "get_model_summary", {{"bounds", false}}, harness.cancellation);
         auto const bboxResult = harness.executor.executeSync(
@@ -650,20 +653,28 @@ namespace gladius::design::tests
         auto const captureResult = harness.executor.executeSync(
           "capture_viewport", {{"width", 64}, {"height", 64}}, harness.cancellation);
 
-        // Assert
+        // Assert: no multi-KB validation lists on routine read/inspection calls
         for (auto const & res : {summaryResult, bboxResult, captureResult})
         {
             EXPECT_FALSE(res.value("programValid", true)) << res.dump();
             EXPECT_GE(res.value("validationErrorCount", 0), 1) << res.dump();
-            EXPECT_NE(res.value("validationSummary", "").find("MissingConnection"),
-                      std::string::npos)
-              << res.dump();
-            ASSERT_TRUE(res.contains("validationErrors")) << res.dump();
-            ASSERT_FALSE(res["validationErrors"].empty()) << res.dump();
+            EXPECT_FALSE(res.contains("validationSummary")) << res.dump();
+            EXPECT_FALSE(res.contains("validationErrors")) << res.dump();
         }
+
+        // The dedicated tool still exposes compact, scoped error details on demand
+        auto const details = harness.executor.executeSync(
+          "get_program_validation", {{"functionId", static_cast<int>(fnId)}},
+          harness.cancellation);
+        EXPECT_TRUE(details.value("success", false)) << details.dump();
+        EXPECT_FALSE(details.value("programValid", true)) << details.dump();
+        EXPECT_GE(details.value("validationErrorCount", 0), 1) << details.dump();
+        ASSERT_TRUE(details.contains("validationErrors")) << details.dump();
+        EXPECT_LE(details["validationErrors"].size(), 8u) << details.dump();
+        EXPECT_FALSE(details.contains("validationSummary")) << details.dump();
     }
 
-    TEST(SetProgramSnippet_InvalidProgram, ToolCall_RollsBackAndReportsCandidate)
+    TEST(SetProgramSnippet_InvalidProgram, ToolCall_AllowsUnrelatedPreexistingValidationError)
     {
         // Arrange: a pre-existing unconnected node keeps the whole program invalid
         DocumentHarness harness{true, DesignToolSurface::Full};
@@ -683,7 +694,7 @@ namespace gladius::design::tests
         harness.document->markValidationDirty();
         ASSERT_EQ(harness.document->getAssembly()->findModel(61), nullptr);
 
-        // Act: an otherwise valid new function is applied to an invalid program
+        // Act: an otherwise valid new function is applied to a program with an unrelated error
         auto const result = harness.executor.executeSync(
           "set_program_snippet",
           {{"snippet",
@@ -693,30 +704,54 @@ namespace gladius::design::tests
             "}"}},
           harness.cancellation);
 
-        // Assert: rejected before publishing, so nothing from the snippet survives
-        EXPECT_FALSE(result.value("success", true)) << result.dump();
-        EXPECT_TRUE(result.value("rolledBack", false)) << result.dump();
-        EXPECT_NE(result.value("error", "").find("MissingConnection"), std::string::npos)
-          << result.dump();
-        EXPECT_TRUE(result.contains("candidateSnippet")) << result.dump();
+        // Assert: the unrelated pre-existing error does not block the local edit
+        EXPECT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_GE(result.value("preExistingValidationErrorCount", 0), 1u) << result.dump();
+        EXPECT_FALSE(result.contains("candidateSnippet")) << result.dump();
         auto const assembly = harness.document->getAssembly();
-        EXPECT_EQ(assembly->findModel(61), nullptr);
+        ASSERT_NE(assembly->findModel(61), nullptr);
         EXPECT_NE(assembly->findModel(brokenId), nullptr);
+    }
 
-        // Act: the same rejected candidate again
-        auto const again = harness.executor.executeSync(
+    TEST(SetProgramSnippet_InvalidProgram, ToolCall_RollsBackWhenEditIntroducesNewError)
+    {
+        // Arrange: a valid callee/caller pair; redefining the callee with an extra required input
+        // leaves the existing caller with an unconnected parameter
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+        auto const setup = harness.executor.executeSync(
           "set_program_snippet",
           {{"snippet",
-            "// Function: fresh_fn (ID: 61)\n"
-            "float fresh_fn_61(vec3 pos) {\n"
-            "  return length(pos) - 1.0;\n"
+            "// Function: callee (ID: 60)\n"
+            "float callee_60(vec3 pos, float a) {\n"
+            "  return length(pos) - a;\n"
+            "}\n"
+            "// Function: caller (ID: 61)\n"
+            "float caller_61(vec3 pos) {\n"
+            "  return callee_60(pos, 1.0);\n"
+            "}"}},
+          harness.cancellation);
+        ASSERT_TRUE(setup.value("success", false)) << setup.dump();
+
+        // Act: the new callee parameter is required but the caller was not updated
+        auto const result = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: callee (ID: 60)\n"
+            "float callee_60(vec3 pos, float a, float b) {\n"
+            "  return length(pos) - a - b;\n"
             "}"}},
           harness.cancellation);
 
-        // Assert: the repeated error is called out instead of being silently retried
-        EXPECT_FALSE(again.value("success", true)) << again.dump();
-        EXPECT_GE(again.value("repeatValidationErrorCount", 0u), 2u) << again.dump();
-        EXPECT_TRUE(again.contains("repeatHint")) << again.dump();
+        // Assert: rolled back and the new error is reported without the candidate program
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_TRUE(result.value("rolledBack", false)) << result.dump();
+        EXPECT_GE(result.value("newValidationErrorCount", 0), 1u) << result.dump();
+        EXPECT_FALSE(result.contains("candidateSnippet")) << result.dump();
+        EXPECT_FALSE(result.contains("validationSummary")) << result.dump();
+        auto const callee = harness.document->getAssembly()->findModel(60);
+        ASSERT_NE(callee, nullptr);
+        EXPECT_EQ(callee->getInputs().size(), 2u);
     }
 
     TEST(SetProgramSnippet_ParseError, ToolCall_RollsBackAndKeepsGraph)
@@ -1135,5 +1170,327 @@ namespace gladius::design::tests
         EXPECT_EQ(design::detail::classifyAgainstDomain(
                     {185.0, 194.0, 104.0}, {214.0, 205.0, 107.0}, 50.0),
                   design::detail::DomainRelation::Outside);
+    }
+
+    TEST(GetProgramSnippet_AmbiguousFunctionName, ToolCall_ReturnsIdsAndNoBodies)
+    {
+        // Arrange: two functions share a display name, as happens after retries
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.addShapeFunction("Part", 60);
+        harness.addShapeFunction("Part", 61);
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "get_program_snippet", {{"functions", {"Part"}}}, harness.cancellation);
+
+        // Assert: the ambiguity is reported instead of dumping both bodies
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        ASSERT_TRUE(result.contains("ambiguousFunctions")) << result.dump();
+        EXPECT_FALSE(result.contains("snippet")) << result.dump();
+        auto const & ids = result["ambiguousFunctions"][0]["ids"];
+        EXPECT_NE(std::find(ids.begin(), ids.end(), 60), ids.end()) << result.dump();
+        EXPECT_NE(std::find(ids.begin(), ids.end(), 61), ids.end()) << result.dump();
+    }
+
+    TEST(GetProgramSnippet_FilteredRepeat, ToolCall_ReturnsUnchangedMarkerUntilForced)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+        ExpressionParser parser;
+        auto const applied = ProgramSnippetApplier::apply(
+          "// Function: leaf_part (ID: 60)\n"
+          "float leaf_part_60(vec3 pos) {\n"
+          "  return length(pos) - 1.0;\n"
+          "}\n",
+          *harness.document->getAssembly(),
+          parser);
+        ASSERT_TRUE(applied.failed.empty());
+
+        // Act
+        auto const first = harness.executor.executeSync(
+          "get_program_snippet", {{"functions", {"leaf_part"}}}, harness.cancellation);
+        auto const second = harness.executor.executeSync(
+          "get_program_snippet", {{"functions", {"leaf_part"}}}, harness.cancellation);
+        auto const forced = harness.executor.executeSync(
+          "get_program_snippet",
+          {{"functions", {"leaf_part"}}, {"force", true}},
+          harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(first.value("success", false)) << first.dump();
+        EXPECT_NE(first.value("snippet", "").find("leaf_part_60"), std::string::npos)
+          << first.dump();
+        ASSERT_TRUE(second.value("success", false)) << second.dump();
+        EXPECT_TRUE(second.value("unchanged", false)) << second.dump();
+        EXPECT_TRUE(second.value("snippet", "x").empty()) << second.dump();
+        ASSERT_TRUE(forced.value("success", false)) << forced.dump();
+        EXPECT_NE(forced.value("snippet", "").find("leaf_part_60"), std::string::npos)
+          << forced.dump();
+    }
+
+    TEST(GetModelSummary_ComponentScope, ToolCall_ListsOnlyOwnFunctionsByDefault)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.addShapeFunction("own_part", 60);
+        harness.addShapeFunction("other_part", 61);
+        harness.ctx.componentScope = ComponentScope{"node_1", "own", {}, {}};
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "get_model_summary", nlohmann::json::object(), harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        ASSERT_TRUE(result.contains("functions")) << result.dump();
+        bool hasOwn = false;
+        bool hasOther = false;
+        for (auto const & fn : result["functions"])
+        {
+            hasOwn = hasOwn || fn.value("name", "") == "own_part";
+            hasOther = hasOther || fn.value("name", "") == "other_part";
+        }
+        EXPECT_TRUE(hasOwn) << result.dump();
+        EXPECT_FALSE(hasOther) << result.dump();
+        EXPECT_TRUE(result.contains("functionsNote")) << result.dump();
+        EXPECT_FALSE(result.contains("scene")) << result.dump();
+    }
+
+    TEST(GetModelSummary_BoundsTrue, ToolCall_SecondCallUsesCache)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+
+        // Act
+        auto const first = harness.executor.executeSync(
+          "get_model_summary", {{"bounds", true}}, harness.cancellation);
+        auto const second = harness.executor.executeSync(
+          "get_model_summary", {{"bounds", true}}, harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(first.value("success", false)) << first.dump();
+        ASSERT_TRUE(second.value("success", false)) << second.dump();
+        EXPECT_FALSE(first.value("cached", false)) << first.dump();
+        EXPECT_TRUE(second.value("cached", false)) << second.dump();
+        EXPECT_EQ(first.value("functionCount", -1), second.value("functionCount", -2));
+    }
+
+    TEST(GetBoundingBox_RepeatedAtSameRevision, ToolCall_ReturnsCachedResult)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+
+        // Act
+        auto const first = harness.executor.executeSync(
+          "get_bounding_box", nlohmann::json::object(), harness.cancellation);
+        auto const second = harness.executor.executeSync(
+          "get_bounding_box", nlohmann::json::object(), harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(first.value("success", false)) << first.dump();
+        ASSERT_TRUE(second.value("success", false)) << second.dump();
+        EXPECT_FALSE(first.value("cached", false)) << first.dump();
+        EXPECT_TRUE(second.value("cached", false)) << second.dump();
+    }
+
+    TEST(InspectPlaneIntersection_RepeatedRequest, ToolCall_OmitsSpatialContextAfterFirst)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        nlohmann::json args = {
+          {"preset", "xy"}, {"offsetMm", 250.0}, {"width", 64}, {"height", 64}};
+
+        // Act
+        auto const first = harness.executor.executeSync(
+          "inspect_plane_intersection", args, harness.cancellation);
+        auto const second = harness.executor.executeSync(
+          "inspect_plane_intersection", args, harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(first.value("success", false)) << first.dump();
+        ASSERT_TRUE(second.value("success", false)) << second.dump();
+        EXPECT_TRUE(first.contains("spatialContext")) << first.dump();
+        EXPECT_FALSE(second.contains("spatialContext")) << second.dump();
+    }
+
+    TEST(ImportLibraryItem_RepeatedCall, ToolCalls_AreIdempotent)
+    {
+        // Arrange
+        auto const root =
+          std::filesystem::temp_directory_path() / "gladius_library_import_idempotent_test";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "widgets");
+        std::filesystem::copy_file(
+          gladius::tests::resolveTestDataPath("testdata/SimpleGyroid.3mf"),
+          root / "widgets" / "gyroid_widget.3mf",
+          std::filesystem::copy_options::overwrite_existing);
+        gladius::tests::setEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR", root.string());
+
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+
+        // Act
+        auto const first = harness.executor.executeSync(
+          "import_library_item",
+          {{"category", "widgets"}, {"name", "gyroid_widget"}},
+          harness.cancellation);
+        auto const countAfterFirst = harness.document->getAssembly()->getFunctions().size();
+        auto const second = harness.executor.executeSync(
+          "import_library_item",
+          {{"category", "widgets"}, {"name", "gyroid_widget"}},
+          harness.cancellation);
+        auto const countAfterSecond = harness.document->getAssembly()->getFunctions().size();
+
+        gladius::tests::unsetEnvironmentVariable("GLADIUS_USER_LIBRARY_DIR");
+        std::filesystem::remove_all(root);
+
+        // Assert
+        ASSERT_TRUE(first.value("success", false)) << first.dump();
+        ASSERT_TRUE(second.value("success", false)) << second.dump();
+        EXPECT_TRUE(second.value("alreadyImported", false)) << second.dump();
+        EXPECT_EQ(first.value("functionId", 0), second.value("functionId", -1));
+        EXPECT_EQ(countAfterFirst, countAfterSecond);
+    }
+
+    TEST(SetProgramSnippets_ComponentScope, ToolCall_TracksOwnedFunctionIdsAndRemapsForeignId)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Component};
+        harness.seedTemplate();
+        harness.addShapeFunction("other_fn", 200);
+        harness.ctx.componentScope = ComponentScope{"node_1", "own", {}, {}};
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "set_program_snippets",
+          {{"snippets", {"// Function: own_part (ID: 200)\n"
+                          "float own_part_200(vec3 pos) {\n"
+                          "  return length(pos) - 1.0;\n"
+                          "}\n"}}},
+          harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        ASSERT_TRUE(harness.ctx.componentScope.has_value());
+        EXPECT_FALSE(harness.ctx.componentScope->ownedFunctionIds.empty()) << result.dump();
+        auto const newId = harness.ctx.componentScope->ownedFunctionIds.back();
+        EXPECT_NE(newId, 200u) << result.dump();
+        ASSERT_TRUE(result.contains("functions")) << result.dump();
+        EXPECT_EQ(result["functions"][0].value("id", 0u), newId) << result.dump();
+        auto const other = harness.document->getAssembly()->findModel(200);
+        ASSERT_NE(other, nullptr);
+        EXPECT_EQ(other->getDisplayName().value_or(""), "other_fn");
+    }
+
+    TEST(SetProgramSnippet_ParseError, ResponseDoesNotEchoCandidate)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Full};
+        harness.seedTemplate();
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "set_program_snippet",
+          {{"snippet",
+            "// Function: bad_fn (ID: 61)\n"
+            "float bad_fn_61(vec3 pos) {\n"
+            "  return (pos.x, pos.y);\n"
+            "}"}},
+          harness.cancellation);
+
+        // Assert
+        EXPECT_FALSE(result.value("success", true)) << result.dump();
+        EXPECT_FALSE(result.contains("candidateSnippet")) << result.dump();
+        EXPECT_TRUE(result.contains("hint")) << result.dump();
+    }
+
+
+    TEST(AppendProgramValidation, ManyRepeatedErrors_AreDeduplicatedAndCapped)
+    {
+        // Arrange: 12 instances of the same missing input plus 6 distinct errors
+        nodes::IssueList issues;
+        for (int i = 0; i < 12; ++i)
+        {
+            issues.add(nodes::ValidationIssue{
+              .message = "Node 'groove' requires input for parameter 'centerY'.",
+              .model = "own_part (ID: 60)",
+              .node = "groove",
+              .port = "unknown",
+              .parameter = "centerY",
+              .type = nodes::IssueType::MissingConnection,
+              .severity = nodes::IssueSeverity::Error,
+              .fixSuggestion = "Connect an input.",
+              .modelId = 60,
+              .nodeId = static_cast<nodes::NodeId>(i + 1)});
+        }
+        for (int i = 0; i < 6; ++i)
+        {
+            issues.add(nodes::ValidationIssue{
+              .message = "Distinct error " + std::to_string(i),
+              .model = "own_part (ID: 60)",
+              .node = "other",
+              .port = "unknown",
+              .parameter = "p" + std::to_string(i),
+              .type = nodes::IssueType::MissingConnection,
+              .severity = nodes::IssueSeverity::Error,
+              .fixSuggestion = "Connect an input.",
+              .modelId = 60,
+              .nodeId = static_cast<nodes::NodeId>(100 + i)});
+        }
+        nlohmann::json res = nlohmann::json::object();
+        detail::ValidationAttachmentOptions options;
+        options.detail = detail::ValidationDetail::Compact;
+        options.maxErrors = 5;
+
+        // Act
+        bool const invalid = design::detail::appendProgramValidation(issues, res, options);
+
+        // Assert
+        EXPECT_TRUE(invalid);
+        EXPECT_FALSE(res.value("programValid", true));
+        EXPECT_EQ(res.value("validationErrorCount", 0), 18);
+        ASSERT_TRUE(res.contains("validationErrors"));
+        EXPECT_EQ(res["validationErrors"].size(), 5u);
+        EXPECT_GE(res.value("omittedValidationErrorCount", 0), 1);
+        EXPECT_FALSE(res.contains("validationSummary"));
+        bool foundRepeated = false;
+        for (auto const & error : res["validationErrors"])
+        {
+            if (error.value("node", "") == "groove")
+            {
+                foundRepeated = true;
+                EXPECT_EQ(error.value("occurrences", 1), 12);
+            }
+        }
+        EXPECT_TRUE(foundRepeated) << res.dump();
+    }
+
+    TEST(PreviewComponent_RealTool, ToolCall_ReturnsResolvedFunctionId)
+    {
+        // Arrange
+        DocumentHarness harness{true, DesignToolSurface::Component};
+        harness.seedTemplate();
+        ExpressionParser parser;
+        auto const applied = ProgramSnippetApplier::apply(
+          "// Function: leaf_a (ID: 100)\n"
+          "float leaf_a_100(vec3 pos) {\n"
+          "  return length(pos) - 5.0;\n"
+          "}\n",
+          *harness.document->getAssembly(),
+          parser);
+        ASSERT_TRUE(applied.failed.empty()) << applied.failed.front().message;
+
+        // Act
+        auto const result = harness.executor.executeSync(
+          "preview_component", {{"function", "leaf_a"}}, harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_EQ(result.value("previewing", ""), "leaf_a");
+        EXPECT_EQ(result.value("functionId", 0u), 100u) << result.dump();
+        (void) harness.executor.executeSync(
+          "restore_main", nlohmann::json::object(), harness.cancellation);
     }
 }

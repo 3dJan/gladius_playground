@@ -1266,5 +1266,6 @@ namespace gladius::design
         m_nextVariantId = 1;
         m_nextConfigId = 1;
         m_nextRefImageId = 1;
+        m_functionIdHighWater = 0;
     }
 } // namespace gladius::design

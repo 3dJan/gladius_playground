@@ -195,4 +195,44 @@ namespace gladius::design::tests
         // Assert: ids disambiguate the duplicates and exact repeats collapse
         EXPECT_EQ(entries, (std::vector<std::string>{"body (ID 7)", "body (ID 8)"}));
     }
+
+    TEST(compactDesignGraph, WithManyPendingRequirementChanges_KeptTailIsCapped)
+    {
+        nlohmann::json graph = {
+            {"pendingRequirementChanges",
+             nlohmann::json::array(
+               {"Removed requirement req_1: old one",
+                "Removed requirement req_2: old two",
+                "Removed requirement req_3: old three",
+                "Removed requirement req_4: recent one",
+                "Removed requirement req_5: recent two"})}};
+
+        auto const compacted =
+          gladius::design::agent_tool_output::compactDesignGraph(graph);
+
+        auto const & changes = compacted["pendingRequirementChanges"];
+        ASSERT_TRUE(changes.is_array());
+        EXPECT_EQ(changes.size(), 4u);
+        EXPECT_EQ(changes.front(), "Removed requirement req_3: old three");
+        EXPECT_EQ(changes.back()["trimmed"], "pendingRequirementChanges");
+        EXPECT_EQ(changes.back()["omitted"], 2);
+    }
+
+    TEST(ambiguousProgramFunctions, DuplicateBareName_ReportsEveryId)
+    {
+        std::string const listing =
+          "// Function: part (ID: 1)\n"
+          "float part_1(vec3 pos) { return length(pos) - 1.0; }\n"
+          "// Function: part (ID: 2)\n"
+          "float part_2(vec3 pos) { return length(pos) - 2.0; }\n";
+
+        auto const ambiguous =
+          gladius::design::agent_tool_output::ambiguousProgramFunctions(listing, {"part"});
+
+        ASSERT_EQ(ambiguous.size(), 1u);
+        EXPECT_EQ(ambiguous[0]["name"], "part");
+        ASSERT_EQ(ambiguous[0]["ids"].size(), 2u);
+        EXPECT_EQ(ambiguous[0]["ids"][0], 1);
+        EXPECT_EQ(ambiguous[0]["ids"][1], 2);
+    }
 } // namespace gladius::design::tests

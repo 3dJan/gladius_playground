@@ -57,5 +57,16 @@ namespace gladius::design
          *          ambiguous and the model cannot address the one it means.
          */
         [[nodiscard]] std::vector<std::string> programFunctionEntries(std::string const & snippet);
+
+        /**
+         * @brief Reports requested bare names that match several function blocks.
+         * @details Function display names are not unique and a duplicate makes a bare-name read
+         *          ambiguous. Returning every matching body wastes tokens and hides the ambiguity;
+         *          the caller should ask the model to use `name_ID` instead.
+         * @return `[{name, ids:[...]}]` for every ambiguous requested bare name, empty otherwise
+         */
+        [[nodiscard]] nlohmann::json ambiguousProgramFunctions(
+          std::string const & snippet,
+          std::vector<std::string> const & wanted);
     } // namespace agent_tool_output
 } // namespace gladius::design

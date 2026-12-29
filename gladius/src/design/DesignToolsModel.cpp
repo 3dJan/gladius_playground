@@ -27,7 +27,9 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <typeindex>
 #include <vector>
@@ -231,20 +233,39 @@ namespace gladius::design::detail
         nlohmann::json buildSnippetFailureResponse(ProgramSnippetApplyReport const & report,
                                                    std::string const & scopeError)
         {
+            constexpr std::size_t MAX_REPORTED_FAILURES = 10;
+            constexpr std::size_t MAX_MESSAGE_CHARS = 300;
             nlohmann::json errs = nlohmann::json::array();
             bool hasUnqualified = false;
             bool hasArityOrParse = false;
+            bool hasMinMaxArity = false;
             bool hasDangling = false;
             bool hasMultiDecl = false;
             bool hasSwizzle = false;
             bool hasVectorCast = false;
             bool hasTupleAssign = false;
+            bool hasTupleReturn = false;
             for (auto const & f : report.failed)
             {
-                errs.push_back({{"name", f.displayName}, {"id", f.resourceId}, {"message", f.message}});
+                if (errs.size() < MAX_REPORTED_FAILURES)
+                {
+                    std::string message = f.message;
+                    if (message.size() > MAX_MESSAGE_CHARS)
+                    {
+                        message = message.substr(0, MAX_MESSAGE_CHARS) + "...";
+                    }
+                    errs.push_back(
+                      {{"name", f.displayName}, {"id", f.resourceId}, {"message", std::move(message)}});
+                }
                 if (f.message.find("must be qualified as") != std::string::npos)
                 {
                     hasUnqualified = true;
+                }
+                if ((f.message.find("min") != std::string::npos
+                     || f.message.find("max") != std::string::npos)
+                    && f.message.find("expects ") != std::string::npos)
+                {
+                    hasMinMaxArity = true;
                 }
                 if (f.message.find("expects ") != std::string::npos
                     || f.message.find("Failed to parse") != std::string::npos
@@ -262,6 +283,10 @@ namespace gladius::design::detail
                     && isTupleAssignment(f.message))
                 {
                     hasTupleAssign = true;
+                }
+                if (f.message.find("Failed to parse return expression") != std::string::npos)
+                {
+                    hasTupleReturn = true;
                 }
                 if (f.message.find("Unrecognized statement") != std::string::npos
                     && hasRejectedDeclaration(f.message))
@@ -284,65 +309,71 @@ namespace gladius::design::detail
                 }
             }
 
-            std::string hint =
-              "Nothing was applied: every function block in the snippet must parse cleanly. ";
+            std::string hint = "Nothing was applied: fix the reported syntax first. ";
             if (hasUnqualified)
             {
                 hint += "Use the id-qualified name (<name>_<id>) when calling another function. ";
             }
             if (hasMultiDecl)
             {
-                hint += "Declare exactly one variable per statement with an initializer: write "
-                        "`vec3 studId = ...;` and `vec3 studLocal = ...;` as two separate "
-                        "statements - never `vec3 a, b = ...;` and never a bare `vec3 a;`. ";
+                hint += "Declare exactly one variable per statement with an initializer; never "
+                        "`vec3 a, b = ...;` and never a bare `vec3 a;`. ";
             }
-            if (hasTupleAssign)
+            if (hasTupleAssign || hasTupleReturn)
             {
-                hint += "There is no tuple assignment like `(vec3 a, vec3 b) = f(...)`. Call the "
-                        "multi-output function once per output and select the port by name: "
+                hint += "There is no tuple assignment like `(vec3 a, float b) = f(...)` and no "
+                        "tuple return `return (a, b);`. Read each output with "
                         "`float d = f_18(pos).shape;` and `vec3 c = f_18(pos).color;`. ";
+            }
+            if (hasMinMaxArity)
+            {
+                hint += "min/max take exactly 2 arguments; nest them, e.g. min(min(a, b), c). ";
             }
             if (hasVectorCast)
             {
-                hint += "Only float, vec3 and mat4 constructors exist - there is no vec2, vec4, "
-                        "int or bool: build vectors with vec3(x, y, z) and access components with "
-                        ".x, .y, .z. ";
+                hint += "Only float, vec3 and mat4 exist - no vec2, vec4, int or bool: use "
+                        "vec3(x, y, z) and .x/.y/.z. ";
             }
             if (hasSwizzle)
             {
-                hint += "Swizzles are single-component only: `v.xy` is invalid. Use v.x and v.y "
-                        "as separate expressions. ";
+                hint += "Swizzles are single-component only: use v.x and v.y. ";
             }
             if (hasArityOrParse)
             {
-                hint += "Check the exact function signature, parameter order, and expression "
-                        "syntax (use get_program_snippet or get_model_summary to inspect "
-                        "existing signatures). Expression language rules: one variable per "
-                        "declaration; types are float/vec3/mat4 only; swizzles are .x/.y/.z "
-                        "only; there are no statements like `if`/`for` - use min/max/clamp or "
-                        "select() instead of branching and loops; no comments inside function "
-                        "bodies.";
+                hint += "One declaration per statement; float/vec3/mat4 only; no if/for; use "
+                        "min/max/clamp/select in expressions. ";
             }
             if (hasDangling)
             {
-                hint += "Ensure referenced functions already exist in the document or are defined "
-                        "earlier in the same snippet. ";
+                hint += "Reference only functions that exist or are defined earlier in the same "
+                        "snippet. ";
             }
             if (!hasUnqualified && !hasArityOrParse && !hasDangling)
             {
-                hint += "Prefix every function with `// Function: <name> (ID: <n>)` on the line "
-                        "before its signature, use <name>_<id> for cross-function calls, and "
-                        "connect every parameter.";
+                hint += "Prefix every function with `// Function: <name> (ID: <n>)` and connect "
+                        "every parameter.";
             }
             if (!scopeError.empty())
             {
                 hint += " Also: " + scopeError;
             }
 
+            std::string errorText = report.failed.front().message;
+            if (!report.failed.front().displayName.empty())
+            {
+                errorText = report.failed.front().displayName + " (ID "
+                            + std::to_string(report.failed.front().resourceId) + "): "
+                            + errorText;
+            }
             nlohmann::json res = {{"success", false},
-                                  {"error", report.failed.front().message},
+                                  {"error", std::move(errorText)},
                                   {"failed", std::move(errs)},
+                                  {"failedCount", report.failed.size()},
                                   {"hint", std::move(hint)}};
+            if (report.failed.size() > MAX_REPORTED_FAILURES)
+            {
+                res["omittedFailedCount"] = report.failed.size() - MAX_REPORTED_FAILURES;
+            }
             if (!scopeError.empty())
             {
                 res["scopeError"] = scopeError;
@@ -415,9 +446,12 @@ namespace gladius::design::detail
             nlohmann::json failure = nlohmann::json::object();
             std::size_t appliedCount = 0;
             std::vector<std::string> appliedNames;
+            nlohmann::json functions = nlohmann::json::array();
             nlohmann::json extras = nlohmann::json::object();
-            /// @brief Listing of the candidate program, used for cache fill and failure reports
+            /// @brief Listing of the candidate program, only computed when a caller needs it
             std::string normalizedSnippet;
+            /// @brief Validation errors that existed before this edit
+            std::size_t preExistingValidationErrorCount = 0;
         };
 
         /**
@@ -425,29 +459,44 @@ namespace gladius::design::detail
          * @details The assembly is snapshotted first. A parse, scope, sync or validation error
          *          restores the snapshot, so a failed call is indistinguishable from never having
          *          run: no duplicate functions, no invalid revision, no stale render state.
+         *          Validation is delta-scoped: errors that existed before the edit and are still
+         *          present elsewhere do not block an unrelated component's edit, while any new
+         *          error introduced by the candidate still rolls it back.
          * @param inScope False when the naming check failed; the snippet is then parsed against a
          *        throwaway copy so real syntax errors are still reported
          * @param retryQualifiedCalls Retry once with mechanically qualified cross-function calls
          * @param trackOwnedFunctionIds Record applied ids in the component scope
+         * @param computeNormalizedSnippet Fill result.normalizedSnippet from the candidate
          */
         AtomicSnippetApply applySnippetAtomically(DesignToolContext & ctx,
                                                   std::string const & snippet,
                                                   bool inScope,
                                                   std::string const & scopeError,
                                                   bool retryQualifiedCalls,
-                                                  bool trackOwnedFunctionIds)
+                                                  bool trackOwnedFunctionIds,
+                                                  bool computeNormalizedSnippet = false)
         {
             AtomicSnippetApply result;
             auto const token = ctx.document->waitForAssemblyToken();
             auto assembly = ctx.document->getAssembly();
             nodes::Assembly const snapshot = *assembly;
 
+            (void) ctx.document->validateAssemblyIfDirty(nodes::ValidationContext::Interactive);
+            std::map<std::string, std::size_t> baselineErrorCounts;
+            for (auto const & signature : validationIssueSignatures(ctx.document->getIssueList()))
+            {
+                ++baselineErrorCounts[signature];
+            }
+            result.preExistingValidationErrorCount = validationIssueSignatures(
+                                                          ctx.document->getIssueList())
+                                                        .size();
+
             ExpressionParser parser;
             std::optional<nodes::Assembly> scopeTestAssembly;
             nodes::Assembly & targetAssembly =
               inScope ? *assembly : scopeTestAssembly.emplace(snapshot);
 
-            auto report = ProgramSnippetApplier::apply(snippet, targetAssembly, parser);
+            auto report = ProgramSnippetApplier::apply(snippet, targetAssembly, parser, ctx.componentScope.has_value());
             if (!report.failed.empty() && retryQualifiedCalls)
             {
                 std::vector<std::string> messages;
@@ -460,7 +509,7 @@ namespace gladius::design::detail
                 if (qualified != snippet)
                 {
                     targetAssembly = snapshot;
-                    report = ProgramSnippetApplier::apply(qualified, targetAssembly, parser);
+                    report = ProgramSnippetApplier::apply(qualified, targetAssembly, parser, ctx.componentScope.has_value());
                 }
             }
             if (!report.failed.empty())
@@ -468,7 +517,6 @@ namespace gladius::design::detail
                 *assembly = snapshot;
                 result.failure = buildSnippetFailureResponse(report, scopeError);
                 result.failure["rolledBack"] = true;
-                result.failure["candidateSnippet"] = snippet;
                 return result;
             }
             if (!inScope)
@@ -476,8 +524,7 @@ namespace gladius::design::detail
                 *assembly = snapshot;
                 result.failure = {{"success", false},
                                   {"error", scopeError},
-                                  {"rolledBack", true},
-                                  {"candidateSnippet", snippet}};
+                                  {"rolledBack", true}};
                 return result;
             }
 
@@ -493,6 +540,8 @@ namespace gladius::design::detail
             for (auto const & parsed : report.parsed)
             {
                 result.appliedNames.push_back(parsed.displayName);
+                result.functions.push_back(
+                  {{"name", parsed.displayName}, {"id", parsed.resourceId}});
                 if (trackOwnedFunctionIds && ctx.componentScope.has_value()
                     && parsed.resourceId != 0)
                 {
@@ -508,8 +557,18 @@ namespace gladius::design::detail
             {
                 result.extras[key] = value;
             }
-            result.normalizedSnippet =
-              ExpressionToGraphConverter::convertProgramToSnippet(targetAssembly);
+            if (!result.functions.empty())
+            {
+                nlohmann::json existing = nlohmann::json::array();
+                for (auto const & entry : result.functions)
+                {
+                    if (targetAssembly.findModel(entry.value("id", 0u)) != nullptr)
+                    {
+                        existing.push_back(entry);
+                    }
+                }
+                result.functions = std::move(existing);
+            }
 
             std::optional<std::string> syncError;
             try
@@ -522,11 +581,42 @@ namespace gladius::design::detail
             }
 
             ctx.document->markValidationDirty();
-            nlohmann::json validation = nlohmann::json::object();
-            bool const invalid = attachProgramValidationIfInvalid(ctx.document, validation);
-            if (!invalid && !syncError.has_value())
+            (void) ctx.document->validateAssemblyIfDirty(nodes::ValidationContext::Interactive);
+            auto const & issueList = ctx.document->getIssueList();
+            std::size_t totalErrorCount = 0;
+            nodes::IssueList newIssues;
+            auto remainingBaseline = baselineErrorCounts;
+            for (auto const & issue : issueList.getAll())
+            {
+                if (issue.severity != nodes::IssueSeverity::Error)
+                {
+                    continue;
+                }
+                ++totalErrorCount;
+                auto const signature = validationIssueSignature(issue);
+                auto const baseline = remainingBaseline.find(signature);
+                if (baseline != remainingBaseline.end() && baseline->second > 0)
+                {
+                    --baseline->second;
+                    continue;
+                }
+                newIssues.add(issue);
+            }
+
+            bool const hasNewErrors = newIssues.hasErrors();
+            if (!hasNewErrors && !syncError.has_value())
             {
                 result.ok = true;
+                if (totalErrorCount > 0)
+                {
+                    result.extras["preExistingValidationErrorCount"] = totalErrorCount;
+                }
+                result.extras["functions"] = result.functions;
+                if (computeNormalizedSnippet)
+                {
+                    result.normalizedSnippet =
+                      ExpressionToGraphConverter::convertProgramToSnippet(targetAssembly);
+                }
                 return result;
             }
 
@@ -536,23 +626,28 @@ namespace gladius::design::detail
             ctx.document->markValidationDirty();
             (void) ctx.document->validateAssemblyIfDirty(nodes::ValidationContext::Interactive);
 
-            if (invalid)
+            nlohmann::json validation = nlohmann::json::object();
+            if (hasNewErrors)
             {
+                appendProgramValidation(newIssues, validation);
                 validation["success"] = false;
-                validation["error"] = validation.value("validationSummary",
-                                                       std::string{"Invalid program"});
+                validation["error"] =
+                  "New validation error(s) introduced (" +
+                  std::to_string(newIssues.errorCount()) +
+                  "); the edit was rolled back: " +
+                  newIssues.getAll().front().message;
+                validation["newValidationErrorCount"] = newIssues.errorCount();
+                validation["preExistingValidationErrorCount"] = result.preExistingValidationErrorCount;
+                validation["totalValidationErrorCount"] = totalErrorCount;
                 validation["appliedFunctions"] = result.appliedCount;
                 validation["appliedNames"] = result.appliedNames;
 
                 std::string signature;
-                if (validation.contains("validationErrors"))
+                for (auto const & issue : newIssues.getAll())
                 {
-                    for (auto const & issue : validation["validationErrors"])
+                    if (issue.severity == nodes::IssueSeverity::Error)
                     {
-                        signature += issue.value("type", std::string{}) + '|'
-                                   + issue.value("model", std::string{}) + '|'
-                                   + issue.value("node", std::string{}) + '|'
-                                   + issue.value("parameter", std::string{}) + '\n';
+                        signature += validationIssueSignature(issue) + '\n';
                     }
                 }
                 if (!signature.empty())
@@ -592,7 +687,6 @@ namespace gladius::design::detail
                 }
             }
             validation["rolledBack"] = true;
-            validation["candidateSnippet"] = result.normalizedSnippet;
             if (!validation.contains("hint"))
             {
                 validation["hint"] =
@@ -798,8 +892,23 @@ namespace gladius::design::detail
 
         registry.registerSyncTool(
           {"get_model_summary",
-           "Inspect the currently open 3MF document's functions (each with its callable signature), node counts, and build items.",
-           {{"type", "object"}, {"properties", {{"bounds", {{"type", "boolean"}}}}}},
+           "Inspect the currently open 3MF document's functions (each with its callable signature), node counts, bounds and build items. In a component run only this component's functions are listed unless includeFunctions is true.",
+           {{"type", "object"},
+            {"properties",
+             {{"bounds",
+               {{"type", "boolean"},
+                {"description",
+                 "Measure the current model bounds (cached per document revision)"}}},
+              {"includeFunctions",
+               {{"type", "boolean"},
+                {"description",
+                 "List all functions; defaults to false in component scope so template functions "
+                 "do not dominate the response"}}},
+              {"includeScene",
+               {{"type", "boolean"},
+                {"description",
+                 "Include the world-placement scene graph; defaults to true outside component "
+                 "scope"}}}}}},
            tools::ToolPolicy::ReadOnly},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
           {
@@ -809,7 +918,19 @@ namespace gladius::design::detail
               }
               ctx.cache.syncPreviewTargetRevision(ctx.document->previewTargetRevision());
               bool const withBounds = args.value("bounds", false);
-              if (!withBounds && ctx.cache.cachedSummaryRevision == ctx.cache.assemblyRevision
+              std::string const scopePrefix =
+                ctx.componentScope.has_value() ? ctx.componentScope->namespacePrefix
+                                                : std::string{};
+              bool const scoped = !scopePrefix.empty();
+              bool const includeFunctions =
+                args.value("includeFunctions", !scoped);
+              bool const includeScene = args.value("includeScene", !scoped);
+              std::string const cacheKey =
+                scopePrefix + '|' + (withBounds ? "1" : "0") + (includeFunctions ? "1" : "0")
+                + (includeScene ? "1" : "0");
+              if (ctx.cache.cachedSummaryRevision == ctx.cache.assemblyRevision
+                  && ctx.cache.cachedSummaryPreviewRevision == ctx.cache.lastPreviewTargetRevision
+                  && ctx.cache.cachedSummaryKey == cacheKey
                   && ctx.cache.cachedModelSummary.is_object())
               {
                   nlohmann::json cached = ctx.cache.cachedModelSummary;
@@ -818,6 +939,8 @@ namespace gladius::design::detail
               }
               auto const assembly = ctx.document->getAssembly();
               nlohmann::json funcs = nlohmann::json::array();
+              nlohmann::json ownedFuncs = nlohmann::json::array();
+              std::size_t totalFunctions = 0;
               // Token: reading every function graph must not overlap with mutations.
               // Released before collectRenderabilityFacts(), which probes the 3MF model.
               {
@@ -828,17 +951,27 @@ namespace gladius::design::detail
                       {
                           continue;
                       }
+                      ++totalFunctions;
                       nlohmann::json outputs = nlohmann::json::array();
                       for (auto const & [outputName, outputType] : functionOutputs(*model))
                       {
                           outputs.push_back(
                             {{"name", outputName}, {"type", outputType}});
                       }
-                      funcs.push_back({{"id", fid},
-                                       {"name", model->getDisplayName().value_or("")},
-                                       {"signature", functionSignature(*model)},
-                                       {"outputs", std::move(outputs)},
-                                       {"nodeCount", model->getSize()}});
+                      std::string const name = model->getDisplayName().value_or("");
+                      nlohmann::json item = {{"id", fid},
+                                              {"name", name},
+                                              {"signature", functionSignature(*model)},
+                                              {"outputs", std::move(outputs)},
+                                              {"nodeCount", model->getSize()}};
+                      if (!scopePrefix.empty() && name.rfind(scopePrefix, 0) == 0)
+                      {
+                          ownedFuncs.push_back(item);
+                      }
+                      if (includeFunctions)
+                      {
+                          funcs.push_back(std::move(item));
+                      }
                   }
               }
               // Function counts alone cannot tell the model whether anything will be visible, which
@@ -846,22 +979,30 @@ namespace gladius::design::detail
               // GPU, so it stays behind an explicit flag.
               auto const facts = collectRenderabilityFacts(ctx.document, withBounds);
               nlohmann::json res = {{"success", true},
-                                    {"functionCount", funcs.size()},
-                                    {"functions", std::move(funcs)},
+                                    {"functionCount", totalFunctions},
                                     {"assemblyModelId", assembly->getAssemblyModelId()},
                                     {"buildItemCount", facts.buildItemCount},
                                     {"levelSetCount", facts.levelSetCount},
                                     {"rootFunctionId", facts.rootFunctionId},
                                     {"rootOutputConsumed", facts.rootShapeConsumed},
                                     {"isRenderable", facts.isRenderable()}};
+              if (includeFunctions)
+              {
+                  res["functions"] = std::move(funcs);
+              }
+              else if (scoped)
+              {
+                  res["functions"] = std::move(ownedFuncs);
+                  res["functionsNote"] =
+                    "Only functions in this component's namespace are listed; the other "
+                    + std::to_string(totalFunctions - res["functions"].size())
+                    + " function(s) are template/imported/other components. Use "
+                      "get_program_snippet(name) for a body.";
+              }
               if (!facts.modelBounds.empty())
               {
                   res["bounds"] = facts.modelBounds;
                   res["boundsUsable"] = facts.boundsUsable;
-                  if (std::isfinite(facts.boundsErrorBound))
-                  {
-                      res["boundsErrorBoundMm"] = facts.boundsErrorBound;
-                  }
                   if (std::isfinite(facts.boundsErrorBound))
                   {
                       res["boundsErrorBoundMm"] = facts.boundsErrorBound;
@@ -879,23 +1020,25 @@ namespace gladius::design::detail
               {
                   res["notRenderedBecause"] = facts.blockersAsText();
               }
-              res["scene"] = spatialContext(*ctx.document);
-              if (res["scene"]["buildItems"].size() == 1)
+              if (includeScene)
               {
-                  // One built object means its transform is unambiguously the one that places
-                  // main's geometry on the plate, which answers "why is my box not at the origin".
-                  res["scene"]["mainObjectTransform"] = res["scene"]["buildItems"][0]["transform"];
-                  res["scene"]["mainObjectTransformNote"] =
-                    "Only one 3MF object is built, so this transform (plus any component "
-                    "transforms above) places main's geometry on the build plate.";
+                  res["scene"] = spatialContext(*ctx.document);
+                  if (res["scene"]["buildItems"].size() == 1)
+                  {
+                      // One built object means its transform is unambiguously the one that places
+                      // main's geometry on the plate, which answers "why is my box not at the origin".
+                      res["scene"]["mainObjectTransform"] =
+                        res["scene"]["buildItems"][0]["transform"];
+                      res["scene"]["mainObjectTransformNote"] =
+                        "Only one 3MF object is built, so this transform (plus any component "
+                        "transforms above) places main's geometry on the build plate.";
+                  }
               }
-              bool const hasValidationErrors =
-                attachProgramValidationIfInvalid(ctx.document, res);
-              if (!withBounds && !hasValidationErrors)
-              {
-                  ctx.cache.cachedSummaryRevision = ctx.cache.assemblyRevision;
-                  ctx.cache.cachedModelSummary = res;
-              }
+              (void) attachProgramValidationBriefIfInvalid(ctx.document, res);
+              ctx.cache.cachedSummaryRevision = ctx.cache.assemblyRevision;
+              ctx.cache.cachedSummaryPreviewRevision = ctx.cache.lastPreviewTargetRevision;
+              ctx.cache.cachedSummaryKey = cacheKey;
+              ctx.cache.cachedModelSummary = res;
               return res;
           });
 
@@ -1117,6 +1260,35 @@ namespace gladius::design::detail
               }
               if (!wanted.empty())
               {
+                  auto const ambiguous =
+                    agent_tool_output::ambiguousProgramFunctions(snippet, wanted);
+                  if (!ambiguous.empty())
+                  {
+                      return {{"success", false},
+                              {"error",
+                               "Ambiguous function name(s): pass the qualified name_ID from "
+                               "ambiguousFunctions instead of a bare name."},
+                              {"ambiguousFunctions", ambiguous}};
+                  }
+                  std::string requestKey;
+                  for (auto const & name : wanted)
+                  {
+                      requestKey += name;
+                      requestKey += '\n';
+                  }
+                  bool const force = args.value("force", false);
+                  if (!force
+                      && ctx.cache.lastFilteredSnippetRevision == ctx.cache.assemblyRevision
+                      && ctx.cache.lastFilteredSnippetKey == requestKey)
+                  {
+                      return {{"success", true},
+                              {"unchanged", true},
+                              {"snippet", ""},
+                              {"programRevision", ctx.cache.assemblyRevision},
+                              {"note",
+                               "These functions are unchanged since the last read. Pass "
+                               "force=true to resend them."}};
+                  }
                   std::string const filtered =
                     agent_tool_output::filterProgramListing(snippet, wanted);
                   if (filtered.empty())
@@ -1139,10 +1311,12 @@ namespace gladius::design::detail
                                  + (names.empty() ? std::string("<none>") : names)},
                               {"availableFunctions", entries}};
                   }
+                  ctx.cache.lastFilteredSnippetRevision = ctx.cache.assemblyRevision;
+                  ctx.cache.lastFilteredSnippetKey = requestKey;
                   nlohmann::json res = {{"success", true},
                                         {"snippet", filtered},
                                         {"programRevision", ctx.cache.assemblyRevision}};
-                  (void) attachProgramValidationIfInvalid(ctx.document, res);
+                  (void) attachProgramValidationBriefIfInvalid(ctx.document, res);
                   return res;
               }
               // The whole program is the authoritative document the agent must not reinvent.
@@ -1163,7 +1337,7 @@ namespace gladius::design::detail
               nlohmann::json res = {{"success", true},
                                     {"snippet", snippet},
                                     {"programRevision", ctx.cache.assemblyRevision}};
-              (void) attachProgramValidationIfInvalid(ctx.document, res);
+              (void) attachProgramValidationBriefIfInvalid(ctx.document, res);
               return res;
           });
 
@@ -1250,21 +1424,8 @@ namespace gladius::design::detail
                         {"errors", errors},
                         {"appliedFunctions", applied.appliedCount},
                         {"appliedNames", applied.appliedNames}};
-                      (void) attachProgramValidationIfInvalid(ctx.document, err);
+                      (void) attachProgramValidationBriefIfInvalid(ctx.document, err);
                       return err;
-                  }
-                  nlohmann::json validationResp;
-                  if (attachProgramValidationIfInvalid(ctx.document, validationResp))
-                  {
-                      validationResp["success"] = false;
-                      validationResp["error"] = validationResp["validationSummary"];
-                      validationResp["appliedFunctions"] = applied.appliedCount;
-                      validationResp["appliedNames"] = applied.appliedNames;
-                      validationResp["hint"] =
-                        "The snippet parsed, but the resulting graph has validation errors "
-                        "(such as unconnected inputs or type mismatches). Fix the reported "
-                        "issues and re-apply.";
-                      return validationResp;
                   }
                   // The snippet is not echoed back on success: the model just wrote it, and the copy
                   // would sit in history and be re-prefilled for every later turn.
@@ -1318,6 +1479,111 @@ namespace gladius::design::detail
           });
 
         registry.registerSyncTool(
+          {"get_program_validation",
+           "Report graph validation errors of the open program without changing it. Optionally "
+           "filter by functionName, functionId or namespacePrefix. Returns capped, deduplicated "
+           "errors; read-only.",
+           {{"type", "object"},
+            {"properties",
+             {{"functionName", {{"type", "string"}}},
+              {"functionId", {{"type", "integer"}}},
+              {"namespacePrefix", {{"type", "string"}}},
+              {"maxErrors", {{"type", "integer"}}}}}},
+           tools::ToolPolicy::ReadOnly},
+          [&ctx](nlohmann::json const & args) -> nlohmann::json
+          {
+              if (!ctx.document || !ctx.document->getAssembly())
+              {
+                  return {{"success", false}, {"error", "No active document"}};
+              }
+              (void) ctx.document->validateAssemblyIfDirty(
+                nodes::ValidationContext::Interactive);
+              auto const issues = ctx.document->getIssueList().getAll();
+              std::size_t totalErrors = 0;
+              for (auto const & issue : issues)
+              {
+                  if (issue.severity == nodes::IssueSeverity::Error)
+                  {
+                      ++totalErrors;
+                  }
+              }
+              unsigned const functionId = static_cast<unsigned>(args.value("functionId", 0));
+              std::string const functionName = args.value("functionName", std::string{});
+              std::string const prefix = args.value("namespacePrefix", std::string{});
+              std::set<unsigned> targetIds;
+              if (functionId != 0)
+              {
+                  if (ctx.document->getAssembly()->findModel(functionId) == nullptr)
+                  {
+                      return {{"success", false},
+                              {"error", "Unknown functionId: " + std::to_string(functionId)}};
+                  }
+                  targetIds.insert(functionId);
+              }
+              if (!functionName.empty())
+              {
+                  for (auto const & [fid, model] : ctx.document->getAssembly()->getFunctions())
+                  {
+                      if (!model)
+                      {
+                          continue;
+                      }
+                      auto const name = model->getDisplayName().value_or("");
+                      if (name == functionName
+                          || (name + "_" + std::to_string(fid)) == functionName)
+                      {
+                          targetIds.insert(fid);
+                      }
+                  }
+                  if (targetIds.empty())
+                  {
+                      return {{"success", false},
+                              {"error", "Unknown function: " + functionName}};
+                  }
+              }
+
+              nodes::IssueList filtered;
+              std::size_t filteredErrors = 0;
+              for (auto const & issue : issues)
+              {
+                  if (issue.severity != nodes::IssueSeverity::Error)
+                  {
+                      continue;
+                  }
+                  if (!targetIds.empty() && targetIds.find(issue.modelId) == targetIds.end())
+                  {
+                      continue;
+                  }
+                  if (!prefix.empty() && issue.model.rfind(prefix, 0) != 0)
+                  {
+                      continue;
+                  }
+                  filtered.add(issue);
+                  ++filteredErrors;
+              }
+
+              ValidationAttachmentOptions options;
+              options.detail = ValidationDetail::Compact;
+              options.maxErrors = static_cast<std::size_t>(
+                std::clamp(args.value("maxErrors", 12), 1, 32));
+              nlohmann::json res = {{"success", true},
+                                    {"programValid", totalErrors == 0},
+                                    {"totalValidationErrorCount", totalErrors},
+                                    {"scopeValid", filteredErrors == 0},
+                                    {"validationErrorCount", filteredErrors}};
+              if (filteredErrors > 0)
+              {
+                  appendProgramValidation(filtered, res, options);
+              }
+              if (!targetIds.empty() && filteredErrors == 0 && totalErrors > 0)
+              {
+                  res["note"] =
+                    "The requested functions are valid; the program has errors in other functions.";
+              }
+              return res;
+          });
+
+        registry.registerSyncTool(
           {"validate_program_snippet",
            "Dry-run a program snippet and report parse, scope and graph validation errors "
            "without changing the document.",
@@ -1341,9 +1607,18 @@ namespace gladius::design::detail
               std::string const scopedSnippet = normalizeScopedSnippet(ctx, snippet);
 
               auto const token = ctx.document->waitForAssemblyToken();
+              (void) ctx.document->validateAssemblyIfDirty(nodes::ValidationContext::Interactive);
+              std::map<std::string, std::size_t> baselineErrorCounts;
+              for (auto const & signature : validationIssueSignatures(ctx.document->getIssueList()))
+              {
+                  ++baselineErrorCounts[signature];
+              }
+              std::size_t const baselineErrorCount = validationIssueSignatures(
+                                                         ctx.document->getIssueList())
+                                                       .size();
               nodes::Assembly candidate = *ctx.document->getAssembly();
               ExpressionParser parser;
-              auto report = ProgramSnippetApplier::apply(scopedSnippet, candidate, parser);
+              auto report = ProgramSnippetApplier::apply(scopedSnippet, candidate, parser, ctx.componentScope.has_value());
               if (!report.failed.empty())
               {
                   std::vector<std::string> messages;
@@ -1356,7 +1631,7 @@ namespace gladius::design::detail
                   if (qualified != scopedSnippet)
                   {
                       candidate = *ctx.document->getAssembly();
-                      report = ProgramSnippetApplier::apply(qualified, candidate, parser);
+                      report = ProgramSnippetApplier::apply(qualified, candidate, parser, ctx.componentScope.has_value());
                   }
               }
               if (!report.failed.empty())
@@ -1390,21 +1665,48 @@ namespace gladius::design::detail
               }
               nodes::Validator validator;
               nodes::IssueList issues;
-              bool const valid = validator.validate(candidate, issues);
-              bool const invalid = appendProgramValidation(issues, res);
-              if (invalid)
+              (void) validator.validate(candidate, issues);
+              auto remainingBaseline = baselineErrorCounts;
+              nodes::IssueList newIssues;
+              std::size_t totalErrorCount = 0;
+              for (auto const & issue : issues.getAll())
               {
+                  if (issue.severity != nodes::IssueSeverity::Error)
+                  {
+                      continue;
+                  }
+                  ++totalErrorCount;
+                  auto const signature = validationIssueSignature(issue);
+                  auto const baseline = remainingBaseline.find(signature);
+                  if (baseline != remainingBaseline.end() && baseline->second > 0)
+                  {
+                      --baseline->second;
+                      continue;
+                  }
+                  newIssues.add(issue);
+              }
+              if (newIssues.hasErrors())
+              {
+                  appendProgramValidation(newIssues, res);
                   res["success"] = false;
-                  res["error"] = res["validationSummary"];
-                  res["candidateSnippet"] =
-                    ExpressionToGraphConverter::convertProgramToSnippet(candidate);
+                  res["error"] =
+                    "New validation error(s) introduced (" +
+                    std::to_string(newIssues.errorCount()) + "): " +
+                    newIssues.getAll().front().message;
+                  res["newValidationErrorCount"] = newIssues.errorCount();
+                  res["preExistingValidationErrorCount"] = baselineErrorCount;
+                  res["totalValidationErrorCount"] = totalErrorCount;
                   return res;
               }
               if (syncError.has_value())
               {
                   return {{"success", false}, {"error", *syncError}, {"dryRun", true}};
               }
-              res["success"] = valid;
+              res["success"] = true;
+              if (baselineErrorCount > 0)
+              {
+                  res["preExistingValidationErrorCount"] = baselineErrorCount;
+              }
               return res;
           });
 
@@ -1481,7 +1783,7 @@ namespace gladius::design::detail
               }
 
               auto const applied = applySnippetAtomically(
-                ctx, combined, scopeError.empty(), scopeError, false, false);
+                ctx, combined, scopeError.empty(), scopeError, true, true, true);
               if (!applied.ok)
               {
                   co_return applied.failure;
@@ -1609,21 +1911,8 @@ namespace gladius::design::detail
                         {"errors", errors},
                         {"appliedFunctions", applied.appliedCount},
                         {"appliedNames", applied.appliedNames}};
-                      (void) attachProgramValidationIfInvalid(ctx.document, err);
+                      (void) attachProgramValidationBriefIfInvalid(ctx.document, err);
                       co_return err;
-                  }
-                  nlohmann::json validationResp;
-                  if (attachProgramValidationIfInvalid(ctx.document, validationResp))
-                  {
-                      validationResp["success"] = false;
-                      validationResp["error"] = validationResp["validationSummary"];
-                      validationResp["appliedFunctions"] = applied.appliedCount;
-                      validationResp["appliedNames"] = applied.appliedNames;
-                      validationResp["hint"] =
-                        "The snippets parsed, but the resulting graph has validation errors "
-                        "(such as unconnected inputs or type mismatches). Fix the reported "
-                        "issues and re-apply.";
-                      co_return validationResp;
                   }
 
                   notifyDesignStateChanged(ctx, DesignPhase::DevelopComponents);
@@ -1879,17 +2168,40 @@ namespace gladius::design::detail
               {
                   return {{"success", false}, {"error", previewError}};
               }
-              auto const facts = collectRenderabilityFacts(ctx.document);
+              bool const includeBounds = minPoint.has_value() && maxPoint.has_value();
+              auto const facts = collectRenderabilityFacts(ctx.document, includeBounds);
               nlohmann::json spatial = spatialContext(*ctx.document);
               if (minPoint && maxPoint)
               {
                   spatial["previewDomainMm"] = {{"min", *minPoint}, {"max", *maxPoint}};
               }
-              return {{"success", true},
-                      {"previewing", functionName},
-                      {"rootFunctionId", facts.rootFunctionId},
-                      {"isRenderable", facts.isRenderable()},
-                      {"spatialContext", std::move(spatial)}};
+              nlohmann::json res = {{"success", true},
+                                     {"previewing", functionName},
+                                     {"rootFunctionId", facts.rootFunctionId},
+                                     {"isRenderable", facts.isRenderable()},
+                                     {"spatialContext", std::move(spatial)}};
+              if (auto const assembly = ctx.document->getAssembly())
+              {
+                  auto const assemblyToken = ctx.document->waitForAssemblyToken();
+                  for (auto const & [fid, model] : assembly->getFunctions())
+                  {
+                      if (model && model->getDisplayName().value_or("") == functionName)
+                      {
+                          res["functionId"] = fid;
+                          break;
+                      }
+                  }
+              }
+              if (!facts.modelBounds.empty())
+              {
+                  res["bounds"] = facts.modelBounds;
+                  res["boundsUsable"] = facts.boundsUsable;
+                  if (std::isfinite(facts.boundsErrorBound))
+                  {
+                      res["boundsErrorBoundMm"] = facts.boundsErrorBound;
+                  }
+              }
+              return res;
           });
 
         registry.registerSyncTool(

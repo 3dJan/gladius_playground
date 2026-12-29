@@ -473,6 +473,49 @@ namespace gladius::design::tests
         EXPECT_FALSE(result.contains("nextConfigId"));
         EXPECT_NE(result.value("summary", "").find("Requirements: 1"), std::string::npos);
         EXPECT_EQ(result["requirements"].size(), 1u);
+        EXPECT_FALSE(result.contains("goal")) << result.dump();
+    }
+
+    TEST(GetDesignSummary_ToolCall, GoalIsCarriedOnlyOnceBySummary)
+    {
+        // Arrange
+        ToolHarness harness;
+        harness.graph.setGoal("Build a BRICK-like stackable toy");
+
+        // Act
+        auto const result = harness.executor.executeSync("get_design_summary", {},
+                                                        harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(result.value("success", false)) << result.dump();
+        EXPECT_FALSE(result.contains("goal")) << result.dump();
+        EXPECT_NE(result.value("summary", "").find("Build a BRICK-like stackable toy"),
+                  std::string::npos)
+          << result.dump();
+    }
+
+    TEST(AddTodoItem_WithLeafAndUnscopedChecklist, ToolCall_ReturnsWarningWithLeafId)
+    {
+        // Arrange: a decomposition leaf exists
+        ToolHarness harness;
+        auto const added = harness.executor.executeSync(
+          "add_function",
+          {{"name", "Leaf Part"}, {"type", "component"}},
+          harness.cancellation);
+        ASSERT_TRUE(added.value("success", false)) << added.dump();
+        std::string const leafId = added.value("nodeId", std::string{});
+        ASSERT_FALSE(leafId.empty());
+
+        // Act: checklist entries carry no scopeNodeId
+        auto const todo = harness.executor.executeSync(
+          "add_todo_item",
+          {{"title", "Leaf checks"},
+           {"checklist", nlohmann::json::array({{{"label", "shape fits"}}})}},
+          harness.cancellation);
+
+        // Assert
+        ASSERT_TRUE(todo.value("success", false)) << todo.dump();
+        EXPECT_NE(todo.value("warning", "").find(leafId), std::string::npos) << todo.dump();
     }
 
     TEST(ScoreComponentReusability_UnparsableScore, ToolCall_FallsBackToZero)

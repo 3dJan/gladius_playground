@@ -59,6 +59,14 @@ namespace gladius::nodes
             DuplicateGroup const & group,
             Assembly const & assembly);
 
+        /// @brief Redirects references from duplicateId to canonicalId and removes duplicateId
+        /// @details Used when a library import creates a dependency copy of a function that
+        ///          already exists in the document. The canonical function stays untouched.
+        /// @return Number of references updated
+        static size_t mergeInto(Assembly & assembly,
+                                 ResourceId duplicateId,
+                                 ResourceId canonicalId);
+
       private:
         /// @brief Counts internal references (FunctionCall/FunctionGradient) to a function
         [[nodiscard]] static size_t countInternalReferences(

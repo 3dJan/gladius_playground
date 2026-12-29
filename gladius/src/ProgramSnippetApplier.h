@@ -70,9 +70,13 @@ namespace gladius
         /// are reported instead of thrown. Blocks whose body contains unsupported
         /// nodes are reported as skipped and keep their existing graph.
         /// Throws std::runtime_error only when the listing itself is invalid.
+        /// @param rejectForeignIds when true, a block whose ID already names a function with a
+        ///        different display name is rejected instead of overwriting that function. Used
+        ///        by scoped component edit tools; the general MCP/editor path keeps replacing.
         static ProgramSnippetApplyReport apply(std::string const & program,
                                                nodes::Assembly & assembly,
-                                               ExpressionParser & parser);
+                                               ExpressionParser & parser,
+                                               bool rejectForeignIds = false);
 
         /// Replace every function graph in the assembly. Throws when nothing was applied
         /// or when functions had to be skipped. Kept for callers that rely on

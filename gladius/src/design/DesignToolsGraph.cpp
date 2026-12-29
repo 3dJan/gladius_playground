@@ -1,8 +1,10 @@
 #include "DesignToolsInternal.h"
 
 #include "AgentToolOutput.h"
+#include "../Document.h"
 
 #include <algorithm>
+#include <cctype>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -22,6 +24,8 @@ namespace gladius::design::detail
               // Compact: the full dump (previews included) rode along in history for every later
               // turn and cost more prompt tokens than any other single tool result.
               nlohmann::json res = agent_tool_output::compactDesignGraph(ctx.graph.toJson());
+              // The summary already starts with the goal; sending both repeats several KB.
+              res.erase("goal");
               res["success"] = true;
               res["summary"] = ctx.graph.summarize();
               return res;
@@ -90,7 +94,23 @@ namespace gladius::design::detail
                   if (ctx.graph.findNode(existingNodeId) == nullptr)
                   {
                       return {{"success", false},
-                              {"error", "Unknown nodeId: " + existingNodeId}};
+                              {"error",
+                               "Unknown nodeId: " + existingNodeId
+                                 + ". nodeId only updates an existing design node; omit it to "
+                                   "create a new node. Existing nodes: "
+                                 + [&ctx]()
+                                   {
+                                       std::string list;
+                                       for (auto const & [id, node] : ctx.graph.nodes())
+                                       {
+                                           if (!list.empty())
+                                           {
+                                               list += ", ";
+                                           }
+                                           list += node.name + " (" + id + ")";
+                                       }
+                                       return list.empty() ? std::string{"none"} : list;
+                                   }()}};
                   }
                   std::vector<std::string> addressedReqs
                     = readStringArray(args, "addressedRequirements");
@@ -556,12 +576,32 @@ namespace gladius::design::detail
               auto const * node = ctx.graph.findNode(nid);
               if (!node)
               {
-                  return {{"success", false},
-                          {"error",
-                           unknownIdError("nodeId",
-                                          nid,
-                                          ctx.graph.nodes(),
-                                          [](DesignNode const & n) { return n.name; })}};
+                  std::string error = unknownIdError("nodeId",
+                                                      nid,
+                                                      ctx.graph.nodes(),
+                                                      [](DesignNode const & n) { return n.name; });
+                  if (ctx.document != nullptr && ctx.document->getAssembly() != nullptr
+                      && !nid.empty()
+                      && std::all_of(nid.begin(), nid.end(), [](unsigned char c)
+                                      { return std::isdigit(c) != 0; }))
+                  {
+                      try
+                      {
+                          auto const functionId = static_cast<ResourceId>(std::stoul(nid));
+                          if (auto const model =
+                                ctx.document->getAssembly()->findModel(functionId);
+                              model != nullptr)
+                          {
+                              error += " " + nid + " is a function ID, not a design node ID: read "
+                                       "it with get_program_snippet(functions=[\""
+                                       + model->getDisplayName().value_or("") + "_" + nid + "\"]).";
+                          }
+                      }
+                      catch (std::exception const &)
+                      {
+                      }
+                  }
+                  return {{"success", false}, {"error", std::move(error)}};
               }
               nlohmann::json vars = nlohmann::json::array();
               for (auto const & vid : node->variantIds)

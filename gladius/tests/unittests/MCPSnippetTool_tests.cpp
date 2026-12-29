@@ -326,6 +326,36 @@ namespace gladius::tests
         EXPECT_EQ(assembly.findModel(11), nullptr);
     }
 
+    TEST_F(MCPSnippetToolTest, ProgramSnippetApplier_RejectForeignIdsFlag_RejectsInsteadOfOverwrite)
+    {
+        nodes::Assembly assembly;
+        ExpressionParser parser;
+        ASSERT_TRUE(ProgramSnippetApplier::apply(
+                      "// Function: outer_block (ID: 10)\n"
+                      "float outer_block_10(vec3 pos) {\n"
+                      "  return pos.x;\n"
+                      "}\n",
+                      assembly,
+                      parser)
+                      .failed.empty());
+
+        auto const second = ProgramSnippetApplier::apply(
+          "// Function: other_block (ID: 10)\n"
+          "float other_block_10(vec3 pos) {\n"
+          "  return pos.y;\n"
+          "}\n",
+          assembly,
+          parser,
+          /*rejectForeignIds=*/true);
+
+        ASSERT_FALSE(second.failed.empty());
+        EXPECT_NE(second.failed.front().message.find("already owned by"), std::string::npos)
+          << second.failed.front().message;
+        auto const model = assembly.findModel(10);
+        ASSERT_NE(model, nullptr);
+        EXPECT_EQ(model->getDisplayName().value_or(""), "outer_block");
+    }
+
     // =====================================================================================
     // T003: isReservedKeyword accepts valid names and rejects reserved keywords
     // =====================================================================================

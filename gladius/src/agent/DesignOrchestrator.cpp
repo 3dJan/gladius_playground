@@ -1102,11 +1102,21 @@ namespace gladius::agent
             }
             if (m_targetDocument != nullptr && m_targetDocument->getAssembly() != nullptr)
             {
-                // A short inventory beats the full listing for awareness: the leaf knows
-                // which functions already exist without paying for every body.
+                // A scoped inventory beats the full listing: own functions and imported library
+                // functions are what the leaf can call. Listing functions by ID alone fills the
+                // whole budget with template builtins 1..24.
                 constexpr std::size_t MAX_INVENTORY_FUNCTIONS = 24;
-                std::ostringstream inventory;
-                std::size_t listed = 0;
+                std::set<ResourceId> libraryIds;
+                for (auto const & candidate : task.libraryCandidates)
+                {
+                    if (candidate.functionId != 0)
+                    {
+                        libraryIds.insert(candidate.functionId);
+                    }
+                }
+                std::vector<std::string> ownedLines;
+                std::vector<std::string> libraryLines;
+                std::size_t otherCount = 0;
                 auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
                 auto const assembly = m_targetDocument->getAssembly();
                 for (auto const & [functionId, model] : assembly->getFunctions())
@@ -1115,16 +1125,65 @@ namespace gladius::agent
                     {
                         continue;
                     }
-                    if (listed >= MAX_INVENTORY_FUNCTIONS)
+                    std::string const name = model->getDisplayName().value_or("");
+                    bool const isOwned =
+                      ctx.componentScope.has_value()
+                      && !ctx.componentScope->namespacePrefix.empty()
+                      && name.rfind(ctx.componentScope->namespacePrefix, 0) == 0;
+                    bool const isLibrary = libraryIds.contains(functionId);
+                    if (isOwned || isLibrary)
                     {
-                        inventory << "- ... more functions omitted; get_model_summary "
-                                     "lists the rest ...\n";
-                        break;
+                        std::string const line =
+                          "- " + std::to_string(functionId) + ": "
+                          + design::detail::functionSignature(*model) + "\n";
+                        if (isOwned)
+                        {
+                            ownedLines.push_back(line);
+                        }
+                        else
+                        {
+                            libraryLines.push_back(line);
+                        }
                     }
-                    inventory << "- " << functionId << ": "
-                              << design::detail::functionSignature(*model) << "\n";
-                    ++listed;
+                    else
+                    {
+                        ++otherCount;
+                    }
                 }
+                std::ostringstream inventory;
+                std::size_t listed = 0;
+                auto appendLines = [&](std::vector<std::string> const & source,
+                                        char const * heading)
+                {
+                    if (source.empty())
+                    {
+                        return;
+                    }
+                    inventory << heading << "\n";
+                    for (auto const & line : source)
+                    {
+                        if (listed >= MAX_INVENTORY_FUNCTIONS)
+                        {
+                            inventory << "- ... more functions omitted; get_model_summary "
+                                         "lists the rest ...\n";
+                            return;
+                        }
+                        inventory << line;
+                        ++listed;
+                    }
+                };
+                appendLines(ownedLines, "Functions in your namespace (edit these):");
+                appendLines(libraryLines, "Imported library functions (reuse these):");
+                if (listed == 0)
+                {
+                    inventory << "- No own or imported functions yet; create them under prefix '"
+                              << (ctx.componentScope.has_value()
+                                    ? ctx.componentScope->namespacePrefix
+                                    : std::string{})
+                              << "'.\n";
+                }
+                inventory << "- Other functions (template, other components): " << otherCount
+                          << "; use get_program_snippet(<name>) when you need a signature.\n";
                 snap.functionInventorySummary = inventory.str();
             }
             std::string selectedVariant;

@@ -265,6 +265,21 @@ namespace gladius::design
         bool fromJson(nlohmann::json const & json);
         [[nodiscard]] std::string summarize() const;
 
+        /// @brief Highest function ID allocated in this run, so rollbacks never hand an ID out twice
+        [[nodiscard]] unsigned functionIdHighWater() const noexcept
+        {
+            return m_functionIdHighWater;
+        }
+
+        /// @brief Raises the function-ID high-water mark
+        void raiseFunctionIdHighWater(unsigned id) noexcept
+        {
+            if (id > m_functionIdHighWater)
+            {
+                m_functionIdHighWater = id;
+            }
+        }
+
         void clear();
 
       private:
@@ -287,5 +302,6 @@ namespace gladius::design
         std::size_t m_nextVariantId = 1;
         std::size_t m_nextConfigId = 1;
         std::size_t m_nextRefImageId = 1;
+        unsigned m_functionIdHighWater = 0;
     };
 } // namespace gladius::design

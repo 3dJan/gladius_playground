@@ -22,6 +22,7 @@ namespace gladius::nodes
     class Assembly;
     class IssueList;
     class Model;
+    struct ValidationIssue;
 }
 
 namespace gladius::design::detail
@@ -230,15 +231,39 @@ namespace gladius::design::detail
      */
     [[nodiscard]] bool restorePreview(DesignToolContext & ctx, std::string & errorOut);
 
+    /// @brief How much validation detail a tool response carries
+    /// @details Read tools run for every inspection call and their payload is re-prefilled on every
+    ///          later turn, so they only report the invalid state and the error count. Detailed
+    ///          errors belong to the edit that introduced them, `finish_design`, or
+    ///          `get_program_validation`.
+    enum class ValidationDetail
+    {
+        Count,   ///< `programValid` and `validationErrorCount` only
+        Compact  ///< Plus capped, deduplicated `validationErrors`
+    };
+
+    struct ValidationAttachmentOptions
+    {
+        ValidationDetail detail = ValidationDetail::Compact;
+        std::size_t maxErrors = 8;
+    };
+
     /**
      * @brief Validates the document's assembly and attaches any errors to a query response.
      * @details When the node graph has validation errors (missing connections, type mismatches,
      *          cyclic dependencies, etc.), compilation and rendering are skipped, so query tools
-     *          would otherwise return stale geometry or silent failures. Attaching a structured
-     *          summary lets the agent diagnose and fix the broken function immediately.
+     *          would otherwise return stale geometry or silent failures. Attaching a compact
+     *          structured summary lets the agent diagnose and fix the broken function without
+     *          duplicating megabyte-sized error lists in history.
      * @return True when the program has validation errors (and `response` was annotated).
      */
-    bool attachProgramValidationIfInvalid(Document * document, nlohmann::json & response);
+    bool attachProgramValidationIfInvalid(
+      Document * document,
+      nlohmann::json & response,
+      ValidationAttachmentOptions const & options = {});
+
+    /// @brief Like attachProgramValidationIfInvalid with ValidationDetail::Count
+    bool attachProgramValidationBriefIfInvalid(Document * document, nlohmann::json & response);
 
     /**
      * @brief Where the document's geometry sits in world space, for tool results.
@@ -262,7 +287,19 @@ namespace gladius::design::detail
      *          candidate issue list but must not touch the live document.
      * @return True when the issue list has at least one error (and `response` was annotated).
      */
-    bool appendProgramValidation(nodes::IssueList const & issueList, nlohmann::json & response);
+    bool appendProgramValidation(
+      nodes::IssueList const & issueList,
+      nlohmann::json & response,
+      ValidationAttachmentOptions const & options = {});
+
+    /// @brief Stable signatures of the error-severity issues, used to diff a candidate program
+    /// @details A signature deliberately ignores the numeric node id (the same missing parameter
+    ///          on several node instances is one error class) and includes model id, node name,
+    ///          parameter, type and message so a different error cannot masquerade as a baseline one.
+    [[nodiscard]] std::string validationIssueSignature(nodes::ValidationIssue const & issue);
+
+    [[nodiscard]] std::vector<std::string>
+    validationIssueSignatures(nodes::IssueList const & issueList);
 
     /**
      * @brief True when a plane (origin + normal) does not intersect an axis-aligned box.

@@ -32,7 +32,9 @@ Practical notes:
   protocol; you can also override vision per model.
 - **Pause and resume** between agent steps, so you can inspect the graph before it continues.
 - **Activity log / Developer diagnostics** are collapsed by default; open them when a run
-  misbehaves. A run that ends without a result now says why instead of going quiet.
+  misbehaves. A run that ends without a result now says why instead of going quiet. The
+  **Developer trace** copy contains the complete conversation on both sides (everything sent to
+  the model and everything it answered) and the token cost split into new and cached input.
 
 ## MCP server
 

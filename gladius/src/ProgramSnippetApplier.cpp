@@ -315,7 +315,8 @@ namespace gladius
 
     ProgramSnippetApplyReport ProgramSnippetApplier::apply(std::string const & program,
                                                            nodes::Assembly & assembly,
-                                                           ExpressionParser & parser)
+                                                           ExpressionParser & parser,
+                                                           bool rejectForeignIds)
     {
         ProgramSnippetApplyReport report;
         auto blocks = parseBlocks(program);
@@ -347,11 +348,28 @@ namespace gladius
         // and remember the previous graph of every model we are about to touch. Any failure
         // later on restores those graphs, so the assembly is never left half updated.
         std::vector<nodes::ResourceId> createdIds;
+        std::set<nodes::ResourceId> rejectedIds;
         std::map<nodes::ResourceId, nodes::Model> previousModels;
         std::map<nodes::ResourceId, events::SharedLogger> previousLoggers;
         for (auto const & block : blocks)
         {
             auto model = assembly.findModel(block.resourceId);
+            if (rejectForeignIds && model != nullptr)
+            {
+                auto const existingName = model->getDisplayName();
+                if (existingName.has_value() && !existingName->empty()
+                    && !block.displayName.empty() && *existingName != block.displayName)
+                {
+                    report.failed.push_back(
+                      {block.resourceId,
+                       block.displayName,
+                       "Function ID " + std::to_string(block.resourceId)
+                         + " is already owned by '" + *existingName
+                         + "'. Use an unused ID or omit the ID so the harness can assign one."});
+                    rejectedIds.insert(block.resourceId);
+                    continue;
+                }
+            }
             if (assembly.addModelIfNotExisting(block.resourceId))
             {
                 createdIds.push_back(block.resourceId);
@@ -386,6 +404,10 @@ namespace gladius
         // Second pass: parse every block into a throwaway model before committing it.
         for (auto const & block : blocks)
         {
+            if (rejectedIds.find(block.resourceId) != rejectedIds.end())
+            {
+                continue;
+            }
             auto model = assembly.findModel(block.resourceId);
 
             // When the listing only carries default output names ("result"), keep the
