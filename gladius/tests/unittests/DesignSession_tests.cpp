@@ -97,7 +97,13 @@ namespace gladius::agent::tests
         /// @brief Adds one leaf that satisfies the decomposition gate
         std::string addReadyLeaf(SessionHarness & harness)
         {
-            auto const bodyId = harness.graph.addNode(design::DesignNodeType::Component, "Body");
+            std::vector<std::string> addressed;
+            for (auto const & requirement : harness.graph.requirements())
+            {
+                addressed.push_back(requirement.id);
+            }
+            auto const bodyId = harness.graph.addNode(
+              design::DesignNodeType::Component, "Body", "", std::move(addressed));
             auto const variantId = harness.graph.createVariant(
               bodyId, "Shell", "one hollow shell", design::FidelityLevel::Symbolic);
             design::Interface iface;
@@ -273,6 +279,26 @@ namespace gladius::agent::tests
         EXPECT_EQ(error.find("interface"), std::string::npos) << error;
     }
 
+    TEST(DesignSession_DecompositionGate, MissingRequirementCoverage_IsRejected)
+    {
+        SessionHarness harness;
+        (void) harness.graph.addRequirement("Envelope <= 100 mm", "geometry", true);
+        auto const bodyId = harness.graph.addNode(design::DesignNodeType::Component, "Body");
+        (void) harness.graph.createVariant(
+          bodyId, "Shell", "shell", design::FidelityLevel::Symbolic);
+        design::ChecklistEntry entry;
+        entry.label = "wall >= 1.2 mm";
+        entry.kind = design::ChecklistKind::Manufacturing;
+        entry.scopeNodeId = bodyId;
+        (void) harness.todos.addItem("Body acceptance", "checklist", {entry});
+
+        auto const error = decompositionPhaseGate(harness.graph, harness.todos);
+        EXPECT_NE(error.find("req_1"), std::string::npos) << error;
+
+        ASSERT_TRUE(harness.graph.setNodeAddressedRequirements(bodyId, {"req_1"}));
+        EXPECT_TRUE(decompositionPhaseGate(harness.graph, harness.todos).empty());
+    }
+
     TEST(DesignSession_DecompositionGate, SingleLeafWithoutInterface_IsAccepted)
     {
         // Arrange: one primitive has nothing to mate with, so an interface would be invented
@@ -355,6 +381,42 @@ namespace gladius::agent::tests
         EXPECT_TRUE(result.error.empty());
         EXPECT_EQ(harness.graph.requirements().size(), 1u);
         ASSERT_EQ(result.componentTasks.size(), 1u);
+    }
+
+    TEST(DesignSession_Run, HierarchicalSkipsConceptPhaseEvenWhenDesignPlanEnabled)
+    {
+        SessionHarness harness;
+        DesignSession session(harness.ctx, harness.graph, harness.todos, nullptr);
+        std::vector<AgentRole> roles;
+        session.setPhaseRunner(
+          [&](AgentRole role, std::string const &, AgentLimits const &)
+          {
+              SessionPhaseOutcome outcome;
+              outcome.completed = true;
+              roles.push_back(role);
+              if (role == AgentRole::Requirements)
+              {
+                  addRequirementsWithChecklist(harness);
+              }
+              else if (role == AgentRole::Decomposition)
+              {
+                  (void) addReadyLeaf(harness);
+              }
+              return outcome;
+          });
+
+        DesignSessionConfig config;
+        config.runComponents = false;
+        config.finishAtEnd = false;
+        config.runConcept = true;
+        config.designPlanMode = DesignPlanMode::Full;
+
+        auto const result = session.run("Design a bracket", config, io::CancellationToken{});
+
+        EXPECT_TRUE(result.completed) << result.error;
+        EXPECT_TRUE(std::find(roles.begin(), roles.end(), AgentRole::Concept) == roles.end());
+        EXPECT_TRUE(harness.graph.plan().empty());
+        EXPECT_EQ(result.conceptTurns, 0u);
     }
 
     TEST(DesignSession_Run, LibrarianRunsAfterDecompositionAndFeedsCandidates)

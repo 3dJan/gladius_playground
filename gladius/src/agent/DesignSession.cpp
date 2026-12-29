@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <iterator>
+#include <limits>
 #include <sstream>
 
 namespace gladius::agent
@@ -24,6 +25,22 @@ namespace gladius::agent
                 for (auto const & entry : item.checklist)
                 {
                     if (entry.scopeNodeId == nodeId)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        bool hasVisualScopedChecklistEntry(design::TodoStore const & todos,
+                                            std::string const & nodeId)
+        {
+            for (auto const & item : todos.items())
+            {
+                for (auto const & entry : item.checklist)
+                {
+                    if (entry.scopeNodeId == nodeId && entry.kind == design::ChecklistKind::Visual)
                     {
                         return true;
                     }
@@ -224,6 +241,37 @@ namespace gladius::agent
         // A single-leaf design has nothing to mate with, so an interface would only be invented
         // ceremony; from two leaves on, mating contracts are required.
         bool const interfacesRequired = leafCount > 1;
+        auto isDeclarativeFeature = [&graph](design::DesignNode const & node)
+        {
+            if (node.type != design::DesignNodeType::Feature || node.targets.size() < 2)
+            {
+                return false;
+            }
+            return std::all_of(node.targets.begin(),
+                                node.targets.end(),
+                                [&graph](std::string const & targetId)
+                                {
+                                    auto const * target = graph.findNode(targetId);
+                                    return target != nullptr && isLeaf(*target)
+                                           && target->type != design::DesignNodeType::Feature;
+                                });
+        };
+        auto hasUsableInterface = [&graph](design::DesignNode const & node)
+        {
+            if (auto const active = graph.activeConfiguration(); active.has_value())
+            {
+                if (auto const it = active->selectedVariants.find(node.id);
+                    it != active->selectedVariants.end())
+                {
+                    if (auto const * variant = graph.findVariant(it->second); variant != nullptr)
+                    {
+                        return !variant->interfaces.empty();
+                    }
+                }
+            }
+            return hasInterfaceOnAnyVariant(graph, node);
+        };
+        bool const hasActiveConfiguration = graph.activeConfiguration().has_value();
         std::vector<std::string> gaps;
         for (auto const & [nodeId, node] : graph.nodes())
         {
@@ -233,8 +281,9 @@ namespace gladius::agent
             }
             // A declarative boolean Feature node (e.g. intersection/difference over two targets)
             // is composed deterministically by DesignOrchestrator and does not need its own
-            // variant, interface, or leaf checklist.
-            if (node.type == design::DesignNodeType::Feature && node.targets.size() >= 2)
+            // variant, interface, or leaf checklist. Features targeting an ancestor or another
+            // Feature are real leaves and must carry their own contract.
+            if (isDeclarativeFeature(node))
             {
                 continue;
             }
@@ -243,14 +292,25 @@ namespace gladius::agent
             {
                 missing.push_back("a variant (create_variant)");
             }
-            else if (interfacesRequired && !hasInterfaceOnAnyVariant(graph, node))
+            else if (interfacesRequired && !hasUsableInterface(node))
             {
                 missing.push_back("an interface (define_interface)");
+            }
+            if (interfacesRequired && !hasActiveConfiguration)
+            {
+                missing.push_back("an active configuration (create_configuration + "
+                                   "activate_configuration)");
             }
             if (!hasScopedChecklistEntry(todos, nodeId))
             {
                 missing.push_back("a checklist entry scoped to " + nodeId
                                   + " (add_todo_item whose checklist entries carry scopeNodeId)");
+            }
+            else if (hasVisualScopedChecklistEntry(todos, nodeId))
+            {
+                missing.push_back("a measurable checklist entry for " + nodeId
+                                  + " (a component run has no vision judge, so a scoped visual "
+                                    "entry can never be verified)");
             }
             if (!missing.empty() && gaps.size() < 6)
             {
@@ -270,6 +330,46 @@ namespace gladius::agent
         {
             return "Decomposition incomplete: there is no leaf node. Split the design with "
                    "add_function until every leaf is modellable by one snippet.";
+        }
+        std::vector<std::string> uncoveredRequirements;
+        for (auto const & requirement : graph.requirements())
+        {
+            if (!requirement.mandatory)
+            {
+                continue;
+            }
+            bool const covered = std::any_of(
+              graph.nodes().begin(),
+              graph.nodes().end(),
+              [&requirement](auto const & entry)
+              {
+                  auto const & addressed = entry.second.addressedRequirements;
+                  return std::find(addressed.begin(), addressed.end(), requirement.id)
+                         != addressed.end();
+              });
+            if (!covered)
+            {
+                uncoveredRequirements.push_back(requirement.id);
+            }
+        }
+        if (!uncoveredRequirements.empty())
+        {
+            std::string ids;
+            for (std::size_t i = 0; i < uncoveredRequirements.size() && i < 8; ++i)
+            {
+                if (i > 0)
+                {
+                    ids += ", ";
+                }
+                ids += uncoveredRequirements[i];
+            }
+            std::string line = "mandatory requirement(s) " + ids
+                                + " are not addressed by any node (pass addressedRequirements to "
+                                  "add_function)";
+            if (gaps.size() < 6)
+            {
+                gaps.push_back(std::move(line));
+            }
         }
         if (!gaps.empty())
         {
@@ -1119,6 +1219,74 @@ namespace gladius::agent
         }
         auto const effectiveAutonomy = m_policy.autonomy();
         m_ctx.autonomous = effectiveAutonomy == AutonomyLevel::WorkAutonomously;
+        if (m_graph.goal().empty() && !userRequest.empty())
+        {
+            m_graph.setGoal(userRequest);
+        }
+
+        auto const sessionStart = std::chrono::steady_clock::now();
+        std::size_t spentModelTurns = 0;
+        std::size_t spentToolCalls = 0;
+        auto budgetErrorNow = [&]() -> std::string
+        {
+            if (config.orchestrator.maxTotalModelTurns != 0
+                && spentModelTurns >= config.orchestrator.maxTotalModelTurns)
+            {
+                return "Global model turn budget exceeded";
+            }
+            if (config.orchestrator.maxTotalToolCalls != 0
+                && spentToolCalls >= config.orchestrator.maxTotalToolCalls)
+            {
+                return "Global tool-call budget exceeded";
+            }
+            if (config.orchestrator.maxTotalWallTime.count() > 0
+                && std::chrono::steady_clock::now() - sessionStart
+                     >= config.orchestrator.maxTotalWallTime)
+            {
+                return "Global wall time budget exceeded";
+            }
+            return {};
+        };
+        auto remainingLimits = [&](AgentLimits limits) -> AgentLimits
+        {
+            if (config.orchestrator.maxTotalModelTurns != 0)
+            {
+                std::size_t const remaining
+                  = config.orchestrator.maxTotalModelTurns - spentModelTurns;
+                if (limits.maxModelTurns <= 0
+                    || static_cast<std::size_t>(limits.maxModelTurns) > remaining)
+                {
+                    limits.maxModelTurns = static_cast<int>(std::min<std::size_t>(
+                      remaining, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+                }
+            }
+            if (config.orchestrator.maxTotalToolCalls != 0)
+            {
+                std::size_t const remaining
+                  = config.orchestrator.maxTotalToolCalls - spentToolCalls;
+                if (limits.maxToolCalls == 0 || limits.maxToolCalls > remaining)
+                {
+                    limits.maxToolCalls = remaining;
+                }
+            }
+            if (config.orchestrator.maxTotalWallTime.count() > 0)
+            {
+                auto const elapsed = std::chrono::steady_clock::now() - sessionStart;
+                auto const remaining
+                  = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    config.orchestrator.maxTotalWallTime - elapsed);
+                if (limits.maxWallTime.count() <= 0 || limits.maxWallTime > remaining)
+                {
+                    limits.maxWallTime = remaining;
+                }
+            }
+            return limits;
+        };
+        auto recordPhaseSpend = [&](SessionPhaseOutcome const & outcome)
+        {
+            spentModelTurns += outcome.modelTurns;
+            spentToolCalls += outcome.toolCalls;
+        };
 
         if (config.orchestrator.conversationReuse == ConversationReuse::SharedAcrossAllRuns)
         {
@@ -1130,17 +1298,23 @@ namespace gladius::agent
 
         if (config.runRequirements)
         {
+            if (auto const budgetError = budgetErrorNow(); !budgetError.empty())
+            {
+                session.error = budgetError;
+                return session;
+            }
             m_graph.setPhase(design::DesignPhase::ClarifyRequirements);
             std::string prompt = userRequest;
             prompt += "\n\nPHASE: REQUIREMENTS. Turn the request into quantified requirements and an "
                       "acceptance checklist (create_todo_list), then call report_subtask.";
+            AgentLimits const limits = remainingLimits(config.requirementsLimits);
             auto const outcome =
               m_phaseRunner
-                ? m_phaseRunner(AgentRole::Requirements, prompt, config.requirementsLimits)
+                ? m_phaseRunner(AgentRole::Requirements, prompt, limits)
                 : runRolePhase(AgentRole::Requirements,
                                design::DesignToolSurface::Requirements,
                                prompt,
-                               config.requirementsLimits,
+                               limits,
                                effectiveAutonomy,
                                cancellation,
                                trace,
@@ -1148,6 +1322,7 @@ namespace gladius::agent
             session.requirementsTurns = outcome.modelTurns;
             session.requirementsToolCalls = outcome.toolCalls;
             session.requirementsUsage = outcome.usage;
+            recordPhaseSpend(outcome);
             if (!outcome.completed)
             {
                 session.error = outcome.error.empty() ? "Requirements phase did not complete"
@@ -1161,8 +1336,14 @@ namespace gladius::agent
             }
         }
 
-        if (config.runConcept && config.designPlanMode != DesignPlanMode::Off)
+        if (config.runConcept && config.designPlanMode != DesignPlanMode::Off
+            && (config.continuousDevelop || config.runConceptInHierarchical))
         {
+            if (auto const budgetError = budgetErrorNow(); !budgetError.empty())
+            {
+                session.error = budgetError;
+                return session;
+            }
             // Ground the request and write the plan before any geometry work. A bounded phase:
             // the develop loop below can still create a plan itself if this one produces nothing.
             Conversation conceptConversation;
@@ -1171,13 +1352,14 @@ namespace gladius::agent
                                              : conceptConversation;
             auto const outcome = runConceptPhase(userRequest,
                                                  conversation,
-                                                 config.conceptLimits,
+                                                 remainingLimits(config.conceptLimits),
                                                  effectiveAutonomy,
                                                  cancellation,
                                                  trace);
             session.conceptTurns = outcome.modelTurns;
             session.conceptToolCalls = outcome.toolCalls;
             session.conceptUsage = outcome.usage;
+            recordPhaseSpend(outcome);
             // A plan is a convenience, never a gate on the design: when the concept loop did not
             // produce a usable one, derive it from the requirements instead of failing.
             if (auto const gateError = designPlanGate(m_graph, m_todos); !gateError.empty())
@@ -1191,6 +1373,11 @@ namespace gladius::agent
 
         if (config.continuousDevelop)
         {
+            if (auto const budgetError = budgetErrorNow(); !budgetError.empty())
+            {
+                session.error = budgetError;
+                return session;
+            }
             RollingSnapshotRecorder snapshotRecorder(
               m_targetDocument != nullptr ? m_targetDocument->getSharedLogger() : events::SharedLogger{},
               kDefaultSnapshotRetention);
@@ -1289,8 +1476,42 @@ namespace gladius::agent
                 contextBuilder.setContextPolicy(devPolicy);
             }
 
+            // Put the best library matches in front of the model from turn 1. In the continuous
+            // topology there is no librarian pass, and the prompt's "check the library" hint is
+            // easy to skip; a short candidate list makes reuse the obvious move.
+            std::string libraryCandidatesText;
+            {
+                auto const hits = m_libraryIndex.search(userRequest, "", 0, 3);
+                for (auto const & hit : hits.items)
+                {
+                    libraryCandidatesText += "- " + hit.entry.category + "/" + hit.entry.name;
+                    if (!hit.shortDescription.empty())
+                    {
+                        libraryCandidatesText += ": " + hit.shortDescription;
+                    }
+                    libraryCandidatesText += "\n";
+                }
+                if (!libraryCandidatesText.empty())
+                {
+                    libraryCandidatesText +=
+                      "If one of these already implements part of the design, import it with "
+                      "import_library_item and adapt it instead of re-deriving the math.\n";
+                }
+            }
+            std::string initialRequirementsText;
+            for (auto const & requirement : m_graph.requirements())
+            {
+                initialRequirementsText += "- " + requirement.id + " [" + requirement.category
+                                         + (requirement.mandatory ? ", mandatory" : ", optional")
+                                         + (requirement.derivedByAi ? ", AI-derived" : ", user-stated")
+                                         + "] \"" + requirement.description + "\"\n";
+            }
+            DesignContextSnapshot staticSnapshot;
+            staticSnapshot.libraryCandidatesSummary = libraryCandidatesText;
+            staticSnapshot.requirementsSummary = initialRequirementsText;
+
             std::ostringstream prompt;
-            prompt << userRequest
+            prompt << "User goal (source of truth): " << userRequest
                    << "\n\nPHASE: DEVELOP & VALIDATE. Requirements and the acceptance checklist "
                       "are available in CURRENT STATE as working interpretations of this request. "
                       "The original request is authoritative: do not satisfy unsupported or "
@@ -1319,6 +1540,12 @@ namespace gladius::agent
                               "and record failed approaches with add_rejected_approach instead of "
                               "retrying them.";
                 }
+            }
+            if (std::string const staticContext
+                = contextBuilder.renderStaticRunContext(staticSnapshot, m_policy.privacy());
+                !staticContext.empty())
+            {
+                prompt << "\n" << staticContext;
             }
             conversation.appendUserText(prompt.str());
 
@@ -1353,29 +1580,6 @@ namespace gladius::agent
               planEnabled && m_ctx.supportsVision && static_cast<bool>(m_ctx.visualJudge)
               && static_cast<bool>(m_ctx.captureViewport);
 
-            // Put the best library matches in front of the model from turn 1. In the continuous
-            // topology there is no librarian pass, and the prompt's "check the library" hint is
-            // easy to skip; a short candidate list makes reuse the obvious move.
-            std::string libraryCandidatesText;
-            {
-                auto const hits = m_libraryIndex.search(userRequest, "", 0, 3);
-                for (auto const & hit : hits.items)
-                {
-                    libraryCandidatesText += "- " + hit.entry.category + "/" + hit.entry.name;
-                    if (!hit.shortDescription.empty())
-                    {
-                        libraryCandidatesText += ": " + hit.shortDescription;
-                    }
-                    libraryCandidatesText += "\n";
-                }
-                if (!libraryCandidatesText.empty())
-                {
-                    libraryCandidatesText +=
-                      "If one of these already implements part of the design, import it with "
-                      "import_library_item and adapt it instead of re-deriving the math.\n";
-                }
-            }
-
             AgentEventQueue localEvents;
             AgentEventQueue & events = m_eventQueue != nullptr ? *m_eventQueue : localEvents;
             AgentLoop loop;
@@ -1384,22 +1588,23 @@ namespace gladius::agent
                   [this]() { return m_graph.phase() == design::DesignPhase::Complete; },
                 .confirmCallback = m_runHooks.confirmCallback,
                 .snapshotProvider =
-                  [this, autonomy = effectiveAutonomy, userGoal = userRequest,
-                   libraryCandidates = libraryCandidatesText]()
+                  [this, autonomy = effectiveAutonomy, initialRequirements = initialRequirementsText]()
                   {
                       DesignContextSnapshot snap;
                       snap.autonomy = autonomy;
                       snap.supportsVision = m_ctx.supportsVision;
                       snap.designPhase = design::toString(m_graph.phase());
-                      snap.goalSummary = userGoal;
-                      snap.libraryCandidatesSummary = libraryCandidates;
+                      std::string currentRequirements;
                       for (auto const & requirement : m_graph.requirements())
                       {
-                          snap.requirementsSummary += "- " + requirement.id + " ["
-                                                      + requirement.category
-                                                      + (requirement.mandatory ? ", mandatory" : ", optional")
-                                                      + (requirement.derivedByAi ? ", AI-derived" : ", user-stated")
-                                                      + "] \"" + requirement.description + "\"\n";
+                          currentRequirements += "- " + requirement.id + " [" + requirement.category
+                                                  + (requirement.mandatory ? ", mandatory" : ", optional")
+                                                  + (requirement.derivedByAi ? ", AI-derived" : ", user-stated")
+                                                  + "] \"" + requirement.description + "\"\n";
+                      }
+                      if (currentRequirements != initialRequirements)
+                      {
+                          snap.requirementsSummary = currentRequirements;
                       }
                       snap.designGraphSummary = m_graph.summarize();
                       snap.todoSummary = m_todos.summarize();
@@ -1476,9 +1681,11 @@ namespace gladius::agent
               contextBuilder,
               policy,
               events,
-              config.developLimits,
+              remainingLimits(config.developLimits),
               cancellation,
               devOptions));
+            spentModelTurns += devResult.modelTurns;
+            spentToolCalls += devResult.toolCalls;
 
             if (m_ctx.transactions.isActive() && m_targetDocument != nullptr
                 && m_targetDocument->getAssembly() != nullptr)
@@ -1542,6 +1749,11 @@ namespace gladius::agent
                        && !cancellation.isCancelled())
                 {
                     ++continuations;
+                    if (auto const budgetError = budgetErrorNow(); !budgetError.empty())
+                    {
+                        session.error = budgetError;
+                        return session;
+                    }
                     auto const contResult = coro::sync_wait(loop.run(
                       conversation,
                       *provider,
@@ -1550,7 +1762,7 @@ namespace gladius::agent
                       contextBuilder,
                       policy,
                       events,
-                      config.continuationLimits,
+                      remainingLimits(config.continuationLimits),
                       cancellation,
                       AgentRunOptions{
                         .isDesignComplete =
@@ -1567,6 +1779,8 @@ namespace gladius::agent
                     session.developTurns += contResult.modelTurns;
                     session.developToolCalls += contResult.toolCalls;
                     session.developUsage.accumulate(contResult.usage);
+                    spentModelTurns += contResult.modelTurns;
+                    spentToolCalls += contResult.toolCalls;
                     if (m_ctx.transactions.isActive() && m_targetDocument->getAssembly() != nullptr)
                     {
                         (void) m_targetDocument->waitForAssemblyToken();
@@ -1600,24 +1814,31 @@ namespace gladius::agent
         {
             if (config.runDecomposition)
         {
+            if (auto const budgetError = budgetErrorNow(); !budgetError.empty())
+            {
+                session.error = budgetError;
+                return session;
+            }
             m_graph.setPhase(design::DesignPhase::DecomposeFunctions);
             std::string prompt = userRequest;
             prompt += "\n\nPHASE: DECOMPOSITION. Split the requirements into a component tree, give "
                       "every leaf a variant and a scoped checklist entry (an interface too when the "
                       "design has several components), and call report_subtask.";
+            AgentLimits const limits = remainingLimits(config.decompositionLimits);
             auto const outcome =
               m_phaseRunner
-                ? m_phaseRunner(AgentRole::Decomposition, prompt, config.decompositionLimits)
+                ? m_phaseRunner(AgentRole::Decomposition, prompt, limits)
                 : runRolePhase(AgentRole::Decomposition,
                                design::DesignToolSurface::Decomposition,
                                prompt,
-                               config.decompositionLimits,
+                               limits,
                                effectiveAutonomy,
                                cancellation,
                                trace);
             session.decompositionTurns = outcome.modelTurns;
             session.decompositionToolCalls = outcome.toolCalls;
             session.decompositionUsage = outcome.usage;
+            recordPhaseSpend(outcome);
             // Scrum degradation: a partial tree is still workable. The product-owner review of
             // the first iteration fills missing interfaces and checklist entries, so a planning
             // phase that ran out of budget must not throw away the geometry pass.
@@ -1643,27 +1864,35 @@ namespace gladius::agent
 
         session.componentTasks = deriveComponentTasks(m_graph);
 
-        if (config.runLibrarian && !session.componentTasks.empty())
+        if (config.runLibrarian && !session.componentTasks.empty()
+            && !m_libraryIndex.entries().empty())
         {
+            if (auto const budgetError = budgetErrorNow(); !budgetError.empty())
+            {
+                session.error = budgetError;
+                return session;
+            }
             // Runs before any leaf conversation exists: imported functions are in the assembly
             // when the component agent captures its baseline and reads the program state.
             m_graph.setPhase(design::DesignPhase::GenerateSolutionPrinciples);
             m_ctx.librarySelection.clear();
             m_ctx.librarySelectionReported = false;
             std::string const prompt = buildLibrarianPrompt(userRequest, session.componentTasks);
+            AgentLimits const limits = remainingLimits(config.librarianLimits);
             auto const outcome =
               m_phaseRunner
-                ? m_phaseRunner(AgentRole::Librarian, prompt, config.librarianLimits)
+                ? m_phaseRunner(AgentRole::Librarian, prompt, limits)
                 : runRolePhase(AgentRole::Librarian,
                                design::DesignToolSurface::Librarian,
                                prompt,
-                               config.librarianLimits,
+                               limits,
                                effectiveAutonomy,
                                cancellation,
                                trace);
             session.librarianTurns = outcome.modelTurns;
             session.librarianToolCalls = outcome.toolCalls;
             session.librarianUsage = outcome.usage;
+            recordPhaseSpend(outcome);
             if (!outcome.completed)
             {
                 // Advisory: components still run and the orchestrator falls back to its own
@@ -1703,6 +1932,35 @@ namespace gladius::agent
             orchestrator.setVisualCallbacks(
               m_ctx.captureViewport, m_ctx.visualJudge, m_ctx.supportsVision);
             OrchestratorConfig orchestratorConfig = config.orchestrator;
+            if (orchestratorConfig.maxTotalModelTurns != 0)
+            {
+                if (spentModelTurns >= orchestratorConfig.maxTotalModelTurns)
+                {
+                    session.error = "Global model turn budget exceeded";
+                    return session;
+                }
+                orchestratorConfig.maxTotalModelTurns -= spentModelTurns;
+            }
+            if (orchestratorConfig.maxTotalToolCalls != 0)
+            {
+                if (spentToolCalls >= orchestratorConfig.maxTotalToolCalls)
+                {
+                    session.error = "Global tool-call budget exceeded";
+                    return session;
+                }
+                orchestratorConfig.maxTotalToolCalls -= spentToolCalls;
+            }
+            if (orchestratorConfig.maxTotalWallTime.count() > 0)
+            {
+                auto const elapsed = std::chrono::steady_clock::now() - sessionStart;
+                if (elapsed >= orchestratorConfig.maxTotalWallTime)
+                {
+                    session.error = "Global wall time budget exceeded";
+                    return session;
+                }
+                orchestratorConfig.maxTotalWallTime
+                  -= std::chrono::duration_cast<std::chrono::milliseconds>(elapsed);
+            }
             // Scrum: the first pass accepts MVPs on the coarse gates, later iterations prove the
             // full acceptance checklist.
             orchestratorConfig.mvpGateRelaxed = true;
@@ -1710,6 +1968,8 @@ namespace gladius::agent
               effectiveAutonomy == AutonomyLevel::WorkAutonomously;
             session.orchestration =
               orchestrator.run(session.componentTasks, orchestratorConfig, cancellation, trace);
+            spentModelTurns += session.orchestration.totalModelTurns;
+            spentToolCalls += session.orchestration.totalToolCalls;
             if (!session.orchestration.completed)
             {
                 session.error = session.orchestration.error.empty()
@@ -1786,6 +2046,11 @@ namespace gladius::agent
                                && !cancellation.isCancelled())
                         {
                             ++continuations;
+                            if (auto const budgetError = budgetErrorNow(); !budgetError.empty())
+                            {
+                                session.error = budgetError;
+                                return session;
+                            }
                             auto const repairResult = coro::sync_wait(repairLoop.run(
                               repairConversation,
                               *provider,
@@ -1794,7 +2059,7 @@ namespace gladius::agent
                               repairBuilder,
                               repairPolicy,
                               repairEvents,
-                              config.continuationLimits,
+                              remainingLimits(config.continuationLimits),
                               cancellation,
                               AgentRunOptions{
                                 .isDesignComplete =
@@ -1811,6 +2076,8 @@ namespace gladius::agent
                             session.developTurns += repairResult.modelTurns;
                             session.developToolCalls += repairResult.toolCalls;
                             session.developUsage.accumulate(repairResult.usage);
+                            spentModelTurns += repairResult.modelTurns;
+                            spentToolCalls += repairResult.toolCalls;
                             if (m_ctx.transactions.isActive()
                                 && m_targetDocument->getAssembly() != nullptr)
                             {

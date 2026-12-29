@@ -164,11 +164,7 @@ namespace gladius::design
                                                             "search_library_items"};
 
         /// @brief Product owner: reviews the iteration and decides what happens next
-        constexpr char const * const kProductOwnerSurface[] = {"add_function",
-                                                               "add_requirement",
-                                                               "ask_user",
-                                                               "create_variant",
-                                                               "define_interface",
+        constexpr char const * const kProductOwnerSurface[] = {"ask_user",
                                                                "get_children",
                                                                "get_design_summary",
                                                                "get_model_summary",
@@ -271,6 +267,10 @@ namespace gladius::design
         if (!ctx.captureViewport)
         {
             (void) registry.unregisterTool("capture_viewport");
+        }
+        if (!ctx.captureViewport || !ctx.visualJudge)
+        {
+            (void) registry.unregisterTool("request_visual_review");
         }
 
         if (!allowlist.empty())

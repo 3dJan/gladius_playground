@@ -96,6 +96,11 @@ namespace gladius::agent
         /// @brief Half extent of the evaluation domain the leaf was validated against
         double domainHalfExtentMm = 0.0;
         bool hasReport = false;
+        /// @brief True when the leaf run already evaluated its scoped deterministic checklist
+        ///        entries while the component preview was the active root
+        bool scopedChecklistEvaluated = false;
+        /// @brief Failing scoped deterministic entries measured by the leaf run
+        std::string scopedChecklistGapText;
         design::ComponentReport report;
         design::ComponentValidationResult componentValidation;
         std::string importedFunctionName;
@@ -109,6 +114,9 @@ namespace gladius::agent
     {
         /// @brief Each agent run gets its own conversation (baseline)
         FreshPerRun,
+        /// @brief Every run starts from the same immutable user-request prefix, then gets its
+        ///        own history (KV-cache friendly without cross-leaf history bleed)
+        SharedPrefix,
         /// @brief Component leaves and their retries share one conversation
         SharedAcrossLeaves,
         /// @brief Leaves, product-owner reviews and integrator runs share one conversation
@@ -136,6 +144,9 @@ namespace gladius::agent
         ///          drops whole messages in chunks, which keeps the sent prefix cache-friendly.
         std::size_t componentMaxContextTokens = 0;
         bool composeIntoTargetDocument = true;
+        /// @brief Wire frozen components into root main after every freeze instead of once per
+        ///        iteration; ticks up integrator model turns and is mainly kept for tests
+        bool integrateAfterEveryFreeze = false;
         /// @brief Budget of one integrator agent run after a freeze
         AgentLimits integratorLimits{
           .maxModelTurns = 6,
@@ -162,9 +173,10 @@ namespace gladius::agent
         /// @details Off by default so callers opt in; the productive session turns it on.
         bool mvpGateRelaxed = false;
         /// @brief Share one conversation between agent runs to keep the prompt-cache prefix warm
-        /// @details Set by the A/B benchmark (`GLADIUS_AGENT_BENCH_CONVERSATION_REUSE`) until it
-        ///          shows a measurable cache-hit improvement worth making the default.
-        ConversationReuse conversationReuse = ConversationReuse::FreshPerRun;
+        /// @details The default shares only the immutable user-request prefix between leaves: every
+        ///          leaf gets its own history but the provider sees the same cached prefix. The
+        ///          full-history modes stay available for the A/B benchmark.
+        ConversationReuse conversationReuse = ConversationReuse::SharedPrefix;
     };
 
     /// @brief One scrum iteration and what the product owner decided about it
@@ -323,6 +335,12 @@ namespace gladius::agent
                                                             : m_sharedConversation;
         }
 
+        [[nodiscard]] Conversation & sharedConversation() noexcept
+        {
+            return m_sharedConversationOverride != nullptr ? *m_sharedConversationOverride
+                                                            : m_sharedConversation;
+        }
+
         /// @brief Provide the host's viewport capture and vision judge for iteration reviews
         /// @details The orchestrator renders four orthographic views at the close of every
         ///          iteration and hands them to the judge; the verdict informs the product owner
@@ -460,6 +478,14 @@ namespace gladius::agent
         Conversation * m_sharedConversationOverride = nullptr;
         /// @brief Append-only conversation shared between runs when reuse is enabled
         Conversation m_sharedConversation;
+        /// @brief Immutable user-request prefix copied into each run in SharedPrefix mode
+        Conversation m_sharedPrefix;
+        /// @brief Select the conversation for a run, seeding `scratch` from the shared prefix
+        /// @param allowSharedLeaves True for component leaves (SharedAcrossLeaves applies), false
+        ///        for Product Owner/integrator runs (only SharedAcrossAllRuns shares with leaves)
+        [[nodiscard]] Conversation & selectConversation(ConversationReuse reuse,
+                                                         Conversation & scratch,
+                                                         bool allowSharedLeaves);
         /// @brief Host viewport capture used by the per-iteration visual review
         design::ViewportCaptureCallback m_captureViewport;
         /// @brief Host vision judge used by the per-iteration visual review
@@ -467,6 +493,10 @@ namespace gladius::agent
         std::string m_userRequest;
         /// @brief Renders attached by the most recent product-owner review, for the trace record
         std::size_t m_lastPoImagesAttached = 0;
+        /// @brief Turns and usage of the most recent product-owner review, for budget accounting
+        std::size_t m_lastProductOwnerTurns = 0;
+        std::size_t m_lastProductOwnerToolCalls = 0;
+        TokenUsage m_lastProductOwnerUsage;
         /// @brief False when the active model cannot see images; skips the visual review
         bool m_supportsVision = true;
     };

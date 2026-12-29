@@ -103,10 +103,11 @@ namespace gladius::agent::bench
         bool autoCompleteDesignGraph = false;
         /// @brief Prompt-token budget per leaf conversation; 0 is unlimited
         std::size_t leafContextTokens = 0;
-        /// @brief Conversation reuse for the hierarchical topology: "none", "leaves" or "all"
-        /// @details "leaves" shares one conversation between component leaves; "all" extends it
-        ///          to role phases, product-owner reviews and the integrator. The A/B switch for
-        ///          the prompt-cache efficiency question.
+        /// @brief Conversation reuse for the hierarchical topology: "none", "prefix", "leaves" or "all"
+        /// @details "prefix" seeds each leaf with the same immutable user-request prefix without
+        ///          sharing working history; "leaves" shares one conversation between component
+        ///          leaves; "all" extends it to role phases, product-owner reviews and the
+        ///          integrator. The A/B switch for the prompt-cache efficiency question.
         std::string conversationReuse = "none";
         /// @brief Viewport images the run may request; 0 is unlimited
         /// @details An image costs a fixed share of every following turn, so the budget matters more

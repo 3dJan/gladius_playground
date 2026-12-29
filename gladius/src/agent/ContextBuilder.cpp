@@ -388,8 +388,9 @@ namespace gladius::agent
                    "origin, and sign discipline\n"
                    "  are hard constraints, not suggestions. Never change another component's "
                    "geometry.\n"
-                   "- LIBRARY CANDIDATES in CURRENT STATE are already imported for you: call them "
-                   "directly by their function id and never import them again. ADAPT a candidate "
+                   "- LIBRARY CANDIDATES in CURRENT STATE may already be imported: call an entry "
+                   "that has a function id directly and never import it again; an entry without "
+                   "one must first be imported with import_library_item. ADAPT a candidate "
                    "instead of discarding it when it does not match exactly: translate it into "
                    "your contract frame, intersect it with your envelope, and subtract the "
                    "features that belong to sibling components (an entry may implement the whole "
@@ -451,12 +452,10 @@ namespace gladius::agent
                    "- Prefer many cheap iterations over one perfect component: accept an MVP that "
                    "satisfies its envelope and interface, and ask for refinement only where a "
                    "concrete requirement or incompatibility is not yet met.\n"
-                   "- You may add requirements when components need to be compatible, and add "
-                   "components or helper functions when the design is missing something. If a "
-                   "manufacturing/printability constraint gate fails due to overhangs, bridges, "
-                   "orientation, or build volume, you may also recommend splitting the assembly "
-                   "into separately printable parts (optional; use a temporary testbed part only "
-                   "during development and remove it before finishing).\n"
+                   "- If a manufacturing/printability constraint gate fails due to overhangs, "
+                   "bridges, orientation, or build volume, you may recommend splitting the "
+                   "assembly into separately printable parts in your instructions (optional; do "
+                   "not edit geometry yourself).\n"
                    "- Give each focused node one concrete instruction (what to fix, by how much).\n"
                    "- You may receive rendered views of the current model. They are live Full "
                    "Document renders (all build items visible), "
@@ -829,6 +828,78 @@ namespace gladius::agent
         m_skillLoadingAvailable = registry.hasTool("list_skills") && registry.hasTool("load_skill");
         m_availableSkillsSummary = m_skillLoadingAvailable ? skills.summarizeForPrompt(registry)
                                                             : std::string{};
+    }
+
+    std::string ContextBuilder::renderStaticRunContext(DesignContextSnapshot const & snapshot,
+                                                       PrivacySettings const & privacy) const
+    {
+        std::ostringstream out;
+        bool const textAndMetadata = privacy.allowConversationText && privacy.allowModelMetadata;
+        bool const textMetadataValidation
+          = textAndMetadata && privacy.allowValidationResults;
+
+        if (privacy.allowConversationText && !snapshot.goalSummary.empty())
+        {
+            out << "\nUser goal (source of truth): "
+                 << capSection(snapshot.goalSummary, 4000, "the original request in conversation");
+        }
+
+        if (snapshot.scopeNodeId.empty())
+        {
+            if (textAndMetadata && !snapshot.requirementsSummary.empty())
+            {
+                out << "\nREQUIREMENTS (initial set; AI-derived entries are interpretations, not "
+                        "user statements):\n"
+                     << capSection(snapshot.requirementsSummary, 4000, "get_design_summary");
+            }
+            if (textAndMetadata && !snapshot.libraryCandidatesSummary.empty())
+            {
+                out << "\nLIBRARY CANDIDATES (search before writing math):\n"
+                     << capSection(snapshot.libraryCandidatesSummary,
+                                    1000,
+                                    "search_library_items");
+            }
+            return out.str();
+        }
+
+        if (textMetadataValidation && !snapshot.componentRequirementsSummary.empty())
+        {
+            out << "\nREQUIREMENTS FOR THIS COMPONENT (AI-derived entries are interpretations, "
+                    "not user statements):\n"
+                 << capSection(snapshot.componentRequirementsSummary,
+                                2000,
+                                "get_design_summary")
+                 << "Check these against the User goal. Do not let an unsupported AI-derived item "
+                    "add scope or override the user's stated intent.\n";
+        }
+        if (privacy.allowModelMetadata && !snapshot.functionInventorySummary.empty())
+        {
+            out << "\nFUNCTIONS ALREADY IN THE DOCUMENT (reuse them by id, do not redefine or "
+                    "duplicate them):\n"
+                 << capSection(snapshot.functionInventorySummary, 1500, "get_model_summary");
+        }
+        if (textAndMetadata && !snapshot.inheritedContract.empty())
+        {
+            out << "\nINHERITED INTERFACE CONTRACT (hard constraints):\n"
+                 << capSection(snapshot.inheritedContract, 2000, "get_node");
+        }
+        if (textAndMetadata && !snapshot.subtreeSummary.empty())
+        {
+            out << "\nYOUR COMPONENT SUBTREE:\n"
+                 << capSection(snapshot.subtreeSummary, 2000, "get_children");
+        }
+        if (textAndMetadata && !snapshot.assignedVariantSummary.empty())
+        {
+            out << "\n- Assigned variant: " << snapshot.assignedVariantSummary
+                 << "\n  Implement only this variant. Other variants are alternatives the user "
+                    "may choose later; never model them in the same snippet.\n";
+        }
+        if (textAndMetadata && !snapshot.libraryCandidatesSummary.empty())
+        {
+            out << "\nLIBRARY CANDIDATES (search before writing math):\n"
+                 << capSection(snapshot.libraryCandidatesSummary, 1000, "search_library_items");
+        }
+        return out.str();
     }
 
     std::string ContextBuilder::buildLiveContext(DesignContextSnapshot const & snapshot,

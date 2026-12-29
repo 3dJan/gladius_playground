@@ -7,6 +7,17 @@ namespace gladius::agent
         m_messages.push_back(std::move(message));
     }
 
+    void Conversation::append(Conversation const & other)
+    {
+        if (&other == this)
+        {
+            auto const copy = m_messages;
+            m_messages.insert(m_messages.end(), copy.begin(), copy.end());
+            return;
+        }
+        m_messages.insert(m_messages.end(), other.m_messages.begin(), other.m_messages.end());
+    }
+
     void Conversation::appendUserText(std::string text)
     {
         m_messages.push_back(Message{MessageRole::User, {TextContent{std::move(text)}}});

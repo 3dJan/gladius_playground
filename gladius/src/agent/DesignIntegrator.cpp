@@ -212,9 +212,10 @@ namespace gladius::agent
             }
             for (auto const & targetId : node->targets)
             {
-                auto const hit = qualifiedByNode.find(targetId);
-                component.targetNames.push_back(hit != qualifiedByNode.end() ? hit->second
-                                                                             : targetId);
+                if (auto const hit = qualifiedByNode.find(targetId); hit != qualifiedByNode.end())
+                {
+                    component.targetNames.push_back(hit->second);
+                }
             }
         }
         return components;
@@ -371,8 +372,7 @@ namespace gladius::agent
 
         // Integration reuses the shared run conversation only in the all-runs mode.
         Conversation localConversation;
-        Conversation & conversation =
-          reuseMode == ConversationReuse::SharedAcrossAllRuns ? m_sharedConversation : localConversation;
+        Conversation & conversation = selectConversation(reuseMode, localConversation, false);
         conversation.appendUserText(buildIntegrationPrompt(request, gateFeedback));
 
         AgentEventQueue localEvents;

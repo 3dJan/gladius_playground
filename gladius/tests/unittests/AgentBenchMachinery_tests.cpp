@@ -702,7 +702,11 @@ namespace gladius::agent::bench::tests
           ""});
         decompositionProvider->turns.push(CompletionResponse{
           "Create a component for the design.",
-          {ToolCall{"d1", "add_function", {{"name", "Body"}, {"type", "component"}}}},
+          {ToolCall{"d1",
+                      "add_function",
+                      {{"name", "Body"},
+                       {"type", "component"},
+                       {"addressedRequirements", {"req_1"}}}}},
           "tool_calls",
           true,
           ""});
@@ -735,7 +739,7 @@ namespace gladius::agent::bench::tests
         EXPECT_GT(componentProviderCalls, 0u);
         EXPECT_GT(result.subAgentRuns, 0u);
         EXPECT_FALSE(result.completed) << "The scripted component deliberately omits report_component";
-        EXPECT_NE(result.error.find("without calling report_component"), std::string::npos) << result.error;
+        EXPECT_NE(result.error.find("body failed review"), std::string::npos) << result.error;
         EXPECT_TRUE(result.perRoleTurns.contains("requirements"));
         EXPECT_TRUE(result.perRoleTurns.contains("decomposition"));
         EXPECT_TRUE(result.perRoleTurns.contains("component"));
@@ -780,7 +784,11 @@ namespace gladius::agent::bench::tests
           ""});
         roleProvider->turns.push(CompletionResponse{
           "Create the leaf.",
-          {ToolCall{"d1", "add_function", {{"name", "Body"}, {"type", "component"}}}},
+          {ToolCall{"d1",
+                      "add_function",
+                      {{"name", "Body"},
+                       {"type", "component"},
+                       {"addressedRequirements", {"req_1"}}}}},
           "tool_calls",
           true,
           ""});

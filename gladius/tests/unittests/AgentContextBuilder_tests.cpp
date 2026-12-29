@@ -1000,7 +1000,8 @@ TEST(ContextBuilder, Build_VolatileSnapshotChanges_SystemPromptIsByteIdentical)
         // The component designer models the selected variant only and stops at the gates
         EXPECT_NE(component.find("Implement only the variant selected by the active configuration"),
                   std::string::npos);
-        EXPECT_NE(component.find("already imported"), std::string::npos);
+        EXPECT_NE(component.find("call an entry that has a function id directly"),
+                  std::string::npos);
         // A near-miss library entry must be adapted, not discarded
         EXPECT_NE(component.find("ADAPT a candidate"), std::string::npos);
         EXPECT_NE(component.find("Stop when the scoped checklist gates pass"), std::string::npos);

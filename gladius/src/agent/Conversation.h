@@ -74,6 +74,8 @@ namespace gladius::agent
     {
       public:
         void append(Message message);
+        /// @brief Append a copy of every message of `other` (used to seed an immutable prefix)
+        void append(Conversation const & other);
         void appendUserText(std::string text);
         void appendUserImage(std::vector<std::byte> data,
                              std::string mimeType = "image/png",

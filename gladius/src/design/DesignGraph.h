@@ -161,6 +161,10 @@ namespace gladius::design
                                 double blendRadiusMm,
                                 std::vector<std::string> targets);
 
+        /// @brief Replace the requirements a node addresses (used when refining a decomposition)
+        bool setNodeAddressedRequirements(std::string const & nodeId,
+                                           std::vector<std::string> addressedRequirements);
+
         /// @brief Record the namespace and function ids a leaf authored for a node
         bool setNodeFunctionIdentity(std::string const & nodeId,
                                      std::string functionNamespace,

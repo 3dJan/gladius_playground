@@ -741,30 +741,57 @@ namespace gladius::ui
                   runResult.modelTurns = sessionResult.requirementsTurns
                                          + sessionResult.decompositionTurns
                                          + sessionResult.conceptTurns
+                                         + sessionResult.librarianTurns
                                          + sessionResult.developTurns
                                          + sessionResult.orchestration.totalModelTurns;
                   runResult.toolCalls = sessionResult.requirementsToolCalls
                                          + sessionResult.decompositionToolCalls
                                          + sessionResult.conceptToolCalls
+                                         + sessionResult.librarianToolCalls
                                          + sessionResult.developToolCalls
                                          + sessionResult.orchestration.totalToolCalls;
                   runResult.usage = sessionResult.orchestration.totalUsage;
                   runResult.usage.accumulate(sessionResult.requirementsUsage);
                   runResult.usage.accumulate(sessionResult.decompositionUsage);
                   runResult.usage.accumulate(sessionResult.conceptUsage);
+                  runResult.usage.accumulate(sessionResult.librarianUsage);
                   runResult.usage.accumulate(sessionResult.developUsage);
                   runResult.emptyTurns = sessionResult.orchestration.emptyTurns;
                   runResult.truncatedTurns = sessionResult.orchestration.truncatedTurns;
                   runResult.subAgentRuns = sessionResult.orchestration.subAgentRuns;
                   runResult.redesigns = sessionResult.orchestration.redesigns;
+                  if (sessionResult.requirementsTurns > 0)
+                  {
+                      runResult.perRoleTurns["requirements"] += sessionResult.requirementsTurns;
+                      runResult.perRoleUsage["requirements"].accumulate(
+                        sessionResult.requirementsUsage);
+                  }
+                  if (sessionResult.decompositionTurns > 0)
+                  {
+                      runResult.perRoleTurns["decomposition"] += sessionResult.decompositionTurns;
+                      runResult.perRoleUsage["decomposition"].accumulate(
+                        sessionResult.decompositionUsage);
+                  }
                   if (sessionResult.conceptTurns > 0)
                   {
                       runResult.perRoleTurns["concept"] += sessionResult.conceptTurns;
                       runResult.perRoleUsage["concept"].accumulate(sessionResult.conceptUsage);
                   }
+                  if (sessionResult.librarianTurns > 0)
+                  {
+                      runResult.perRoleTurns["librarian"] += sessionResult.librarianTurns;
+                      runResult.perRoleUsage["librarian"].accumulate(
+                        sessionResult.librarianUsage);
+                  }
                   for (auto const & [role, turns] : sessionResult.orchestration.perRoleTurns)
                   {
                       runResult.perRoleTurns[role] += turns;
+                      if (auto const usageIt
+                          = sessionResult.orchestration.perRoleUsage.find(role);
+                          usageIt != sessionResult.orchestration.perRoleUsage.end())
+                      {
+                          runResult.perRoleUsage[role].accumulate(usageIt->second);
+                      }
                   }
                   runResult.effectiveTopology =
                     sessionConfig.continuousDevelop ? "continuous" : "hierarchical";

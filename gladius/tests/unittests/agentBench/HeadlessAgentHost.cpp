@@ -795,17 +795,20 @@ namespace gladius::agent::bench
         result.cancelled = m_cancellation.isCancelled();
         result.error = sessionResult.error;
         result.modelTurns = sessionResult.requirementsTurns + sessionResult.decompositionTurns
-                            + sessionResult.conceptTurns + sessionResult.developTurns
+                            + sessionResult.conceptTurns + sessionResult.librarianTurns
+                            + sessionResult.developTurns
                             + sessionResult.orchestration.totalModelTurns;
         result.toolCalls = sessionResult.requirementsToolCalls
                            + sessionResult.decompositionToolCalls
                            + sessionResult.conceptToolCalls
+                           + sessionResult.librarianToolCalls
                            + sessionResult.developToolCalls
                            + sessionResult.orchestration.totalToolCalls;
         result.usage = sessionResult.orchestration.totalUsage;
         result.usage.accumulate(sessionResult.requirementsUsage);
         result.usage.accumulate(sessionResult.decompositionUsage);
         result.usage.accumulate(sessionResult.conceptUsage);
+        result.usage.accumulate(sessionResult.librarianUsage);
         result.usage.accumulate(sessionResult.developUsage);
         result.emptyTurns = sessionResult.orchestration.emptyTurns;
         result.truncatedTurns = sessionResult.orchestration.truncatedTurns;
@@ -819,15 +822,22 @@ namespace gladius::agent::bench
         if (sessionResult.requirementsTurns > 0)
         {
             result.perRoleTurns["requirements"] = sessionResult.requirementsTurns;
+            result.perRoleUsage["requirements"].accumulate(sessionResult.requirementsUsage);
         }
         if (sessionResult.decompositionTurns > 0)
         {
             result.perRoleTurns["decomposition"] = sessionResult.decompositionTurns;
+            result.perRoleUsage["decomposition"].accumulate(sessionResult.decompositionUsage);
         }
         if (sessionResult.conceptTurns > 0)
         {
             result.perRoleTurns["concept"] = sessionResult.conceptTurns;
             result.perRoleUsage["concept"].accumulate(sessionResult.conceptUsage);
+        }
+        if (sessionResult.librarianTurns > 0)
+        {
+            result.perRoleTurns["librarian"] = sessionResult.librarianTurns;
+            result.perRoleUsage["librarian"].accumulate(sessionResult.librarianUsage);
         }
         for (auto const & [role, turns] : sessionResult.orchestration.perRoleTurns)
         {

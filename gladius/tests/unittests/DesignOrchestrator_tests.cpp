@@ -22,6 +22,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -264,6 +265,7 @@ namespace gladius::agent::tests
 
             std::vector<CompletionRequest> capturedRequests;
             DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+            orchestrator.setUserRequest("Design a bracket");
             orchestrator.setProviderFactory(
               [&capturedRequests]() -> std::unique_ptr<IAiProvider>
               { return std::make_unique<RecordingLeafProvider>(&capturedRequests); });
@@ -649,6 +651,48 @@ namespace gladius::agent::tests
           {{"snippet", "// Function: node_1_leaf_shape (ID: 201)\nfloat node_1_leaf_shape_201(vec3 pos) {\n  return length(pos) - 1.0;\n}\n"}},
           io::CancellationToken{}));
         EXPECT_TRUE(own.value("success", false)) << own.dump();
+    }
+
+    TEST(ComponentScope_MainDefinition, IsRejectedBySnippetTool)
+    {
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::DesignCatalogue catalogue;
+        design::TodoStore todos;
+        tools::TransactionManager tx;
+        tools::CheckpointManager checkpoints;
+        design::DesignToolContext ctx{graph,
+                                      catalogue,
+                                      tx,
+                                      checkpoints,
+                                      &targetDoc,
+                                      nullptr,
+                                      {},
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &todos,
+                                      nullptr,
+                                      false,
+                                      0};
+        design::ComponentScope scope;
+        scope.nodeId = "node_1";
+        scope.namespacePrefix = "node_1_leaf";
+        ctx.componentScope = scope;
+        tools::ToolRegistry registry;
+        design::registerDesignTools(registry, ctx, design::DesignToolSurface::Component);
+        auto const tool = registry.getTool("set_program_snippet");
+        ASSERT_NE(tool, nullptr);
+
+        auto const result = coro::sync_wait(tool->execute(
+          {{"snippet", "// Function: main (ID: 3) [root]\n(vec3 color, float shape) main_3(vec3 pos) {\n  color = vec3(0.5);\n  shape = length(pos) - 1.0;\n}\n"}},
+          io::CancellationToken{}));
+
+        EXPECT_FALSE(result.value("success", true));
+        EXPECT_NE(result.value("error", std::string{}).find("main"), std::string::npos);
     }
 
     TEST(AutoQualifyCalls, UnqualifiedCall_IsRewrittenToIdQualifiedForm)
@@ -1230,14 +1274,15 @@ namespace gladius::agent::tests
         OrchestratorConfig cfg;
         cfg.composeIntoTargetDocument = true;
         cfg.runProductOwnerReview = false;
+        cfg.integrateAfterEveryFreeze = true;
         io::CancellationToken cancellation;
 
         // Act
         auto const result = orchestrator.run(
           {ComponentTask{.nodeId = firstId}, ComponentTask{.nodeId = secondId}}, cfg, cancellation);
 
-        // Assert: the integrator ran once per freeze and main referenced the first component
-        // while the second leaf was running
+        // Assert: with the explicit per-freeze policy the integrator ran after each freeze and
+        // main referenced the first component while the second leaf was running
         ASSERT_TRUE(result.completed) << result.error;
         ASSERT_EQ(result.importedFunctions.size(), 2u);
         EXPECT_TRUE(fixture.mainReferencedFirstDuringSecondLeaf);
@@ -1289,10 +1334,10 @@ namespace gladius::agent::tests
         auto const result = orchestrator.run(
           {ComponentTask{.nodeId = firstId}, ComponentTask{.nodeId = secondId}}, cfg, cancellation);
 
-        // Assert: the first freeze wires one component and passes directly; the second freeze is
-        // rejected once and recovers through its single retry
+        // Assert: the single end-of-iteration integration is rejected once (the first attempt
+        // omits the second component) and recovers through its retry
         ASSERT_TRUE(result.completed) << result.error;
-        EXPECT_EQ(result.integrationSteps, 3u);
+        EXPECT_EQ(result.integrationSteps, 2u);
         EXPECT_EQ(result.integrationRetries, 1u);
         EXPECT_EQ(result.integrationGateFailures, 1u);
         // The retry prompt must carry the gate's complaint verbatim
@@ -1356,10 +1401,11 @@ namespace gladius::agent::tests
         auto const result =
           orchestrator.run({ComponentTask{.nodeId = firstId}}, cfg, cancellation);
 
-        // Assert: the retry budget was spent (one run plus one retry, both gate-rejected) but the
-        // run survives: the failure is recorded as a note naming the missing component
-        ASSERT_TRUE(result.completed) << result.error;
-        EXPECT_TRUE(result.error.empty()) << result.error;
+        // Assert: the retry budget was spent (one run plus one retry, both gate-rejected) and
+        // the run fails explicitly because a frozen component could not be integrated
+        EXPECT_FALSE(result.completed);
+        EXPECT_NE(result.error.find("Integration failed:"), std::string::npos) << result.error;
+        EXPECT_NE(result.error.find("leaf_first"), std::string::npos) << result.error;
         EXPECT_EQ(result.integrationSteps, 2u);
         EXPECT_EQ(result.integrationRetries, 1u);
         EXPECT_EQ(result.integrationGateFailures, 2u);
@@ -1429,9 +1475,10 @@ namespace gladius::agent::tests
           {ComponentTask{.nodeId = firstId}, ComponentTask{.nodeId = secondId}}, cfg, cancellation);
 
         // Assert: the unresolved component is skipped with a note, the phantom name never
-        // reaches an integrator prompt, and the run still integrates the resolvable component
-        ASSERT_TRUE(result.completed) << result.error;
-        EXPECT_TRUE(result.error.empty()) << result.error;
+        // reaches an integrator prompt, the resolvable component is integrated, and the
+        // unresolved frozen component fails completion instead of being silently accepted
+        EXPECT_FALSE(result.completed);
+        EXPECT_NE(result.error.find("ghost_component"), std::string::npos) << result.error;
         bool notedSkip = false;
         for (auto const & note : result.notes)
         {
@@ -1478,10 +1525,11 @@ namespace gladius::agent::tests
         auto const result =
           orchestrator.run({ComponentTask{.nodeId = firstId}}, cfg, cancellation);
 
-        // Assert: both attempts fail without any agent run, but the failure is only a note and
-        // the run still completes
-        ASSERT_TRUE(result.completed) << result.error;
-        EXPECT_TRUE(result.error.empty()) << result.error;
+        // Assert: both attempts fail without any agent run and the run fails explicitly
+        EXPECT_FALSE(result.completed);
+        EXPECT_NE(result.error.find("no AI provider is configured for the integration step"),
+                  std::string::npos)
+          << result.error;
         bool notedNoProvider = false;
         for (auto const & note : result.notes)
         {
@@ -1779,6 +1827,8 @@ namespace gladius::agent::tests
         EXPECT_EQ(conversationReuseFromString("none"), ConversationReuse::FreshPerRun);
         EXPECT_EQ(conversationReuseFromString("fresh"), ConversationReuse::FreshPerRun);
         EXPECT_EQ(conversationReuseFromString(""), ConversationReuse::FreshPerRun);
+        EXPECT_EQ(conversationReuseFromString("prefix"), ConversationReuse::SharedPrefix);
+        EXPECT_EQ(conversationReuseFromString("shared_prefix"), ConversationReuse::SharedPrefix);
         EXPECT_EQ(conversationReuseFromString("leaves"), ConversationReuse::SharedAcrossLeaves);
         EXPECT_EQ(conversationReuseFromString("all"), ConversationReuse::SharedAcrossAllRuns);
         EXPECT_THROW((void) conversationReuseFromString("bogus"), std::invalid_argument);
@@ -1821,6 +1871,99 @@ namespace gladius::agent::tests
             EXPECT_EQ(secondAt, std::string::npos)
               << "fresh mode must not stack leaf prompts on one conversation";
         }
+    }
+
+    TEST(DesignOrchestrator_ConversationReuse, SharedPrefix_SharesImmutablePrefixWithoutLeafBleed)
+    {
+        // Act
+        auto const requests = runTwoComponentsWithReuse(ConversationReuse::SharedPrefix);
+
+        // Assert: both leaves start with the same seeded user message and system prompt, but the
+        // second leaf never sees the first leaf's prompt or working history
+        auto const findLeaf = [&requests](std::string const & name)
+        {
+            return std::find_if(requests.begin(),
+                                 requests.end(),
+                                 [&name](CompletionRequest const & request)
+                                 {
+                                     return allRequestText(request).find("Design component node '"
+                                                                          + name + "'")
+                                            != std::string::npos;
+                                 });
+        };
+        auto const first = findLeaf("first");
+        auto const second = findLeaf("second");
+        ASSERT_NE(first, requests.end());
+        ASSERT_NE(second, requests.end());
+        EXPECT_EQ(first->systemPrompt, second->systemPrompt);
+        ASSERT_FALSE(first->messages.empty());
+        ASSERT_FALSE(second->messages.empty());
+        EXPECT_EQ(messageText(first->messages.front()), "Design a bracket");
+        EXPECT_EQ(messageText(second->messages.front()), "Design a bracket");
+        EXPECT_EQ(allRequestText(*second).find("node 'First'"), std::string::npos);
+        EXPECT_NE(allRequestText(*first).find("FUNCTIONS ALREADY IN THE DOCUMENT"),
+                  std::string::npos);
+        EXPECT_EQ(messageText(first->messages.back()).find("FUNCTIONS ALREADY IN THE DOCUMENT"),
+                  std::string::npos);
+    }
+
+    TEST(DesignOrchestrator_ConversationReuse, SharedAcrossAllRuns_UsesExternalConversation)
+    {
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const nodeId = graph.addNode(design::DesignNodeType::Component, "Only");
+
+        std::vector<CompletionRequest> capturedRequests;
+        Conversation externalConversation;
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setUserRequest("Design a bracket");
+        orchestrator.setSharedConversation(&externalConversation);
+        orchestrator.setProviderFactory(
+          [&capturedRequests]() -> std::unique_ptr<IAiProvider>
+          { return std::make_unique<RecordingLeafProvider>(&capturedRequests); });
+
+        OrchestratorConfig cfg;
+        cfg.conversationReuse = ConversationReuse::SharedAcrossAllRuns;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+        (void) orchestrator.run({ComponentTask{.nodeId = nodeId}}, cfg, cancellation);
+
+        EXPECT_FALSE(externalConversation.empty());
+    }
+
+    TEST(DesignOrchestrator_IntegrationTiming, SingleIntegrationAtIterationEnd)
+    {
+        auto logger = std::make_shared<events::Logger>(events::OutputMode::Silent);
+        Document targetDoc(logger);
+        ASSERT_TRUE(design::seedVolumetricTemplate(&targetDoc).success);
+        design::DesignGraph graph;
+        design::TodoStore todos;
+        auto const firstId = graph.addNode(design::DesignNodeType::Component, "First");
+        auto const secondId = graph.addNode(design::DesignNodeType::Component, "Second");
+
+        CompositionFixture fixture;
+        std::vector<CompletionRequest> integratorRequests;
+        DesignOrchestrator orchestrator(graph, todos, &targetDoc);
+        orchestrator.setLeafRunner(fixture.leafRunner(targetDoc, firstId));
+        orchestrator.setProviderFactory(
+          [&integratorRequests]() -> std::unique_ptr<IAiProvider>
+          { return std::make_unique<MockIntegratorProvider>(&integratorRequests); });
+
+        OrchestratorConfig cfg;
+        cfg.composeIntoTargetDocument = true;
+        cfg.runProductOwnerReview = false;
+        io::CancellationToken cancellation;
+
+        auto const result = orchestrator.run(
+          {ComponentTask{.nodeId = firstId}, ComponentTask{.nodeId = secondId}}, cfg, cancellation);
+
+        ASSERT_TRUE(result.completed) << result.error;
+        EXPECT_EQ(result.integrationSteps, 1u);
+        EXPECT_EQ(result.integrationRetries, 0u);
+        EXPECT_EQ(result.integrationGateFailures, 0u);
     }
 
     TEST(DesignOrchestrator_ProductOwner, UnlimitedToolCallsWhenGlobalLimitsZero)

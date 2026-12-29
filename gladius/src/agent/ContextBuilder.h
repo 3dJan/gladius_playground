@@ -191,6 +191,16 @@ namespace gladius::agent
         [[nodiscard]] std::string buildLiveContext(DesignContextSnapshot const & snapshot,
                                                    PrivacySettings const & privacy) const;
 
+        /**
+         * @brief Renders the run-invariant part of a snapshot for one-time seeding into the
+         *        conversation prefix
+         * @details Uses the same privacy checks and section caps as `buildLiveContext`. Callers
+         *          clear the rendered fields from their per-turn snapshot so the uncached
+         *          CURRENT STATE tail only carries volatile state.
+         */
+        [[nodiscard]] std::string renderStaticRunContext(DesignContextSnapshot const & snapshot,
+                                                          PrivacySettings const & privacy) const;
+
         /// @brief Engineering-design system instructions for a role
         /// @details The Default role yields the classic monolithic prompt. All prompts are
         ///          byte-constant per RolePrompt value so the provider prompt cache survives a run.

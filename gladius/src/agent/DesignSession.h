@@ -114,6 +114,9 @@ namespace gladius::agent
         /// @details Skipped when designPlanMode is Off. A failed concept phase falls back to a
         ///          plan derived from the requirements and never fails the session.
         bool runConcept = false;
+        /// @brief Let hierarchical mode pay for the concept phase even though no hierarchical
+        ///        role currently consumes the plan
+        bool runConceptInHierarchical = false;
         /// @brief Select and import library items before any component context is built
         bool runLibrarian = true;
         bool runComponents = true;

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <functional>
+#include <set>
 #include <sstream>
 
 namespace gladius::design
@@ -157,6 +158,12 @@ namespace gladius::design
               "Removed requirement " + id + ": \"" + it->description + "\"");
         }
         m_requirements.erase(it);
+        for (auto & [nodeId, node] : m_nodes)
+        {
+            (void) nodeId;
+            auto & addressed = node.addressedRequirements;
+            addressed.erase(std::remove(addressed.begin(), addressed.end(), id), addressed.end());
+        }
         return true;
     }
 
@@ -199,6 +206,10 @@ namespace gladius::design
                                      std::string const & parentNodeId,
                                      std::vector<std::string> addressedRequirements)
     {
+        if (!parentNodeId.empty() && m_nodes.find(parentNodeId) == m_nodes.end())
+        {
+            return {};
+        }
         // The node id is the readable identity the agent and the user see in every tool call,
         // so it is derived from the node name instead of a bare counter. Names can repeat or
         // be empty, hence the numeric suffix and the fallback.
@@ -446,6 +457,18 @@ namespace gladius::design
         it->second.composition = mode;
         it->second.blendRadiusMm = blendRadiusMm;
         it->second.targets = std::move(targets);
+        return true;
+    }
+
+    bool DesignGraph::setNodeAddressedRequirements(
+      std::string const & nodeId, std::vector<std::string> addressedRequirements)
+    {
+        auto const it = m_nodes.find(nodeId);
+        if (it == m_nodes.end())
+        {
+            return false;
+        }
+        it->second.addressedRequirements = std::move(addressedRequirements);
         return true;
     }
 
@@ -708,9 +731,16 @@ namespace gladius::design
         }
 
         std::ostringstream out;
+        std::set<std::string> visited;
         // Depth-first with an indent per level: a scoped agent sees its own branch, nothing else.
         std::function<void(DesignNode const &, int)> walk = [&](DesignNode const & n, int depth)
         {
+            if (!visited.insert(n.id).second)
+            {
+                out << std::string(static_cast<std::size_t>(depth) * 2u, ' ') << "- " << n.id
+                    << " (cycle, already listed)\n";
+                return;
+            }
             out << std::string(static_cast<std::size_t>(depth) * 2u, ' ') << "- " << n.id << " "
                 << n.name << " (" << toString(n.type) << ", " << toString(n.status);
             if (!n.addressedRequirements.empty())
@@ -768,9 +798,23 @@ namespace gladius::design
             return "";
         }
 
+        std::string selectedVariantId;
+        if (auto const active = activeConfiguration(); active.has_value())
+        {
+            if (auto const it = active->selectedVariants.find(nodeId);
+                it != active->selectedVariants.end())
+            {
+                selectedVariantId = it->second;
+            }
+        }
+
         std::ostringstream out;
         for (auto const & variantId : node->variantIds)
         {
+            if (!selectedVariantId.empty() && variantId != selectedVariantId)
+            {
+                continue;
+            }
             auto const * variant = findVariant(variantId);
             if (!variant || variant->interfaces.empty())
             {
@@ -1041,9 +1085,23 @@ namespace gladius::design
                 }
                 if (!node.id.empty())
                 {
+                    node.children.erase(
+                      std::remove(node.children.begin(), node.children.end(), node.id),
+                      node.children.end());
                     m_nodes.emplace(node.id, std::move(node));
                 }
             }
+        }
+
+        for (auto & [nodeId, node] : m_nodes)
+        {
+            (void) nodeId;
+            node.children.erase(
+              std::remove_if(node.children.begin(),
+                              node.children.end(),
+                              [this](std::string const & childId)
+                              { return m_nodes.find(childId) == m_nodes.end(); }),
+              node.children.end());
         }
 
         if (json.contains("variants") && json["variants"].is_array())

@@ -957,9 +957,16 @@ namespace gladius::design::detail
             std::string const rest = line.substr(header.size());
             std::size_t const separator = rest.find(" (ID:");
             std::string const name = separator == std::string::npos ? rest : rest.substr(0, separator);
-            if (name.empty() || name == "main")
+            if (name.empty())
             {
                 continue;
+            }
+            if (name == "main")
+            {
+                errorOut = "Function 'main' is owned by the orchestrator and cannot be edited by a "
+                            "component. Put the geometry in a function named with the prefix '"
+                            + prefix + "' and let the integrator wire it.";
+                return false;
             }
             if (name.rfind(prefix, 0) != 0)
             {

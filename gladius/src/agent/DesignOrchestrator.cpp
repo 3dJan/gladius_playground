@@ -12,6 +12,7 @@
 #include "../design/InterfaceCompliance.h"
 #include "../design/LibraryExport.h"
 #include "../design/Renderability.h"
+#include "../nodes/Assembly.h"
 #include "../tools/CheckpointManager.h"
 #include "../tools/ToolExecutor.h"
 #include "../tools/ToolRegistry.h"
@@ -220,6 +221,25 @@ namespace gladius::agent
         m_orchestratorProviderFactory = std::move(factory);
     }
 
+    Conversation & DesignOrchestrator::selectConversation(ConversationReuse reuse,
+                                                           Conversation & scratch,
+                                                           bool allowSharedLeaves)
+    {
+        switch (reuse)
+        {
+        case ConversationReuse::FreshPerRun:
+            return scratch;
+        case ConversationReuse::SharedPrefix:
+            scratch.append(m_sharedPrefix);
+            return scratch;
+        case ConversationReuse::SharedAcrossLeaves:
+            return allowSharedLeaves ? sharedConversation() : scratch;
+        case ConversationReuse::SharedAcrossAllRuns:
+            return sharedConversation();
+        }
+        return scratch;
+    }
+
     void DesignOrchestrator::reviseRequirementAndRequeue(
       std::string const & requirementId,
       std::string const & newDescription,
@@ -292,6 +312,21 @@ namespace gladius::agent
         ComponentReviewVerdict verdict;
         verdict.componentValidation = outcome.componentValidation;
         verdict.importedFunctionName = outcome.importedFunctionName;
+
+        if (!outcome.error.empty())
+        {
+            ++verdict.gatesFailed;
+            verdict.action = OrchestratorAction::Redesign;
+            verdict.reason = "Component '" + task.nodeId + "' run failed: " + outcome.error;
+            return verdict;
+        }
+        if (!outcome.loopCompleted)
+        {
+            ++verdict.gatesFailed;
+            verdict.action = OrchestratorAction::Redesign;
+            verdict.reason = "Component '" + task.nodeId + "' loop did not complete";
+            return verdict;
+        }
 
         // 1. Missing report_component => work treated as failed, not done.
         if (!outcome.hasReport)
@@ -676,6 +711,10 @@ namespace gladius::agent
         {
             return ConversationReuse::FreshPerRun;
         }
+        if (name == "prefix" || name == "shared_prefix")
+        {
+            return ConversationReuse::SharedPrefix;
+        }
         if (name == "leaves" || name == "shared_leaves")
         {
             return ConversationReuse::SharedAcrossLeaves;
@@ -696,6 +735,9 @@ namespace gladius::agent
       trace::AgentTraceRecorder * trace,
       IterationVisualReview const * visualReview)
     {
+        m_lastProductOwnerTurns = 0;
+        m_lastProductOwnerToolCalls = 0;
+        m_lastProductOwnerUsage = {};
         design::IterationDecision decision;
         std::size_t open = 0;
         for (auto const & task : tasks)
@@ -774,10 +816,8 @@ namespace gladius::agent
         contextBuilder.setContextPolicy(poPolicy);
 
         Conversation localConversation;
-        Conversation & conversation =
-          config.conversationReuse == ConversationReuse::SharedAcrossAllRuns
-            ? m_sharedConversation
-            : localConversation;
+        Conversation & conversation
+          = selectConversation(config.conversationReuse, localConversation, false);
         std::ostringstream prompt;
         prompt << "Close scrum iteration " << iteration << " of the design '" << m_graph.goal()
                << "'.\n\nRequirements:\n";
@@ -868,7 +908,7 @@ namespace gladius::agent
               ? std::chrono::milliseconds(0)
               : std::chrono::minutes(2)};
         AgentLoop loop;
-        (void) coro::sync_wait(loop.run(
+        auto const poResult = coro::sync_wait(loop.run(
           conversation,
           *provider,
           registry,
@@ -888,6 +928,9 @@ namespace gladius::agent
             .problemSolverProvider = m_runHooks.problemSolverProvider,
             .onStallBlocked = m_runHooks.onStallBlocked,
             .stallReanchorProvider = m_runHooks.stallReanchorProvider}));
+        m_lastProductOwnerTurns = poResult.modelTurns;
+        m_lastProductOwnerToolCalls = poResult.toolCalls;
+        m_lastProductOwnerUsage = poResult.usage;
         if (policy.autonomy() == AutonomyLevel::WorkAutonomously
             && decision.decision == "ask_user")
         {
@@ -1014,9 +1057,118 @@ namespace gladius::agent
         }
 
         Conversation localConversation;
-        Conversation & conversation =
-          config.conversationReuse != ConversationReuse::FreshPerRun ? m_sharedConversation
-                                                                     : localConversation;
+        Conversation & conversation
+          = selectConversation(config.conversationReuse, localConversation, true);
+
+        auto makeLeafStaticSnapshot = [&]() -> DesignContextSnapshot
+        {
+            DesignContextSnapshot snap;
+            snap.scopeNodeId = task.nodeId;
+            if (config.conversationReuse != ConversationReuse::SharedPrefix
+                || m_sharedPrefix.empty())
+            {
+                snap.goalSummary = m_graph.goal().empty() ? m_userRequest : m_graph.goal();
+            }
+            snap.subtreeSummary = m_graph.describeSubtree(task.nodeId);
+            snap.inheritedContract = m_graph.describeInheritedContract(task.nodeId);
+            if (auto const * scopedNode = m_graph.findNode(task.nodeId))
+            {
+                std::ostringstream requirementContext;
+                for (auto const & requirementId : scopedNode->addressedRequirements)
+                {
+                    auto const & requirements = m_graph.requirements();
+                    auto const requirementIt
+                      = std::find_if(requirements.begin(),
+                                     requirements.end(),
+                                     [&requirementId](design::Requirement const & requirement)
+                                     { return requirement.id == requirementId; });
+                    if (requirementIt == requirements.end())
+                    {
+                        continue;
+                    }
+                    requirementContext
+                      << "- " << requirementIt->id << " [" << requirementIt->category
+                      << (requirementIt->mandatory ? ", mandatory" : ", optional")
+                      << (requirementIt->derivedByAi ? ", AI-derived" : ", user-stated")
+                      << "]: " << requirementIt->description << "\n";
+                }
+                snap.componentRequirementsSummary = requirementContext.str();
+            }
+            if (m_targetDocument != nullptr && m_targetDocument->getAssembly() != nullptr)
+            {
+                // A short inventory beats the full listing for awareness: the leaf knows
+                // which functions already exist without paying for every body.
+                constexpr std::size_t MAX_INVENTORY_FUNCTIONS = 24;
+                std::ostringstream inventory;
+                std::size_t listed = 0;
+                auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+                auto const assembly = m_targetDocument->getAssembly();
+                for (auto const & [functionId, model] : assembly->getFunctions())
+                {
+                    if (!model || functionId == 0)
+                    {
+                        continue;
+                    }
+                    if (listed >= MAX_INVENTORY_FUNCTIONS)
+                    {
+                        inventory << "- ... more functions omitted; get_model_summary "
+                                     "lists the rest ...\n";
+                        break;
+                    }
+                    inventory << "- " << functionId << ": "
+                              << design::detail::functionSignature(*model) << "\n";
+                    ++listed;
+                }
+                snap.functionInventorySummary = inventory.str();
+            }
+            std::string selectedVariant;
+            if (auto const active = m_graph.activeConfiguration())
+            {
+                if (auto const it = active->selectedVariants.find(task.nodeId);
+                    it != active->selectedVariants.end())
+                {
+                    selectedVariant = it->second;
+                }
+            }
+            if (selectedVariant.empty())
+            {
+                snap.assignedVariantSummary = "none selected";
+            }
+            else if (auto const * variant = m_graph.findVariant(selectedVariant))
+            {
+                snap.assignedVariantSummary = variant->id + " (" + variant->name + ")";
+            }
+            else
+            {
+                snap.assignedVariantSummary = selectedVariant + " (unknown variant id)";
+            }
+            snap.libraryCandidatesSummary = libraryCandidatesAsText(task.libraryCandidates);
+            return snap;
+        };
+
+        auto makeLeafLiveSnapshot = [&]() -> DesignContextSnapshot
+        {
+            DesignContextSnapshot snap;
+            snap.autonomy = policy.autonomy();
+            snap.supportsVision = config.componentLimits.supportsVision;
+            snap.designPhase = design::toString(m_graph.phase());
+            snap.scopeNodeId = task.nodeId;
+            if (ctx.componentScope.has_value())
+            {
+                snap.namespacePrefix = ctx.componentScope->namespacePrefix;
+            }
+            if (m_targetDocument != nullptr)
+            {
+                auto const facts = design::collectRenderabilityFacts(m_targetDocument);
+                if (!facts.isRenderable())
+                {
+                    snap.renderabilitySummary = facts.blockersAsText();
+                }
+                snap.renderWarningSummary = facts.warningsAsText();
+            }
+            return snap;
+        };
+
         std::ostringstream prompt;
         prompt << "Design component node '" << task.nodeId << "' (attempt " << (attempt + 1) << ").";
         if (auto const * node = m_graph.findNode(task.nodeId))
@@ -1031,6 +1183,12 @@ namespace gladius::agent
         else
         {
             prompt << "\nModel the geometry in the design document and call report_component when done.";
+        }
+        if (std::string const staticContext
+            = contextBuilder.renderStaticRunContext(makeLeafStaticSnapshot(), policy.privacy());
+            !staticContext.empty())
+        {
+            prompt << "\n" << staticContext;
         }
         conversation.appendUserText(prompt.str());
 
@@ -1050,105 +1208,7 @@ namespace gladius::agent
           AgentRunOptions{
             .isDesignComplete = [&ctx, &task]() { return ctx.componentReports.contains(task.nodeId); },
             .confirmCallback = m_runHooks.confirmCallback,
-            .snapshotProvider =
-              [this, &task, &policy, &config, &ctx]()
-              {
-                  DesignContextSnapshot snap;
-                  snap.autonomy = policy.autonomy();
-                  snap.supportsVision = config.componentLimits.supportsVision;
-                  snap.designPhase = design::toString(m_graph.phase());
-                  snap.scopeNodeId = task.nodeId;
-                  if (ctx.componentScope.has_value())
-                  {
-                      snap.namespacePrefix = ctx.componentScope->namespacePrefix;
-                  }
-                  snap.subtreeSummary = m_graph.describeSubtree(task.nodeId);
-                  snap.inheritedContract = m_graph.describeInheritedContract(task.nodeId);
-                  snap.goalSummary = m_graph.goal();
-                  if (auto const * scopedNode = m_graph.findNode(task.nodeId))
-                  {
-                      std::ostringstream requirementContext;
-                      for (auto const & requirementId : scopedNode->addressedRequirements)
-                      {
-                          auto const & requirements = m_graph.requirements();
-                          auto const requirementIt
-                            = std::find_if(requirements.begin(),
-                                           requirements.end(),
-                                           [&requirementId](design::Requirement const & requirement)
-                                           { return requirement.id == requirementId; });
-                          if (requirementIt == requirements.end())
-                          {
-                              continue;
-                          }
-                          requirementContext
-                            << "- " << requirementIt->id << " [" << requirementIt->category
-                            << (requirementIt->mandatory ? ", mandatory" : ", optional")
-                            << (requirementIt->derivedByAi ? ", AI-derived" : ", user-stated")
-                            << "]: " << requirementIt->description << "\n";
-                      }
-                      snap.componentRequirementsSummary = requirementContext.str();
-                  }
-                  if (m_targetDocument != nullptr
-                      && m_targetDocument->getAssembly() != nullptr)
-                  {
-                      // A short inventory beats the full listing for awareness: the leaf knows
-                      // which functions already exist without paying for every body.
-                      constexpr std::size_t MAX_INVENTORY_FUNCTIONS = 24;
-                      std::ostringstream inventory;
-                      std::size_t listed = 0;
-                      auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
-                      auto const assembly = m_targetDocument->getAssembly();
-                      for (auto const & [functionId, model] : assembly->getFunctions())
-                      {
-                          if (!model || functionId == 0)
-                          {
-                              continue;
-                          }
-                          if (listed >= MAX_INVENTORY_FUNCTIONS)
-                          {
-                              inventory << "- ... more functions omitted; get_model_summary "
-                                           "lists the rest ...\n";
-                              break;
-                          }
-                          inventory << "- " << functionId << ": "
-                                    << design::detail::functionSignature(*model) << "\n";
-                          ++listed;
-                      }
-                      snap.functionInventorySummary = inventory.str();
-                  }
-                  std::string selectedVariant;
-                  if (auto const active = m_graph.activeConfiguration())
-                  {
-                      if (auto const it = active->selectedVariants.find(task.nodeId);
-                          it != active->selectedVariants.end())
-                      {
-                          selectedVariant = it->second;
-                      }
-                  }
-                  if (selectedVariant.empty())
-                  {
-                      snap.assignedVariantSummary = "none selected";
-                  }
-                  else if (auto const * variant = m_graph.findVariant(selectedVariant))
-                  {
-                      snap.assignedVariantSummary = variant->id + " (" + variant->name + ")";
-                  }
-                  else
-                  {
-                      snap.assignedVariantSummary = selectedVariant + " (unknown variant id)";
-                  }
-                  snap.libraryCandidatesSummary = libraryCandidatesAsText(task.libraryCandidates);
-                  if (m_targetDocument != nullptr)
-                  {
-                      auto const facts = design::collectRenderabilityFacts(m_targetDocument);
-                      if (!facts.isRenderable())
-                      {
-                          snap.renderabilitySummary = facts.blockersAsText();
-                      }
-                      snap.renderWarningSummary = facts.warningsAsText();
-                  }
-                  return snap;
-              },
+            .snapshotProvider = [&makeLeafLiveSnapshot]() { return makeLeafLiveSnapshot(); },
             .traceRecorder = trace,
             .runControl = m_runControl,
             .secondaryLimitProbe = m_runHooks.secondaryLimitProbe,
@@ -1184,14 +1244,21 @@ namespace gladius::agent
             // A preview must never outlive the leaf: the next component and the composition
             // both assume the root function is the composed design again.
             std::string restoreError;
-            if (!design::detail::restorePreview(ctx, restoreError) && outcome.error.empty())
+            if (!design::detail::restorePreview(ctx, restoreError))
             {
                 outcome.error = restoreError;
             }
         }
 
         outcome.loopCompleted = runResult.completed;
-        outcome.error = runResult.error;
+        if (!runResult.error.empty())
+        {
+            if (!outcome.error.empty())
+            {
+                outcome.error += "; ";
+            }
+            outcome.error += runResult.error;
+        }
         outcome.modelTurns = runResult.modelTurns;
         outcome.toolCalls = runResult.toolCalls;
         outcome.usage = runResult.usage;
@@ -1234,8 +1301,24 @@ namespace gladius::agent
             auto const & owned = ctx.componentScope->ownedFunctionIds;
             for (auto it = owned.rbegin(); it != owned.rend() && primaryId == 0; ++it)
             {
-                if (auto const model = m_targetDocument->getAssembly()->findModel(*it);
-                    model && model->getDisplayName().value_or("") == componentFunctionName)
+                auto const model = m_targetDocument->getAssembly()->findModel(*it);
+                if (!model)
+                {
+                    continue;
+                }
+                std::string const name = model->getDisplayName().value_or("");
+                if (name.empty())
+                {
+                    continue;
+                }
+                if (componentFunctionName.empty())
+                {
+                    // A node without a selected variant still has authored geometry; name it by
+                    // the newest function the leaf actually wrote so it can be composed.
+                    componentFunctionName = name;
+                    primaryId = *it;
+                }
+                else if (name == componentFunctionName)
                 {
                     primaryId = *it;
                 }
@@ -1251,23 +1334,26 @@ namespace gladius::agent
                 {
                     continue;
                 }
-                if (name == componentFunctionName && primaryId < fid)
+                if (componentFunctionName.empty())
                 {
+                    componentFunctionName = name;
                     primaryId = fid;
+                }
+                else if (name == componentFunctionName)
+                {
+                    if (primaryId < fid)
+                    {
+                        primaryId = fid;
+                    }
+                    else
+                    {
+                        helperIds.push_back(fid);
+                    }
                 }
                 else
                 {
                     helperIds.push_back(fid);
                 }
-            }
-        }
-        if (componentFunctionName.empty() && primaryId != 0)
-        {
-            // A node without a selected variant still has authored geometry; name it by the
-            // function the leaf actually wrote so it can be composed.
-            if (auto const model = m_targetDocument->getAssembly()->findModel(primaryId); model)
-            {
-                componentFunctionName = model->getDisplayName().value_or("");
             }
         }
         outcome.importedFunctionName = componentFunctionName;
@@ -1391,6 +1477,9 @@ namespace gladius::agent
                                                       task.maxFlatNodes,
                                                       visualEvaluator,
                                                       planeIntersectionEvaluator));
+                outcome.scopedChecklistEvaluated = true;
+                outcome.scopedChecklistGapText
+                  = design::detail::gapsAsText(m_todos.uncheckedDeterministicEntries(task.nodeId, false));
             }
         }
         // previewScope's destructor restores the root here (or on any early exit above).
@@ -1441,6 +1530,15 @@ namespace gladius::agent
             }
         };
         syncUnlimitedFromRunControl();
+        m_sharedPrefix.clear();
+        if (activeConfig.conversationReuse == ConversationReuse::SharedPrefix)
+        {
+            std::string prefix = !m_userRequest.empty() ? m_userRequest : m_graph.goal();
+            if (!prefix.empty() && m_policy.privacy().allowConversationText)
+            {
+                m_sharedPrefix.appendUserText(std::move(prefix));
+            }
+        }
         auto const startTime = std::chrono::steady_clock::now();
 
         std::map<std::string, ComponentTask> taskById;
@@ -1462,7 +1560,8 @@ namespace gladius::agent
         ///          neither the frozen functions nor the active configuration changed, so a
         ///          provisional validation of the same node does not pay for the agent twice.
         std::string integratedSignature;
-        auto integrateFrozen = [&]()
+        std::string integrationError;
+        auto integrateFrozen = [&]() -> bool
         {
             std::string signature;
             for (auto const & [nodeId, functionName] : functionByNode)
@@ -1471,20 +1570,102 @@ namespace gladius::agent
                 signature += ':';
                 signature += functionName;
                 signature += ';';
+                if (auto const * node = m_graph.findNode(nodeId); node != nullptr)
+                {
+                    signature += "fid:";
+                    signature += std::to_string(node->primaryFunctionId);
+                    signature += ":comp:";
+                    signature += design::toString(node->composition);
+                    signature += ":blend:";
+                    signature += std::to_string(node->blendRadiusMm);
+                    for (auto const & target : node->targets)
+                    {
+                        signature += ":target:";
+                        signature += target;
+                    }
+                    signature += ';';
+                }
             }
             if (auto const configuration = m_graph.activeConfiguration();
                 configuration.has_value())
             {
                 signature += "cfg:";
                 signature += configuration->id;
+                for (auto const & [nodeId, variantId] : configuration->selectedVariants)
+                {
+                    signature += ":v:";
+                    signature += nodeId;
+                    signature += '=';
+                    signature += variantId;
+                }
             }
             if (signature == integratedSignature)
             {
-                return;
+                return integrationError.empty();
             }
-            integratedSignature = signature;
+
+            OrchestratorConfig integrationConfig = activeConfig;
+            if (activeConfig.maxTotalModelTurns != 0)
+            {
+                if (result.totalModelTurns >= activeConfig.maxTotalModelTurns)
+                {
+                    integrationError = "Global model turn budget exceeded";
+                    return false;
+                }
+                std::size_t const remainingTurnCount
+                  = activeConfig.maxTotalModelTurns - result.totalModelTurns;
+                if (integrationConfig.integratorLimits.maxModelTurns <= 0
+                    || static_cast<std::size_t>(integrationConfig.integratorLimits.maxModelTurns)
+                         > remainingTurnCount)
+                {
+                    integrationConfig.integratorLimits.maxModelTurns
+                      = static_cast<int>(std::min<std::size_t>(
+                        remainingTurnCount,
+                        static_cast<std::size_t>(std::numeric_limits<int>::max())));
+                }
+            }
+            if (activeConfig.maxTotalToolCalls != 0)
+            {
+                if (result.totalToolCalls >= activeConfig.maxTotalToolCalls)
+                {
+                    integrationError = "Global tool-call budget exceeded";
+                    return false;
+                }
+                std::size_t const remainingToolCalls
+                  = activeConfig.maxTotalToolCalls - result.totalToolCalls;
+                if (integrationConfig.integratorLimits.maxToolCalls == 0
+                    || integrationConfig.integratorLimits.maxToolCalls > remainingToolCalls)
+                {
+                    integrationConfig.integratorLimits.maxToolCalls = remainingToolCalls;
+                }
+            }
+            if (activeConfig.maxTotalWallTime.count() > 0)
+            {
+                auto const elapsed = std::chrono::steady_clock::now() - startTime;
+                if (elapsed >= activeConfig.maxTotalWallTime)
+                {
+                    integrationError = "Global wall time budget exceeded";
+                    return false;
+                }
+                auto const remainingWallTime
+                  = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    activeConfig.maxTotalWallTime - elapsed);
+                if (integrationConfig.integratorLimits.maxWallTime.count() <= 0
+                    || integrationConfig.integratorLimits.maxWallTime > remainingWallTime)
+                {
+                    integrationConfig.integratorLimits.maxWallTime = remainingWallTime;
+                }
+            }
+
+            std::optional<nodes::Assembly> preIntegrationAssembly;
+            if (m_targetDocument != nullptr && m_targetDocument->getAssembly() != nullptr)
+            {
+                auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+                preIntegrationAssembly = *m_targetDocument->getAssembly();
+            }
+
             IntegrationOutcome const integration =
-              integrateMainFromFrozen(functionByNode, activeConfig, cancellation, trace);
+              integrateMainFromFrozen(functionByNode, integrationConfig, cancellation, trace);
             result.integrationSteps += integration.steps;
             result.integrationRetries += integration.retries;
             result.integrationGateFailures += integration.gateFailures;
@@ -1510,7 +1691,31 @@ namespace gladius::agent
                       {fmt::format("Integration step failed: {}", integration.error),
                        events::Severity::Warning});
                 }
+                integrationError = integration.error;
+                if (preIntegrationAssembly.has_value() && m_targetDocument != nullptr)
+                {
+                    auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+                    *m_targetDocument->getAssembly() = std::move(*preIntegrationAssembly);
+                    m_targetDocument->markValidationDirty();
+                }
+                return false;
             }
+            if (!integration.unresolvedComponents.empty())
+            {
+                integrationError = "frozen component(s) have no document function: ";
+                for (std::size_t i = 0; i < integration.unresolvedComponents.size(); ++i)
+                {
+                    if (i > 0)
+                    {
+                        integrationError += ", ";
+                    }
+                    integrationError += integration.unresolvedComponents[i];
+                }
+                return false;
+            }
+            integrationError.clear();
+            integratedSignature = signature;
+            return true;
         };
         for (auto const & task : tasks)
         {
@@ -1534,6 +1739,7 @@ namespace gladius::agent
             verdictReasons.clear();
             std::size_t acceptedThisIteration = 0;
             std::map<std::string, std::size_t> iterationAttempts;
+            bool terminalBudgetExhausted = false;
         while (!pending.empty())
         {
             syncUnlimitedFromRunControl();
@@ -1598,6 +1804,25 @@ namespace gladius::agent
             if (frozen[nodeId])
             {
                 result.frozenNodes.push_back(nodeId);
+                if (auto const * node = m_graph.findNode(nodeId);
+                    node != nullptr && m_targetDocument != nullptr
+                    && m_targetDocument->getAssembly() != nullptr)
+                {
+                    std::uint32_t functionId = node->primaryFunctionId;
+                    if (functionId == 0 && node->libraryEntry.has_value())
+                    {
+                        functionId = node->libraryEntry->functionId;
+                    }
+                    if (functionId != 0)
+                    {
+                        if (auto const model
+                            = m_targetDocument->getAssembly()->findModel(functionId);
+                            model && !model->getDisplayName().value_or("").empty())
+                        {
+                            functionByNode[nodeId] = model->getDisplayName().value_or("");
+                        }
+                    }
+                }
                 continue;
             }
 
@@ -1614,7 +1839,16 @@ namespace gladius::agent
                 frozen[nodeId] = true;
                 ++acceptedThisIteration;
                 (void) m_graph.freezeNode(nodeId);
-                integrateFrozen();
+                ComponentReviewVerdict featureVerdict;
+                featureVerdict.passed = true;
+                featureVerdict.action = OrchestratorAction::AcceptAndFreeze;
+                featureVerdict.reason = "deterministic boolean Feature combinator";
+                result.verdicts[nodeId] = featureVerdict;
+                verdictReasons[nodeId] = "accepted";
+                if (activeConfig.integrateAfterEveryFreeze)
+                {
+                    integrateFrozen();
+                }
                 if (m_targetDocument != nullptr)
                 {
                     if (auto const activeConfig = m_graph.activeConfiguration())
@@ -1691,6 +1925,14 @@ namespace gladius::agent
                 }
             }
 
+            std::optional<nodes::Assembly> preLeafAssembly;
+            if (m_targetDocument != nullptr && m_targetDocument->getAssembly() != nullptr)
+            {
+                auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+                preLeafAssembly = *m_targetDocument->getAssembly();
+            }
+            std::optional<design::TodoStore> preLeafTodos = m_todos;
+
             LeafExecutionOutcome const outcome =
               m_leafRunner
                 ? m_leafRunner(task, attempt, retryFeedback[nodeId], m_graph, m_todos, cancellation)
@@ -1718,9 +1960,14 @@ namespace gladius::agent
             // leaf surface does not expose. Run it here (post-merge, so facts measure the target
             // document) so gate 4 of `evaluateComponent` can pass and the freeze/merge can happen.
             std::string checklistGapText;
-            if (outcome.loopCompleted && outcome.componentValidation.passed)
+            if (outcome.loopCompleted && outcome.componentValidation.passed
+                && !outcome.scopedChecklistEvaluated)
             {
                 checklistGapText = runScopedChecklistGate(task, activeConfig.maxFlatNodesPerComponent);
+            }
+            else if (outcome.scopedChecklistEvaluated)
+            {
+                checklistGapText = outcome.scopedChecklistGapText;
             }
 
             ComponentReviewVerdict verdict = evaluateComponent(
@@ -1745,6 +1992,32 @@ namespace gladius::agent
                 }
             }
 
+            if (!verdict.passed)
+            {
+                if (preLeafAssembly.has_value() && m_targetDocument != nullptr)
+                {
+                    auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
+                    *m_targetDocument->getAssembly() = std::move(*preLeafAssembly);
+                    m_targetDocument->markValidationDirty();
+                }
+                if (preLeafTodos.has_value())
+                {
+                    m_todos = std::move(*preLeafTodos);
+                }
+                if (auto const * node = m_graph.findNode(nodeId))
+                {
+                    (void) m_graph.setNodeFunctionIdentity(
+                      nodeId, node->functionNamespace, 0, {});
+                }
+            }
+
+            if (verdict.action == OrchestratorAction::RefineInterface)
+            {
+                result.error =
+                  "Interface contract failed for '" + nodeId + "': " + verdict.reason;
+                return result;
+            }
+
             if (verdict.passed)
             {
                 m_graph.freezeNode(nodeId);
@@ -1765,8 +2038,8 @@ namespace gladius::agent
                         && (node->type == design::DesignNodeType::Component
                             || node->type == design::DesignNodeType::Feature))
                     {
-                        std::uint32_t functionId = 0;
-                        if (m_targetDocument->getAssembly())
+                        std::uint32_t functionId = node->primaryFunctionId;
+                        if (functionId == 0 && m_targetDocument->getAssembly())
                         {
                             auto const assemblyToken = m_targetDocument->waitForAssemblyToken();
                             for (auto const & [fid, model] :
@@ -1777,7 +2050,6 @@ namespace gladius::agent
                                          == verdict.importedFunctionName)
                                 {
                                     functionId = fid;
-                                    break;
                                 }
                             }
                         }
@@ -1809,17 +2081,11 @@ namespace gladius::agent
                         }
                     }
                 }
-                integrateFrozen();
+                if (activeConfig.integrateAfterEveryFreeze)
+                {
+                    integrateFrozen();
+                }
                 continue;
-            }
-
-            // A validated component is already visible work: compose it provisionally so the
-            // design document shows the best result so far even while the owner still asks for
-            // refinement. Acceptance (freezing) stays reserved for a passed review.
-            if (outcome.componentValidation.passed && !outcome.importedFunctionName.empty())
-            {
-                functionByNode[nodeId] = outcome.importedFunctionName;
-                integrateFrozen();
             }
 
             // Strictly-better progress guard on retries: within one iteration, a redesign only
@@ -1850,12 +2116,14 @@ namespace gladius::agent
                   "the same calls. Review said: " +
                   verdict.reason;
             }
+            bool const improved = verdict.gatesPassed > bestGatesPassed[nodeId];
             bool const budgetExhausted =
               activeConfig.maxRedesignsPerNode > 0
               && attempt >= activeConfig.maxRedesignsPerNode
-              && (attempt == 0 || verdict.gatesPassed <= bestGatesPassed[nodeId]);
+              && (attempt == 0 || !improved);
             if (budgetExhausted)
             {
+                terminalBudgetExhausted = true;
                 result.error =
                   "Design stalled: " + nodeId + " failed review after " +
                   std::to_string(attempt + 1) + " attempts: " + verdict.reason +
@@ -1874,11 +2142,18 @@ namespace gladius::agent
             // When maxRedesignsPerNode is 0 (unlimited), cap retries per iteration so an open
             // node still yields to the iteration boundary (PO review + stalemate check).
             if (activeConfig.maxRedesignsPerNode == 0 && iterAttempt >= kMaxRedesignsPerNode
-                && verdict.gatesPassed <= bestGatesPassed[nodeId])
+                && !improved)
             {
                 continue;
             }
             pending.push_back(nodeId);
+        }
+
+        // Close the iteration: wire everything accepted so far once, then let the product owner
+        // and the visual judge look at the composed model.
+        if (!functionByNode.empty() && !activeConfig.integrateAfterEveryFreeze)
+        {
+            (void) integrateFrozen();
         }
 
         // Close the iteration: the product owner decides whether another scrum pass makes sense.
@@ -1974,15 +2249,18 @@ namespace gladius::agent
         syncUnlimitedFromRunControl();
         bool const budgetLeft =
           activeConfig.hardMaxIterations == 0 || iteration < activeConfig.hardMaxIterations;
-        // The visual review is only evidence for a decision: when the budget is gone or the run
-        // is already a stalemate, its four renders and judge call cannot change anything.
-        bool const visualReviewMatters = budgetLeft && !stalemate;
+        // The visual review is only evidence for a decision: when the budget is gone, the run
+        // is already a stalemate, every component is accepted, the Product Owner is not running,
+        // or nothing has been frozen yet, its four renders and judge call cannot change anything.
+        bool const visualReviewMatters =
+          budgetLeft && !stalemate && !terminalBudgetExhausted && acceptedNodes > 0u
+          && (!activeConfig.runProductOwnerReview || acceptedNodes < totalNodes);
         IterationVisualReview const visualReview =
           visualReviewMatters
             ? runIterationVisualReview(iteration, cancellation, trace,
                                        activeConfig.runProductOwnerReview)
             : IterationVisualReview{};
-        if (acceptedNodes < totalNodes && budgetLeft && !stalemate
+        if (acceptedNodes < totalNodes && budgetLeft && !stalemate && !terminalBudgetExhausted
             && (activeConfig.maxTotalModelTurns == 0
                 || result.totalModelTurns < activeConfig.maxTotalModelTurns))
         {
@@ -1990,7 +2268,37 @@ namespace gladius::agent
             {
                 decision = runProductOwnerReview(
                   iteration, tasks, verdictReasons, activeConfig, cancellation, trace, &visualReview);
+                result.totalModelTurns += m_lastProductOwnerTurns;
+                result.totalToolCalls += m_lastProductOwnerToolCalls;
+                accumulateUsage(result.totalUsage, m_lastProductOwnerUsage);
+                result.perRoleTurns["productOwner"] += m_lastProductOwnerTurns;
+                accumulateUsage(result.perRoleUsage["productOwner"], m_lastProductOwnerUsage);
                 syncUnlimitedFromRunControl();
+                std::string budgetError;
+                if (activeConfig.maxTotalModelTurns != 0
+                    && result.totalModelTurns >= activeConfig.maxTotalModelTurns)
+                {
+                    budgetError = "Global model turn budget exceeded";
+                }
+                else if (activeConfig.maxTotalToolCalls != 0
+                         && result.totalToolCalls >= activeConfig.maxTotalToolCalls)
+                {
+                    budgetError = "Global tool-call budget exceeded";
+                }
+                else if (activeConfig.maxTotalWallTime.count() > 0
+                         && std::chrono::steady_clock::now() - startTime
+                              >= activeConfig.maxTotalWallTime)
+                {
+                    budgetError = "Global wall time budget exceeded";
+                }
+                if (!budgetError.empty())
+                {
+                    terminalBudgetExhausted = true;
+                    if (result.error.empty())
+                    {
+                        result.error = std::move(budgetError);
+                    }
+                }
             }
             else
             {
@@ -2024,7 +2332,7 @@ namespace gladius::agent
         result.iterations.push_back(record);
 
         if (decision.decision == "complete" && acceptedNodes < totalNodes && budgetLeft
-            && !stalemate)
+            && !stalemate && !terminalBudgetExhausted)
         {
             // Complete with open components is contradictory. Keep iterating instead of
             // ending the run half-wired; the owner's focus and instructions are kept.
@@ -2034,7 +2342,7 @@ namespace gladius::agent
                                    : decision.rationale
                                        + " (overridden: open components remain)";
         }
-        if (decision.decision == "continue" && budgetLeft)
+        if (decision.decision == "continue" && budgetLeft && !terminalBudgetExhausted)
         {
             for (auto const & nodeId : decision.focusNodes)
             {
@@ -2091,8 +2399,12 @@ namespace gladius::agent
                 ++openNodes;
             }
         }
-        result.completed = openNodes == 0;
-        if (openNodes > 0 && result.error.empty())
+        result.completed = openNodes == 0 && integrationError.empty();
+        if (!integrationError.empty())
+        {
+            result.error = "Integration failed: " + integrationError;
+        }
+        else if (openNodes > 0 && result.error.empty())
         {
             result.error = "Design not accepted: " + std::to_string(openNodes)
                            + " component(s) remain open";

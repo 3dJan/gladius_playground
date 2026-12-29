@@ -364,6 +364,30 @@ namespace gladius::design::tests
         EXPECT_TRUE(graph.describeInheritedContract("missing_node").empty());
     }
 
+    TEST(DesignGraph, describeInheritedContract_UsesSelectedVariantOnly)
+    {
+        DesignGraph graph;
+        auto const nodeId = graph.addNode(DesignNodeType::Component, "Rim");
+        auto const firstVariant = graph.createVariant(nodeId, "First", "first", FidelityLevel::Envelope);
+        auto const secondVariant = graph.createVariant(nodeId, "Second", "second", FidelityLevel::Envelope);
+        ASSERT_TRUE(graph.defineInterface(firstVariant, {"if1", "oldPort", "mount", {{"diameterMm", 3.0}}}));
+        ASSERT_TRUE(graph.defineInterface(secondVariant, {"if2", "newPort", "mount", {{"diameterMm", 5.0}}}));
+        auto const cfgId = graph.createConfiguration("selected", {{nodeId, secondVariant}});
+        ASSERT_TRUE(graph.activateConfiguration(cfgId));
+
+        auto const contract = graph.describeInheritedContract(nodeId);
+
+        EXPECT_NE(contract.find("newPort"), std::string::npos);
+        EXPECT_EQ(contract.find("oldPort"), std::string::npos);
+    }
+
+    TEST(DesignGraph, AddNode_RejectsUnknownParentInsteadOfSilentlyMakingARoot)
+    {
+        DesignGraph graph;
+        EXPECT_TRUE(graph.addNode(DesignNodeType::Component, "Orphan", "missing_parent").empty());
+        EXPECT_TRUE(graph.nodes().empty());
+    }
+
     TEST(DesignCatalogue, LoadDefaultCatalogue_PopulatesEntriesAndCompatibilityRules)
     {
         // Arrange

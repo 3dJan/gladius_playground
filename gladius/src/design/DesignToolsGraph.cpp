@@ -64,7 +64,12 @@ namespace gladius::design::detail
            {{"type", "object"},
             {"required", {"name"}},
             {"properties",
-             {{"name", {{"type", "string"}}},
+             {{"nodeId",
+               {{"type", "string"},
+                {"description",
+                 "Optional existing node to update: replaces its addressedRequirements "
+                 "without creating a node"}}},
+              {"name", {{"type", "string"}}},
               {"type",
                {{"type", "string"},
                 {"enum", {"system", "function_group", "function", "component", "feature"}}}},
@@ -79,6 +84,29 @@ namespace gladius::design::detail
            tools::ToolPolicy::DesignGraphModification},
           [&ctx](nlohmann::json const & args) -> nlohmann::json
           {
+              if (std::string const existingNodeId = args.value("nodeId", "");
+                  !existingNodeId.empty())
+              {
+                  if (ctx.graph.findNode(existingNodeId) == nullptr)
+                  {
+                      return {{"success", false},
+                              {"error", "Unknown nodeId: " + existingNodeId}};
+                  }
+                  std::vector<std::string> addressedReqs
+                    = readStringArray(args, "addressedRequirements");
+                  if (!ctx.graph.setNodeAddressedRequirements(existingNodeId,
+                                                             std::move(addressedReqs)))
+                  {
+                      return {{"success", false},
+                              {"error", "Could not update node: " + existingNodeId}};
+                  }
+                  notifyDesignStateChanged(ctx, DesignPhase::DecomposeFunctions);
+                  return {{"success", true},
+                          {"nodeId", existingNodeId},
+                          {"updated", true},
+                          {"addressedRequirements",
+                           args.value("addressedRequirements", std::vector<std::string>{})}};
+              }
               std::string const name = args.value("name", "");
               if (name.empty())
               {
@@ -689,23 +717,10 @@ namespace gladius::design::detail
           "type": "object",
           "required": ["decision"],
           "properties": {
-            "decision": { "type": "string", "enum": ["continue", "complete", "ask_user", "redecompose"] },
+            "decision": { "type": "string", "enum": ["continue", "complete", "ask_user"] },
             "rationale": { "type": "string" },
             "focusNodes": { "type": "array", "items": { "type": "string" } },
-            "acceptNodes": { "type": "array", "items": { "type": "string" } },
-            "rejectNodes": { "type": "array", "items": { "type": "string" } },
-            "instructionsByNode": { "type": "object", "additionalProperties": { "type": "string" } },
-            "newRequirements": { "type": "array", "items": { "type": "string" } },
-            "newFunctions": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "name": { "type": "string" },
-                  "type": { "type": "string" }
-                }
-              }
-            }
+            "instructionsByNode": { "type": "object", "additionalProperties": { "type": "string" } }
           }
         })json");
 
