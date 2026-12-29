@@ -28,6 +28,10 @@ namespace gladius::ui
         OverflowMenuBar overflow;
         overflow.begin("RenderWindowBar");
 
+#ifndef __EMSCRIPTEN__
+        overflow.item("Pick / Comment", [&] { m_pickComment.renderMenu(); });
+#endif
+
         // Registered through the overflow bar as well: at phone width even the
         // first item has to be able to collapse, otherwise nothing is reachable.
         overflow.item("Views",
