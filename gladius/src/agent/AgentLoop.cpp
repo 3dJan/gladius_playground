@@ -599,7 +599,8 @@ namespace gladius::agent
               snapshot.supportsVision,
               m_cancellation,
               m_policy.privacy(),
-              m_historySummaryProducedWith);
+              m_historySummaryProducedWith,
+              m_trace);
             if (result.ok)
             {
                 m_historySummary = result.summary;
@@ -612,7 +613,11 @@ namespace gladius::agent
                             {"messages", result.summarizedMessages},
                             {"summaryChars", result.summary.size()},
                             {"inputTokens", result.usage.inputTokens},
-                            {"outputTokens", result.usage.outputTokens}});
+                            {"newInputTokens", result.usage.inputTokens},
+                            {"cachedInputTokens", result.usage.cacheReadTokens},
+                            {"outputTokens", result.usage.outputTokens},
+                            {"totalPromptTokens", result.usage.totalPromptTokens()},
+                            {"tokenCost", trace::tokenCostToJson(result.usage)}});
             }
             else
             {

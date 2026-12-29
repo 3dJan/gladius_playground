@@ -58,46 +58,16 @@ namespace gladius::agent::detail
             {"outputTokens", usage.outputTokens},
             {"cacheReadTokens", usage.cacheReadTokens},
             {"cacheWriteTokens", usage.cacheWriteTokens},
-            {"totalPromptTokens", usage.totalPromptTokens()}}}};
+            {"totalPromptTokens", usage.totalPromptTokens()}}},
+          {"tokenCost", trace::tokenCostToJson(usage)}};
         if (!response.error.empty())
         {
             record["error"] = response.error;
         }
         if (recorder.promptDumpEnabled())
         {
-            nlohmann::json messages = nlohmann::json::array();
-            for (auto const & msg : request.messages)
-            {
-                nlohmann::json parts = nlohmann::json::array();
-                for (auto const & part : msg.parts)
-                {
-                    if (auto const * text = std::get_if<TextContent>(&part))
-                    {
-                        parts.push_back({{"type", "text"}, {"text", text->text}});
-                    }
-                    else if (auto const * image = std::get_if<ImageContent>(&part))
-                    {
-                        parts.push_back({{"type", "image"},
-                                         {"mimeType", image->mimeType},
-                                         {"bytes", image->data.size()}});
-                    }
-                    else if (auto const * call = std::get_if<ToolCall>(&part))
-                    {
-                        parts.push_back({{"type", "tool_call"},
-                                         {"name", call->name},
-                                         {"arguments", call->arguments}});
-                    }
-                    else if (auto const * result = std::get_if<ToolResult>(&part))
-                    {
-                        parts.push_back({{"type", "tool_result"}, {"value", result->value}});
-                    }
-                }
-                messages.push_back({{"role", static_cast<int>(msg.role)},
-                                    {"parts", std::move(parts)}});
-            }
-            record["request"] = {{"systemPrompt", request.systemPrompt},
-                                 {"messages", std::move(messages)},
-                                 {"conversationMessages", request.conversationMessages}};
+            record["request"] = trace::requestToTraceJson(request);
+            record["response"] = trace::responseToTraceJson(response);
             if (!response.reasoning.empty())
             {
                 record["reasoning"] = response.reasoning;

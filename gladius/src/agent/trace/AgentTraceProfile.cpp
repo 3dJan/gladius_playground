@@ -301,6 +301,13 @@ namespace gladius::agent::trace
                   {"promptBytesByComponent", promptBytesByComponent},
                   {"largestToolResultBytes", largestToolResultBytes},
                   {"largestToolResultTurn", largestToolResultTurn}}},
+                {"tokenCost",
+                 {{"newInputTokens", totalInputTokens},
+                  {"cachedInputTokens", totalCacheReadTokens},
+                  {"cacheWriteTokens", totalCacheWriteTokens},
+                  {"outputTokens", totalOutputTokens},
+                  {"totalPromptTokens", totalPromptTokens},
+                  {"totalTokens", totalPromptTokens + totalOutputTokens}}},
                 {"tools", std::move(tools)},
                 {"turnTimeline", std::move(timelineJson)},
                 {"tasks", std::move(tasksJson)},
@@ -413,10 +420,20 @@ namespace gladius::agent::trace
                 profile.modelGenerateMs += completionMs > visibleOutputMs ? completionMs - visibleOutputMs
                                                                         : 0;
 
-                std::int64_t const promptTokens = readNestedInt(record, "usage", "totalPromptTokens");
-                std::int64_t const inputTokens = readNestedInt(record, "usage", "inputTokens");
-                std::int64_t const cacheReadForTurn = readNestedInt(record, "usage", "cacheReadTokens");
-                std::int64_t const cacheWriteForTurn = readNestedInt(record, "usage", "cacheWriteTokens");
+                std::int64_t promptTokens = readNestedInt(record, "usage", "totalPromptTokens");
+                std::int64_t inputTokens = readNestedInt(record, "usage", "inputTokens");
+                std::int64_t cacheReadForTurn = readNestedInt(record, "usage", "cacheReadTokens");
+                std::int64_t cacheWriteForTurn = readNestedInt(record, "usage", "cacheWriteTokens");
+                std::int64_t outputTokens = readNestedInt(record, "usage", "outputTokens");
+                if (record.contains("tokenCost") && record["tokenCost"].is_object())
+                {
+                    auto const & tc = record["tokenCost"];
+                    promptTokens = tc.value("totalPromptTokens", promptTokens);
+                    inputTokens = tc.value("newInputTokens", inputTokens);
+                    cacheReadForTurn = tc.value("cachedInputTokens", cacheReadForTurn);
+                    cacheWriteForTurn = tc.value("cacheWriteTokens", cacheWriteForTurn);
+                    outputTokens = tc.value("outputTokens", outputTokens);
+                }
                 if (cacheReadForTurn <= 0)
                 {
                     ++profile.cacheMissTurns;
@@ -446,7 +463,6 @@ namespace gladius::agent::trace
                 {
                     ++profile.historyPrunes;
                 }
-                std::int64_t const outputTokens = readNestedInt(record, "usage", "outputTokens");
                 profile.totalPromptTokens += promptTokens;
                 profile.totalInputTokens += inputTokens;
                 profile.totalOutputTokens += outputTokens;
@@ -823,6 +839,11 @@ namespace gladius::agent::trace
             << profile.lastTurnPromptTokens << " total=" << profile.totalPromptTokens
             << " tax=" << profile.contextTax << "x cacheHit="
             << (profile.promptCacheHitRate * 100.0) << "%\n";
+        out << "  token cost: new=" << profile.totalInputTokens
+            << " cached=" << profile.totalCacheReadTokens
+            << " cacheWrite=" << profile.totalCacheWriteTokens
+            << " output=" << profile.totalOutputTokens
+            << " total=" << (profile.totalPromptTokens + profile.totalOutputTokens) << "\n";
         out << "  prompt cache: misses=" << profile.cacheMissTurns << "/" << profile.turns
             << " systemPromptMutations=" << profile.systemPromptMutations
             << " cacheRewinds=" << profile.cacheRewindTurns
@@ -926,6 +947,15 @@ namespace gladius::agent::trace
             }
             p.largestToolResultBytes = ctx.value("largestToolResultBytes", std::int64_t{0});
             p.largestToolResultTurn = ctx.value("largestToolResultTurn", std::size_t{0});
+        }
+        if (j.contains("tokenCost") && j["tokenCost"].is_object())
+        {
+            auto const & tc = j["tokenCost"];
+            p.totalInputTokens = tc.value("newInputTokens", p.totalInputTokens);
+            p.totalCacheReadTokens = tc.value("cachedInputTokens", p.totalCacheReadTokens);
+            p.totalCacheWriteTokens = tc.value("cacheWriteTokens", p.totalCacheWriteTokens);
+            p.totalOutputTokens = tc.value("outputTokens", p.totalOutputTokens);
+            p.totalPromptTokens = tc.value("totalPromptTokens", p.totalPromptTokens);
         }
         if (j.contains("tools") && j["tools"].is_array())
         {

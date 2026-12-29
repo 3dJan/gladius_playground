@@ -44,6 +44,34 @@ namespace gladius::agent::trace
     /// @brief FNV-1a hash of the system prompt, cheap enough to log per turn
     [[nodiscard]] std::int64_t systemPromptHash(std::string const & systemPrompt);
 
+    /// @brief Name of a message role as used in the trace (`system`, `user`, `assistant`, `tool`)
+    [[nodiscard]] char const * messageRoleName(MessageRole role) noexcept;
+
+    /// @brief Name of an image content kind as used in the trace
+    [[nodiscard]] char const * imageKindName(ImageContentKind kind) noexcept;
+
+    /**
+     * @brief Complete JSON form of a completion request
+     * @details Carries the system prompt, every message part (text, tool calls, tool results and
+     *          image descriptors), the tool definitions and how many leading messages are
+     *          conversation history, so a trace shows everything the model was sent.
+     */
+    [[nodiscard]] nlohmann::json requestToTraceJson(CompletionRequest const & request);
+
+    /**
+     * @brief Complete JSON form of a completion response
+     * @details Carries the visible text, hidden reasoning, tool calls, stop reason, success flag,
+     *          error, usage and timing so a trace also shows everything the model answered.
+     */
+    [[nodiscard]] nlohmann::json responseToTraceJson(CompletionResponse const & response);
+
+    /**
+     * @brief Token cost of one completion with the new and cached input shares named explicitly
+     * @details `totalPromptTokens` is the billed prompt size; `newInputTokens` is the uncached
+     *          share, `cachedInputTokens` is the share served from the provider prompt cache.
+     */
+    [[nodiscard]] nlohmann::json tokenCostToJson(TokenUsage const & usage);
+
     /**
      * @brief Records a chronological, machine-readable trace of one agent run.
      *
@@ -59,7 +87,9 @@ namespace gladius::agent::trace
         /// @param outputFile when non-empty, every record is appended to this file as a JSONL line
         explicit AgentTraceRecorder(std::filesystem::path outputFile = {});
 
-        /// @brief Also store the full request JSON on each turn record (large, opt-in)
+        /// @brief Store the full request and response conversation on each turn record
+        /// @details Enabled by default so a trace contains the full conversation on both sides.
+        ///          It is megabytes per run, so hosts may opt out for a compact trace.
         void setPromptDumpEnabled(bool enabled) noexcept;
         [[nodiscard]] bool promptDumpEnabled() const noexcept;
 
@@ -108,7 +138,7 @@ namespace gladius::agent::trace
         std::vector<nlohmann::json> m_records;
         std::string m_runId;
         std::chrono::steady_clock::time_point m_start = std::chrono::steady_clock::now();
-        bool m_promptDumpEnabled = false;
+        bool m_promptDumpEnabled = true;
     };
 
     /**

@@ -106,6 +106,138 @@ namespace gladius::agent::trace
         return static_cast<std::int64_t>(hash);
     }
 
+    char const * messageRoleName(MessageRole role) noexcept
+    {
+        switch (role)
+        {
+        case MessageRole::System:
+            return "system";
+        case MessageRole::User:
+            return "user";
+        case MessageRole::Assistant:
+            return "assistant";
+        case MessageRole::Tool:
+            return "tool";
+        }
+        return "unknown";
+    }
+
+    char const * imageKindName(ImageContentKind kind) noexcept
+    {
+        switch (kind)
+        {
+        case ImageContentKind::Reference:
+            return "reference";
+        case ImageContentKind::Viewport:
+            return "viewport";
+        case ImageContentKind::Unknown:
+            return "unknown";
+        }
+        return "unknown";
+    }
+
+    nlohmann::json tokenCostToJson(TokenUsage const & usage)
+    {
+        return {{"newInputTokens", usage.inputTokens},
+                {"cachedInputTokens", usage.cacheReadTokens},
+                {"cacheWriteTokens", usage.cacheWriteTokens},
+                {"outputTokens", usage.outputTokens},
+                {"totalPromptTokens", usage.totalPromptTokens()},
+                {"totalTokens", usage.totalPromptTokens() + usage.outputTokens}};
+    }
+
+    nlohmann::json requestToTraceJson(CompletionRequest const & request)
+    {
+        nlohmann::json messages = nlohmann::json::array();
+        for (auto const & message : request.messages)
+        {
+            nlohmann::json parts = nlohmann::json::array();
+            for (auto const & part : message.parts)
+            {
+                if (auto const * text = std::get_if<TextContent>(&part))
+                {
+                    parts.push_back({{"type", "text"}, {"text", text->text}});
+                }
+                else if (auto const * image = std::get_if<ImageContent>(&part))
+                {
+                    parts.push_back({{"type", "image"},
+                                      {"mimeType", image->mimeType},
+                                      {"kind", imageKindName(image->kind)},
+                                      {"bytes", image->data.size()}});
+                }
+                else if (auto const * call = std::get_if<ToolCall>(&part))
+                {
+                    parts.push_back({{"type", "tool_call"},
+                                      {"id", call->id},
+                                      {"name", call->name},
+                                      {"arguments", call->arguments}});
+                }
+                else if (auto const * result = std::get_if<ToolResult>(&part))
+                {
+                    parts.push_back({{"type", "tool_result"},
+                                      {"callId", result->callId},
+                                      {"value", result->value}});
+                }
+            }
+            messages.push_back({{"role", static_cast<int>(message.role)},
+                                 {"roleName", messageRoleName(message.role)},
+                                 {"parts", std::move(parts)}});
+        }
+
+        nlohmann::json toolDefinitions = nlohmann::json::array();
+        for (auto const & tool : request.tools)
+        {
+            toolDefinitions.push_back({{"name", tool.name},
+                                        {"description", tool.description},
+                                        {"inputSchema", tool.inputSchema},
+                                        {"policy", tools::toString(tool.policy)}});
+        }
+
+        return {{"systemPrompt", request.systemPrompt},
+                {"conversationMessages", request.conversationMessages},
+                {"tools", std::move(toolDefinitions)},
+                {"messages", std::move(messages)}};
+    }
+
+    nlohmann::json responseToTraceJson(CompletionResponse const & response)
+    {
+        nlohmann::json toolCalls = nlohmann::json::array();
+        for (auto const & call : response.toolCalls)
+        {
+            toolCalls.push_back({{"id", call.id},
+                                  {"name", call.name},
+                                  {"arguments", call.arguments}});
+        }
+        nlohmann::json result = {
+          {"text", response.text},
+          {"reasoning", response.reasoning},
+          {"toolCalls", std::move(toolCalls)},
+          {"stopReason", response.stopReason},
+          {"success", response.success},
+          {"error", response.error},
+          {"provider", response.providerName},
+          {"usage",
+           {{"inputTokens", response.usage.inputTokens},
+            {"outputTokens", response.usage.outputTokens},
+            {"cacheReadTokens", response.usage.cacheReadTokens},
+            {"cacheWriteTokens", response.usage.cacheWriteTokens},
+            {"totalPromptTokens", response.usage.totalPromptTokens()}}},
+          {"timing",
+           {{"ttftMs", response.timing.ttftMs},
+            {"firstTokenMs", response.timing.firstTokenMs},
+            {"firstContentMs", response.timing.firstContentMs},
+            {"totalMs", response.timing.totalMs},
+            {"streamEvents", response.timing.streamEvents},
+            {"thinkingChars", response.timing.thinkingChars},
+            {"textChars", response.timing.textChars},
+            {"toolJsonChars", response.timing.toolJsonChars}}}};
+        if (response.errorInfo.isSet())
+        {
+            result["errorKind"] = toString(response.errorInfo.kind);
+        }
+        return result;
+    }
+
     AgentTraceRecorder::AgentTraceRecorder(std::filesystem::path outputFile)
         : m_outputFile(std::move(outputFile))
     {

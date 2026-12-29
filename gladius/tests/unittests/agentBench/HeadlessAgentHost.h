@@ -119,10 +119,11 @@ namespace gladius::agent::bench
         std::string designPlan = "full";
         /// @brief Run the bounded concept phase before the develop loop (A/B switch)
         bool runConcept = false;
-        /// @brief Write the full request payload of every turn into the trace
-        /// @details Without it, prompt-prefix changes are invisible: the cache counters say only
-        ///          whether the endpoint hit, not which byte of the request moved.
-        bool promptDump = false;
+        /// @brief Write the full request and response of every turn into the trace
+        /// @details Enabled by default so a trace contains the complete conversation on both
+        ///          sides. Without it, prompt-prefix changes are invisible: the cache counters say
+        ///          only whether the endpoint hit, not which byte of the request moved.
+        bool promptDump = true;
         /// @brief Task ids to run; empty runs every task the suite asks for
         /// @details Long-running capability tasks cost minutes of wall time and must be started on
         ///          demand instead of with the whole suite. Both `;` and `,` separate the ids.

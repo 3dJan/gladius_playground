@@ -252,7 +252,7 @@ namespace gladius::agent::bench
         // The concept phase is part of the productive design-plan arm unless turned off.
         config.runConcept =
           envOr("GLADIUS_AGENT_BENCH_CONCEPT", config.designPlan == "off" ? "0" : "1") != "0";
-        config.promptDump = envOr("GLADIUS_AGENT_BENCH_PROMPT_DUMP", std::string{"0"}) != "0";
+        config.promptDump = envOr("GLADIUS_AGENT_BENCH_PROMPT_DUMP", std::string{"1"}) != "0";
         config.taskFilter = envIdList("GLADIUS_AGENT_BENCH_TASKS");
         config.conversationReuse =
           envOr("GLADIUS_AGENT_BENCH_CONVERSATION_REUSE", config.conversationReuse);

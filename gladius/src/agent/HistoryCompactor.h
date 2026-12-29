@@ -12,6 +12,11 @@
 
 namespace gladius::agent
 {
+    namespace trace
+    {
+        class AgentTraceRecorder;
+    }
+
     /// @brief Outcome of one LLM compaction of a history window the budgets dropped
     struct CompactionResult
     {
@@ -57,6 +62,9 @@ namespace gladius::agent
          * @param privacy Provider-bound privacy controls; omitted for the legacy all-allowed default
          * @param previousSummaryProducedWith Privacy settings used for `previousSummary`; unknown
          *        legacy provenance requires every category to be allowed before it is reused
+         * @param trace Optional trace sink; every compaction call is recorded as an `llm_call`
+         *        note with its token cost, and with the complete request and response when the
+         *        recorder's conversation dump is enabled
          */
         [[nodiscard]] coro::task<CompactionResult> compact(
           std::string const & previousSummary,
@@ -65,7 +73,8 @@ namespace gladius::agent
           bool supportsVision,
           io::CancellationToken const & cancellation,
           PrivacySettings const & privacy = {},
-          PrivacySettings const & previousSummaryProducedWith = allPrivacyAllowed()) const;
+          PrivacySettings const & previousSummaryProducedWith = allPrivacyAllowed(),
+          trace::AgentTraceRecorder * trace = nullptr) const;
 
       private:
         IAiProvider & m_provider;

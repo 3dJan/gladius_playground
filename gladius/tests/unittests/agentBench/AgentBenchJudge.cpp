@@ -165,12 +165,20 @@ namespace gladius::agent::bench
           m_provider->complete(request, nullptr, io::CancellationToken{}));
         if (m_trace)
         {
-            m_trace->recordPhase("judge",
-                                 judgeStartMs,
-                                 {{"views", views.size()},
-                                  {"success", response.success},
-                                  {"promptTokens", response.usage.totalPromptTokens()},
-                                  {"completionTokens", response.usage.outputTokens}});
+            nlohmann::json judgeFields = {
+              {"views", views.size()},
+              {"success", response.success},
+              {"promptTokens", response.usage.totalPromptTokens()},
+              {"completionTokens", response.usage.outputTokens},
+              {"cacheReadTokens", response.usage.cacheReadTokens},
+              {"cacheWriteTokens", response.usage.cacheWriteTokens},
+              {"tokenCost", agent::trace::tokenCostToJson(response.usage)}};
+            if (m_trace->promptDumpEnabled())
+            {
+                judgeFields["request"] = agent::trace::requestToTraceJson(request);
+                judgeFields["response"] = agent::trace::responseToTraceJson(response);
+            }
+            m_trace->recordPhase("judge", judgeStartMs, std::move(judgeFields));
         }
         verdict.usage = response.usage;
         m_usage.accumulate(response.usage);
@@ -196,8 +204,22 @@ namespace gladius::agent::bench
             CompletionRequest repairRequest;
             repairRequest.systemPrompt = kJudgeSystemPrompt;
             repairRequest.messages = repair.messages();
+            std::int64_t const repairStartMs = m_trace ? m_trace->mark() : 0;
             CompletionResponse const repairResponse = coro::sync_wait(
               m_provider->complete(repairRequest, nullptr, io::CancellationToken{}));
+            if (m_trace)
+            {
+                nlohmann::json repairFields = {
+                  {"caller", "agent_bench_judge_repair"},
+                  {"durationMs", m_trace->mark() - repairStartMs},
+                  {"tokenCost", agent::trace::tokenCostToJson(repairResponse.usage)}};
+                if (m_trace->promptDumpEnabled())
+                {
+                    repairFields["request"] = agent::trace::requestToTraceJson(repairRequest);
+                    repairFields["response"] = agent::trace::responseToTraceJson(repairResponse);
+                }
+                m_trace->recordNote("llm_call", std::move(repairFields));
+            }
             m_usage.accumulate(repairResponse.usage);
             verdict.usage.accumulate(repairResponse.usage);
             if (repairResponse.success)

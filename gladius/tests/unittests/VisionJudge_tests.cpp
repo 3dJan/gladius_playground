@@ -1,4 +1,5 @@
 #include "agent/VisionJudge.h"
+#include "agent/trace/AgentTrace.h"
 
 #include <gtest/gtest.h>
 
@@ -150,5 +151,30 @@ namespace gladius::agent::tests
         EXPECT_FALSE(verdict.available);
         EXPECT_NE(verdict.error.find("privacy"), std::string::npos);
         EXPECT_TRUE(provider.capturedRequests.empty());
+    }
+
+    TEST(VisionJudge, TraceRecorder_RecordsCompleteRequestAndResponse)
+    {
+        ScriptVisionProvider provider;
+        VisionJudge judge{provider};
+        trace::AgentTraceRecorder recorder;
+        judge.setTraceRecorder(&recorder);
+        std::vector<std::pair<std::string, std::vector<std::byte>>> views{
+          {"front", std::vector<std::byte>{std::byte{1}}}};
+
+        auto const verdict = coro::sync_wait(
+          judge.judge("goal", "request", {"requirement"}, {"rubric"}, views, {}));
+
+        ASSERT_TRUE(verdict.available) << verdict.error;
+        auto const & records = recorder.records();
+        ASSERT_EQ(records.size(), 1u);
+        EXPECT_EQ(records[0]["type"], "note");
+        EXPECT_EQ(records[0]["kind"], "llm_call");
+        EXPECT_EQ(records[0]["caller"], "vision_judge");
+        EXPECT_TRUE(records[0]["request"]["systemPrompt"].is_string());
+        EXPECT_EQ(records[0]["request"]["messages"][0]["parts"][1]["type"], "image");
+        EXPECT_EQ(records[0]["response"]["text"],
+                  R"({"passes":true,"confidence":1.0,"observed":"ok","issues":[]})");
+        EXPECT_TRUE(records[0].contains("tokenCost"));
     }
 } // namespace gladius::agent::tests

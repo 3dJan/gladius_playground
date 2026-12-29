@@ -1,5 +1,7 @@
 #include "agent/HistoryCompactor.h"
+#include "agent/trace/AgentTrace.h"
 
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <queue>
 #include <string>
@@ -418,5 +420,45 @@ namespace gladius::agent::tests
         auto const prompt = joinUserText(provider.capturedRequests[0]);
         EXPECT_EQ(prompt.find("secret raw-geometry summary"), std::string::npos);
         EXPECT_NE(prompt.find("visible text"), std::string::npos);
+    }
+
+    TEST(HistoryCompactor, Compact_TraceRecordsFullRequestAndResponse)
+    {
+        // Arrange
+        ScriptCompactorProvider provider;
+        CompletionResponse response{"Decisions: 20 mm wall.", {}, "stop", true, ""};
+        response.reasoning = "short summary";
+        response.usage = TokenUsage{40, 9, 300, 0};
+        provider.responses.push(response);
+        HistoryCompactor compactor{provider};
+        trace::AgentTraceRecorder recorder;
+        std::vector<Message> dropped{makeTextMessage(MessageRole::User, "Design a fan grille"),
+                                     makeTextMessage(MessageRole::Assistant, "Using 20 mm walls")};
+
+        // Act
+        auto const result = coro::sync_wait(compactor.compact("",
+                                                              dropped,
+                                                              8000,
+                                                              false,
+                                                              io::CancellationToken{},
+                                                              allPrivacyAllowed(),
+                                                              allPrivacyAllowed(),
+                                                              &recorder));
+
+        // Assert
+        ASSERT_TRUE(result.ok) << result.error;
+        auto const & records = recorder.records();
+        auto const call = std::find_if(records.begin(), records.end(), [](auto const & record) {
+            return record.value("type", std::string{}) == "note"
+                   && record.value("kind", std::string{}) == "llm_call";
+        });
+        ASSERT_NE(call, records.end());
+        EXPECT_EQ((*call)["caller"], "history_compactor");
+        EXPECT_TRUE((*call)["request"]["systemPrompt"].is_string());
+        EXPECT_EQ((*call)["request"]["messages"].size(), 1u);
+        EXPECT_EQ((*call)["response"]["text"], "Decisions: 20 mm wall.");
+        EXPECT_EQ((*call)["response"]["reasoning"], "short summary");
+        EXPECT_EQ((*call)["tokenCost"]["newInputTokens"], 40);
+        EXPECT_EQ((*call)["tokenCost"]["cachedInputTokens"], 300);
     }
 } // namespace gladius::agent::tests

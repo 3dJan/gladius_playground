@@ -593,6 +593,9 @@ namespace gladius::ui
         AgentStatsWindow m_statsWindow;
         ManufacturingRulesPanel m_rulesPanel;
         std::unique_ptr<agent::trace::AgentTraceRecorder> m_liveTraceRecorder;
+        /// @brief Cached profile of the live trace, refreshed when its record count changes
+        std::size_t m_liveTraceProfileRecordCount = 0;
+        agent::trace::AgentTraceProfile m_liveTraceProfile;
         agent::trace::SessionTraceHistory m_sessionTraceHistory;
         mutable std::mutex m_traceHistoryMutex;
 

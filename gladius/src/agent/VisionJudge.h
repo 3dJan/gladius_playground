@@ -13,6 +13,11 @@
 
 namespace gladius::agent
 {
+    namespace trace
+    {
+        class AgentTraceRecorder;
+    }
+
     /// @brief Rubric-based vision-judge verdict for a rendered 3D model
     struct VisionVerdict
     {
@@ -44,6 +49,12 @@ namespace gladius::agent
         {
         }
 
+        /// @brief Optional trace sink; records the judge exchange as an `llm_call` note
+        void setTraceRecorder(trace::AgentTraceRecorder * recorder) noexcept
+        {
+            m_trace = recorder;
+        }
+
         [[nodiscard]] coro::task<VisionVerdict> judge(
           std::string const & goal,
           std::string const & userRequest,
@@ -59,5 +70,6 @@ namespace gladius::agent
 
       private:
         IAiProvider & m_provider;
+        trace::AgentTraceRecorder * m_trace = nullptr;
     };
 } // namespace gladius::agent

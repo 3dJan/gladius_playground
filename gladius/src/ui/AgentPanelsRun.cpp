@@ -121,10 +121,11 @@ namespace gladius::ui
 #endif
             auto recorder = std::make_unique<agent::trace::AgentTraceRecorder>(std::move(outputPath));
 #ifndef __EMSCRIPTEN__
+            // The full conversation is on by default; an explicit 0 keeps the trace compact.
             if (char const * const dump = std::getenv("GLADIUS_AGENT_TRACE_PROMPT");
-                dump != nullptr && *dump == '1')
+                dump != nullptr && *dump != '\0' && std::strcmp(dump, "0") == 0)
             {
-                recorder->setPromptDumpEnabled(true);
+                recorder->setPromptDumpEnabled(false);
             }
 #endif
             recorder->setRunId("interactive");
@@ -436,6 +437,8 @@ namespace gladius::ui
         auto const orchestratorCandidates = buildOrchestratorCandidates();
         auto const profilesCopy = m_providerProfiles;
         m_liveTraceRecorder = makeSessionTraceRecorder();
+        m_liveTraceProfileRecordCount = 0;
+        m_liveTraceProfile = {};
         int const legacyProviderIdx = m_providerIndex;
         agent::ProviderConfig legacyCfg;
         legacyCfg.endpoint = m_endpointBuf;
@@ -573,6 +576,7 @@ namespace gladius::ui
                           std::vector<design::ReferenceImage> const & referenceImages)
                           -> coro::task<design::VisualJudgeResult> {
                           agent::VisionJudge judge(provider);
+                          judge.setTraceRecorder(m_liveTraceRecorder.get());
                           std::vector<agent::VisionReferenceImage> refs;
                           refs.reserve(referenceImages.size());
                           for (auto const & ref : referenceImages)
@@ -1037,6 +1041,7 @@ namespace gladius::ui
                     std::vector<design::ReferenceImage> const & referenceImages)
                     -> coro::task<design::VisualJudgeResult> {
                     agent::VisionJudge judge(provider);
+                    judge.setTraceRecorder(m_liveTraceRecorder.get());
                     std::vector<agent::VisionReferenceImage> refs;
                     refs.reserve(referenceImages.size());
                     for (auto const & ref : referenceImages)

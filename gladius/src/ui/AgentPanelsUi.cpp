@@ -27,6 +27,19 @@
 
 namespace gladius::ui
 {
+    namespace
+    {
+        /// @brief One-line token cost split of a trace profile, shared by the panel and the copy
+        std::string formatTokenCost(agent::trace::AgentTraceProfile const & profile)
+        {
+            return "new=" + std::to_string(profile.totalInputTokens)
+                   + " cached=" + std::to_string(profile.totalCacheReadTokens)
+                   + " cacheWrite=" + std::to_string(profile.totalCacheWriteTokens)
+                   + " output=" + std::to_string(profile.totalOutputTokens)
+                   + " total=" + std::to_string(profile.totalPromptTokens + profile.totalOutputTokens);
+        }
+    } // namespace
+
     WorkflowSignals AgentPanels::workflowSignals() const
     {
         auto const & graph = uiGraph();
@@ -556,6 +569,20 @@ namespace gladius::ui
             ImGui::Text("Fallbacks: %zu | Phase: %s",
                         m_fallbackSelections.size(),
                         design::toString(uiGraph().phase()));
+            if (m_liveTraceRecorder != nullptr)
+            {
+                auto const recordCount = m_liveTraceRecorder->recordCount();
+                if (recordCount > 0)
+                {
+                    if (recordCount != m_liveTraceProfileRecordCount)
+                    {
+                        m_liveTraceProfile = agent::trace::analyzeTrace(
+                          m_liveTraceRecorder->recordsSnapshot());
+                        m_liveTraceProfileRecordCount = recordCount;
+                    }
+                    ImGui::Text("Token cost: %s", formatTokenCost(m_liveTraceProfile).c_str());
+                }
+            }
             if (m_modelFetchRunning.load())
             {
                 ImGui::TextDisabled("Querying provider models...");
@@ -636,6 +663,46 @@ namespace gladius::ui
         for (std::size_t idx = 0; idx < m_reasoningLog.size(); ++idx)
         {
             trace += "[Reasoning " + std::to_string(idx + 1) + "] " + m_reasoningLog[idx] + "\n";
+        }
+        if (m_liveTraceRecorder != nullptr && m_liveTraceRecorder->recordCount() > 0)
+        {
+            auto const records = m_liveTraceRecorder->recordsSnapshot();
+            auto const profile = agent::trace::analyzeTrace(records);
+            trace += "[TokenCost] " + formatTokenCost(profile) + "\n";
+            for (auto const & record : records)
+            {
+                std::string const type = record.value("type", std::string{});
+                if (type == "turn")
+                {
+                    std::string const turn = std::to_string(record.value("turnIndex", 0));
+                    if (record.contains("request"))
+                    {
+                        trace += "[Turn " + turn + " request] "
+                               + record["request"].dump(2) + "\n";
+                    }
+                    if (record.contains("response"))
+                    {
+                        trace += "[Turn " + turn + " response] "
+                               + record["response"].dump(2) + "\n";
+                    }
+                }
+                else if (type == "note"
+                         && record.value("kind", std::string{}) == "llm_call")
+                {
+                    std::string const caller =
+                      record.value("caller", std::string{"unknown"});
+                    if (record.contains("request"))
+                    {
+                        trace += "[LLM " + caller + " request] "
+                               + record["request"].dump(2) + "\n";
+                    }
+                    if (record.contains("response"))
+                    {
+                        trace += "[LLM " + caller + " response] "
+                               + record["response"].dump(2) + "\n";
+                    }
+                }
+            }
         }
         if (!m_lastError.empty())
         {

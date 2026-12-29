@@ -3,6 +3,7 @@
 #include "CompletionStopwatch.h"
 #include "ProviderError.h"
 
+#include <algorithm>
 #include <map>
 
 namespace gladius::agent
@@ -45,6 +46,9 @@ namespace gladius::agent
         }
 
         /// @brief Merge an OpenAI-style `usage` object into `usage`, ignoring absent fields.
+        /// @details OpenAI reports `cached_tokens` as a subset of `prompt_tokens`, while
+        ///          `TokenUsage` keeps the uncached (new) input and the cached read apart. The
+        ///          cached share is therefore subtracted from `prompt_tokens`.
         void mergeOpenAiUsage(nlohmann::json const & body, TokenUsage & usage)
         {
             if (!body.contains("usage") || !body["usage"].is_object())
@@ -52,21 +56,35 @@ namespace gladius::agent
                 return;
             }
             auto const & u = body["usage"];
-            auto const readInto = [](nlohmann::json const & src,
-                                     char const * key,
-                                     std::int64_t & target)
+            auto const readValue = [](nlohmann::json const & src,
+                                      char const * key,
+                                      std::int64_t & target)
             {
                 if (src.contains(key) && src[key].is_number())
                 {
                     target = src[key].get<std::int64_t>();
+                    return true;
                 }
+                return false;
             };
-            readInto(u, "prompt_tokens", usage.inputTokens);
-            readInto(u, "completion_tokens", usage.outputTokens);
+            std::int64_t promptTokens = 0;
+            bool const hasPromptTokens = readValue(u, "prompt_tokens", promptTokens);
+            (void) readValue(u, "completion_tokens", usage.outputTokens);
+            std::int64_t cachedTokens = usage.cacheReadTokens;
             if (u.contains("prompt_tokens_details") && u["prompt_tokens_details"].is_object())
             {
-                readInto(u["prompt_tokens_details"], "cached_tokens", usage.cacheReadTokens);
+                (void) readValue(u["prompt_tokens_details"], "cached_tokens", cachedTokens);
             }
+            if (hasPromptTokens)
+            {
+                usage.inputTokens = std::max<std::int64_t>(0, promptTokens - cachedTokens);
+            }
+            else if (cachedTokens != usage.cacheReadTokens)
+            {
+                usage.inputTokens = std::max<std::int64_t>(
+                  0, usage.inputTokens + usage.cacheReadTokens - cachedTokens);
+            }
+            usage.cacheReadTokens = cachedTokens;
         }
     } // namespace
 

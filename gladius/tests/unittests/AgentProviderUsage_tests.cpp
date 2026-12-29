@@ -154,9 +154,30 @@ namespace gladius::agent::tests
         auto const resp = coro::sync_wait(provider.complete(simpleRequest(), nullptr, {}));
 
         ASSERT_TRUE(resp.success) << resp.error;
-        EXPECT_EQ(resp.usage.inputTokens, 210);
+        // OpenAI's prompt_tokens includes cached_tokens; inputTokens is the new (uncached) share
+        EXPECT_EQ(resp.usage.inputTokens, 146);
         EXPECT_EQ(resp.usage.outputTokens, 42);
         EXPECT_EQ(resp.usage.cacheReadTokens, 64);
+        EXPECT_EQ(resp.usage.totalPromptTokens(), 210);
+    }
+
+    TEST(OpenAiProvider, StreamingUsage_SeparatesCachedFromNewInput)
+    {
+        std::vector<std::pair<std::string, std::string>> frames = {
+          {"", R"({"choices":[{"index":0,"delta":{"content":"hi"}}]})"},
+          {"", R"({"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":100}}})"},
+          {"", "[DONE]"}};
+        auto transport = std::make_shared<MockTransport>("", std::move(frames));
+        ProviderConfig cfg;
+        cfg.stream = true;
+        OpenAiProvider provider{cfg, transport};
+
+        auto const resp = coro::sync_wait(provider.complete(simpleRequest(), nullptr, {}));
+
+        ASSERT_TRUE(resp.success) << resp.error;
+        EXPECT_EQ(resp.usage.inputTokens, 20);
+        EXPECT_EQ(resp.usage.cacheReadTokens, 100);
+        EXPECT_EQ(resp.usage.totalPromptTokens(), 120);
     }
 
     TEST(OpenAiProvider, StreamingUsage_ReadFromUsageOnlyChunk)

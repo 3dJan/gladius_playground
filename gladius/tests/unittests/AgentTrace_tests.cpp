@@ -251,7 +251,13 @@ namespace gladius::agent::trace::tests
         EXPECT_TRUE(turn.contains("promptBytes"));
         EXPECT_GT(turn["promptBytes"]["systemPromptBytes"].get<std::int64_t>(), 0);
         EXPECT_GT(turn["promptBytes"]["toolSchemaBytes"].get<std::int64_t>(), 0);
-        EXPECT_FALSE(turn.contains("request"));
+        // The full conversation is part of the trace by default, in both directions
+        EXPECT_TRUE(turn.contains("request"));
+        EXPECT_TRUE(turn.contains("response"));
+        EXPECT_TRUE(turn.contains("tokenCost"));
+        EXPECT_EQ(turn["response"]["text"], "Finishing now");
+        ASSERT_EQ(turn["response"]["toolCalls"].size(), 1u);
+        EXPECT_EQ(turn["response"]["toolCalls"][0]["name"], "finish_design");
 
         auto const & tool = toolCalls[0];
         EXPECT_EQ(tool["name"], "finish_design");
@@ -264,7 +270,7 @@ namespace gladius::agent::trace::tests
         EXPECT_GT(tool["resultBytes"].get<std::int64_t>(), 400);
     }
 
-    TEST(AgentTrace, Run_PromptDumpAddsRequestOnlyWhenEnabled)
+    TEST(AgentTrace, Run_PromptDumpRecordsBothSidesOfConversation)
     {
         // Arrange
         tools::ToolRegistry registry;
@@ -273,12 +279,15 @@ namespace gladius::agent::trace::tests
           [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
         tools::ToolExecutor executor(registry);
         ScriptedProvider provider;
-        provider.responses.push(CompletionResponse{
+        CompletionResponse response{
           "Finishing now",
           {ToolCall{"c1", "finish_design", nlohmann::json::object()}},
           "tool_calls",
           true,
-          ""});
+          ""};
+        response.reasoning = "checking the requirements";
+        response.usage = TokenUsage{120, 34, 900, 7};
+        provider.responses.push(response);
 
         Conversation conversation;
         conversation.appendUserText("Design a sphere");
@@ -289,7 +298,6 @@ namespace gladius::agent::trace::tests
         io::CancellationToken cancellation;
         AgentLoop loop;
         AgentTraceRecorder recorder;
-        recorder.setPromptDumpEnabled(true);
 
         // Act
         (void) coro::sync_wait(loop.run(conversation,
@@ -312,6 +320,153 @@ namespace gladius::agent::trace::tests
         EXPECT_TRUE(turns[0]["request"]["systemPrompt"].is_string());
         EXPECT_FALSE(turns[0]["request"]["systemPrompt"].get<std::string>().empty());
         EXPECT_TRUE(turns[0]["request"]["messages"].is_array());
+        EXPECT_TRUE(turns[0]["request"]["tools"].is_array());
+        EXPECT_FALSE(turns[0]["request"]["tools"].empty());
+
+        ASSERT_TRUE(turns[0].contains("response"));
+        EXPECT_EQ(turns[0]["response"]["text"], "Finishing now");
+        EXPECT_EQ(turns[0]["response"]["reasoning"], "checking the requirements");
+        EXPECT_EQ(turns[0]["response"]["stopReason"], "tool_calls");
+        ASSERT_EQ(turns[0]["response"]["toolCalls"].size(), 1u);
+        EXPECT_EQ(turns[0]["response"]["toolCalls"][0]["id"], "c1");
+        EXPECT_EQ(turns[0]["response"]["toolCalls"][0]["name"], "finish_design");
+
+        // Token cost names the new and cached input shares explicitly
+        EXPECT_EQ(turns[0]["tokenCost"]["newInputTokens"], 120);
+        EXPECT_EQ(turns[0]["tokenCost"]["cachedInputTokens"], 900);
+        EXPECT_EQ(turns[0]["tokenCost"]["cacheWriteTokens"], 7);
+        EXPECT_EQ(turns[0]["tokenCost"]["outputTokens"], 34);
+        EXPECT_EQ(turns[0]["tokenCost"]["totalPromptTokens"], 1027);
+        EXPECT_EQ(turns[0]["tokenCost"]["totalTokens"], 1061);
+    }
+
+    TEST(AgentTrace, Run_PromptDumpDisabledOmitsConversationButKeepsTokenCost)
+    {
+        // Arrange
+        tools::ToolRegistry registry;
+        registry.registerSyncTool(
+          {"finish_design", "Finish", {{"type", "object"}}, tools::ToolPolicy::DesignGraphModification},
+          [](nlohmann::json const &) { return nlohmann::json{{"success", true}}; });
+        tools::ToolExecutor executor(registry);
+        ScriptedProvider provider;
+        CompletionResponse response{
+          "Finishing now",
+          {ToolCall{"c1", "finish_design", nlohmann::json::object()}},
+          "tool_calls",
+          true,
+          ""};
+        response.usage = TokenUsage{50, 10, 200, 0};
+        provider.responses.push(response);
+
+        Conversation conversation;
+        conversation.appendUserText("Design a sphere");
+        ContextBuilder contextBuilder;
+        PermissionPolicy policy;
+        AgentEventQueue queue;
+        AgentLimits limits;
+        io::CancellationToken cancellation;
+        AgentLoop loop;
+        AgentTraceRecorder recorder;
+        recorder.setPromptDumpEnabled(false);
+        recorder.recordRunMeta({{"source", "test"}});
+
+        // Act
+        (void) coro::sync_wait(loop.run(conversation,
+                                        provider,
+                                        registry,
+                                        executor,
+                                        contextBuilder,
+                                        policy,
+                                        queue,
+                                        limits,
+                                        cancellation,
+                                        AgentRunOptions{
+                                          .isDesignComplete = []() { return true; },
+                                          .traceRecorder = &recorder}));
+
+        // Assert
+        auto const turns = recordsOfType(recorder.records(), "turn");
+        ASSERT_FALSE(turns.empty());
+        EXPECT_FALSE(turns[0].contains("request"));
+        EXPECT_FALSE(turns[0].contains("response"));
+        EXPECT_EQ(turns[0]["tokenCost"]["newInputTokens"], 50);
+        EXPECT_EQ(turns[0]["tokenCost"]["cachedInputTokens"], 200);
+        EXPECT_FALSE(recorder.records()[0]["promptDump"].get<bool>());
+    }
+
+    TEST(AgentTrace, RequestToTraceJson_SeparatesEveryContentKind)
+    {
+        // Arrange
+        CompletionRequest request;
+        request.systemPrompt = "system";
+        request.tools.push_back(
+          tools::ToolDefinition{"one", "first tool", {{"type", "object"}}, tools::ToolPolicy::ReadOnly});
+        Conversation conversation;
+        conversation.appendUserText("make a sphere");
+        conversation.appendUserImage(std::vector<std::byte>(64, std::byte{7}),
+                                       "image/png",
+                                       ImageContentKind::Viewport);
+        conversation.appendAssistant("calling a tool", {ToolCall{"c1", "one", {{"radius", 5.0}}}});
+        conversation.appendToolResult("c1", {{"success", true}});
+        request.messages = conversation.messages();
+        request.conversationMessages = 1;
+
+        // Act
+        auto const json = requestToTraceJson(request);
+
+        // Assert
+        EXPECT_EQ(json["systemPrompt"], "system");
+        EXPECT_EQ(json["conversationMessages"], 1);
+        ASSERT_EQ(json["tools"].size(), 1u);
+        EXPECT_EQ(json["tools"][0]["name"], "one");
+        EXPECT_EQ(json["tools"][0]["policy"], "read_only");
+        ASSERT_EQ(json["messages"].size(), 4u);
+        EXPECT_EQ(json["messages"][0]["roleName"], "user");
+        EXPECT_EQ(json["messages"][0]["parts"][0]["type"], "text");
+        EXPECT_EQ(json["messages"][0]["parts"][0]["text"], "make a sphere");
+        EXPECT_EQ(json["messages"][1]["parts"][0]["type"], "image");
+        EXPECT_EQ(json["messages"][1]["parts"][0]["kind"], "viewport");
+        EXPECT_EQ(json["messages"][1]["parts"][0]["bytes"], 64);
+        EXPECT_EQ(json["messages"][2]["roleName"], "assistant");
+        EXPECT_EQ(json["messages"][2]["parts"][1]["type"], "tool_call");
+        EXPECT_EQ(json["messages"][2]["parts"][1]["id"], "c1");
+        EXPECT_EQ(json["messages"][2]["parts"][1]["arguments"]["radius"], 5.0);
+        EXPECT_EQ(json["messages"][3]["roleName"], "tool");
+        EXPECT_EQ(json["messages"][3]["parts"][0]["type"], "tool_result");
+        EXPECT_EQ(json["messages"][3]["parts"][0]["callId"], "c1");
+    }
+
+    TEST(AgentTraceProfile, AnalyzeTrace_ReportsTokenCostNewAndCached)
+    {
+        // Arrange
+        std::vector<nlohmann::json> records;
+        records.push_back({{"type", "turn"},
+                           {"turnIndex", 1},
+                           {"tMs", 100},
+                           {"durationMs", 100},
+                           {"completionMs", 100},
+                           {"usage",
+                            {{"inputTokens", 200},
+                             {"cacheReadTokens", 800},
+                             {"cacheWriteTokens", 50},
+                             {"outputTokens", 100},
+                             {"totalPromptTokens", 1050}}}});
+
+        // Act
+        auto const profile = analyzeTrace(records, 100);
+
+        // Assert
+        auto const json = profile.toJson();
+        EXPECT_EQ(json["tokenCost"]["newInputTokens"], 200);
+        EXPECT_EQ(json["tokenCost"]["cachedInputTokens"], 800);
+        EXPECT_EQ(json["tokenCost"]["cacheWriteTokens"], 50);
+        EXPECT_EQ(json["tokenCost"]["outputTokens"], 100);
+        EXPECT_EQ(json["tokenCost"]["totalPromptTokens"], 1050);
+        EXPECT_EQ(json["tokenCost"]["totalTokens"], 1150);
+        auto const summary = formatProfileSummary(profile);
+        EXPECT_NE(summary.find("token cost: new=200 cached=800 cacheWrite=50 output=100 total=1150"),
+                  std::string::npos)
+          << summary;
     }
 
     TEST(AgentTrace, Run_FailedToolMarksNextTurnAsRetry)

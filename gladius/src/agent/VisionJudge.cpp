@@ -2,6 +2,7 @@
 
 #include "Conversation.h"
 #include "PrivacyFilter.h"
+#include "trace/AgentTrace.h"
 #include "../io/CancellationToken.h"
 
 #include <algorithm>
@@ -292,8 +293,21 @@ namespace gladius::agent
         request.systemPrompt = kVisionJudgeSystemPrompt;
         request.messages.push_back(message);
 
+        std::int64_t const callStart = m_trace != nullptr ? m_trace->mark() : 0;
         CompletionResponse response =
           co_await m_provider.complete(request, nullptr, io::CancellationToken{});
+        if (m_trace != nullptr)
+        {
+            nlohmann::json fields = {{"caller", "vision_judge"},
+                                      {"durationMs", m_trace->mark() - callStart},
+                                      {"tokenCost", trace::tokenCostToJson(response.usage)}};
+            if (m_trace->promptDumpEnabled())
+            {
+                fields["request"] = trace::requestToTraceJson(request);
+                fields["response"] = trace::responseToTraceJson(response);
+            }
+            m_trace->recordNote("llm_call", std::move(fields));
+        }
         verdict.usage = response.usage;
 
         if (!response.success)

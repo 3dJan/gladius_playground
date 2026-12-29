@@ -1,6 +1,7 @@
 #include "HistoryCompactor.h"
 
 #include "PrivacyFilter.h"
+#include "trace/AgentTrace.h"
 
 #include <algorithm>
 #include <utility>
@@ -141,7 +142,8 @@ namespace gladius::agent
       bool supportsVision,
       io::CancellationToken const & cancellation,
       PrivacySettings const & privacy,
-      PrivacySettings const & previousSummaryProducedWith) const
+      PrivacySettings const & previousSummaryProducedWith,
+      trace::AgentTraceRecorder * trace) const
     {
         CompactionResult result;
         if (dropped.empty())
@@ -200,7 +202,28 @@ namespace gladius::agent
         request.messages.push_back(Message{MessageRole::User, std::move(parts)});
         request.conversationMessages = 0;
 
+        auto const recordCall = [&](CompletionRequest const & sentRequest,
+                                      CompletionResponse const & sentResponse,
+                                      std::int64_t startedMark)
+        {
+            if (trace == nullptr)
+            {
+                return;
+            }
+            nlohmann::json fields = {{"caller", "history_compactor"},
+                                      {"durationMs", trace->mark() - startedMark},
+                                      {"tokenCost", trace::tokenCostToJson(sentResponse.usage)}};
+            if (trace->promptDumpEnabled())
+            {
+                fields["request"] = trace::requestToTraceJson(sentRequest);
+                fields["response"] = trace::responseToTraceJson(sentResponse);
+            }
+            trace->recordNote("llm_call", std::move(fields));
+        };
+
+        std::int64_t const callStart = trace != nullptr ? trace->mark() : 0;
         CompletionResponse response = co_await m_provider.complete(request, nullptr, cancellation);
+        recordCall(request, response, callStart);
         result.usage = response.usage;
         result.summarizedMessages = dropped.size();
 
@@ -235,8 +258,10 @@ namespace gladius::agent
             retryReq.systemPrompt = kHistoryCompactionSystemPrompt;
             retryReq.messages.push_back(Message{MessageRole::User, std::move(retryParts)});
             retryReq.conversationMessages = 0;
+            std::int64_t const retryStart = trace != nullptr ? trace->mark() : 0;
             CompletionResponse const retryResp =
               co_await m_provider.complete(retryReq, nullptr, cancellation);
+            recordCall(retryReq, retryResp, retryStart);
             result.usage.accumulate(retryResp.usage);
             if (retryResp.success)
             {
