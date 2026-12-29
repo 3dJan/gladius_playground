@@ -4,7 +4,7 @@
 
 **Status:** Architecture concept for an **implicit-CAD** design agent (extends, does not replace, [Gladius Native Design Agent concept](./Gladius%20Native%20Design%20Agent%20concept.md))
 **Target application:** Gladius native and WebAssembly builds
-**Companion UI document:** [We want to redesign the Gladius Design Agent](./We%20want%20to%20redesign%20the%20Gladius%20Design%20A.md)
+**Companion UI document:** [Design Agent UI consolidation](./design-agent-ui-consolidation.md)
 
 ---
 
@@ -36,7 +36,7 @@ Everything else is inherited from the existing architecture: `DesignGraph` stays
 
 ## 2. Motivation
 
-Measured behaviour of the single-agent loop (see [docs/design-agent-benchmark.md](../docs/design-agent-benchmark.md)):
+Measured behaviour of the single-agent loop (see [docs/design-agent-benchmark.md](../docs/benchmarks/design-agent.md)):
 
 - Even for single-object tasks (sphere, gyroid sphere, 3×4 LEGO brick) a run needs 7–10 model turns and 20 000–48 000 prompt tokens; the growing tool block is re-prefilled on every turn.
 - Turns that return neither text nor tool calls ("silent stops") ended user runs after a few productive steps. The empty-completion guard in [AgentLoop.cpp](../gladius/src/agent/AgentLoop.cpp) makes the failure explicit and bounded, but it does not remove the underlying cause: an overloaded context.
@@ -431,7 +431,7 @@ Small, additive changes to existing code — no rewrite of the loop:
 
 ## 15. Benchmark and trace implications
 
-The existing harness ([docs/design-agent-benchmark.md](../docs/design-agent-benchmark.md), `HeadlessAgentHost`, geometry gates, vision judge, metrics) must keep working and extend:
+The existing harness ([docs/design-agent-benchmark.md](../docs/benchmarks/design-agent.md), `HeadlessAgentHost`, geometry gates, vision judge, metrics) must keep working and extend:
 
 - **Topology switch**: bench/profile runs get `--topology single|hierarchical` so the comparison is measured, not asserted. The current single-agent baseline stays the reference.
 - **New metrics** in `AgentBenchMetrics`: `subAgentRuns`, `perRoleTurns`/`perRoleTokens`, `userQuestionsAsked`/`userQuestionsAnswered`, `redesigns`, `checklistEntriesTotal`/`checkedWithEvidence`, `interfacesVerified`/`mismatches`, `peakConcurrentAgents`. Keep `emptyTurns`, `truncatedTurns`, prompt/cache tokens as hard gates.

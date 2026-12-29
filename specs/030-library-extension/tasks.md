@@ -136,7 +136,7 @@
 - [ ] T035 [P] Final metadata audit: verify all 9 new entries have ≥5 unique tags, non-empty descriptions (10–100 chars), and correct return types per category
 - [ ] T036 Test combined operations: symmetryY + ellipsoid, twist + cylinder, hex_nut + socket_cap_screw
 - [ ] T037 Verify no duplicate function names within any entry via `get_library_entry_info`
-- [ ] T038 Update docs/library_function_catalog.md with new entries
+- [ ] T038 Update plans/library_function_catalog.md with new entries
 
 ---
 

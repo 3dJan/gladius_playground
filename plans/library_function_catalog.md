@@ -1,4 +1,8 @@
 # Implicit CAD Library Function Catalog
+> **Design note, not user documentation.** A proposed function catalog for a fuller implicit
+> CAD library. The set that ships today is 51 entries — see
+> [Library catalog](../docs/library-catalog.md).
+
 
 A catalog of functions for a comprehensive implicit (SDF-based) CAD library,
 organized by category. Each entry lists the function name, a brief description,

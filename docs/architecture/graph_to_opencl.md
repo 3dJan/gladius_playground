@@ -130,5 +130,5 @@ Source: `gladius/src/compute/ProgramManager.cpp`.
 
 ## Related deep dives
 
-- Parameter fast path details: [`gladius/docs/architecture/parameter_fast_path_implementation.md`](../../gladius/docs/architecture/parameter_fast_path_implementation.md)
-- Async SDF + compilation notes: [`gladius/docs/architecture/async_sdf_and_compilation_implementation.md`](../../gladius/docs/architecture/async_sdf_and_compilation_implementation.md)
+- Parameter fast path details: [`gladius/docs/architecture/parameter_fast_path_implementation.md`](model_update_pipeline.md)
+- Async SDF + compilation notes: [`gladius/docs/architecture/async_sdf_and_compilation_implementation.md`](model_update_pipeline.md)

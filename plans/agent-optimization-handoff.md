@@ -1,4 +1,8 @@
 # Agent Optimization Handoff
+> **Internal runbook, not documentation.** Instructions for an agent validating design-agent
+> optimizations on the benchmark machine. See
+> [Design Agent benchmark](../docs/benchmarks/design-agent.md) for the benchmark itself.
+
 
 Runbook for the agent that validates the enabled optimizations on the benchmark machine.
 

@@ -56,7 +56,7 @@ It focuses on how to navigate the codebase safely, how to validate changes, and 
 - Mid-run user messages: `gladius/src/agent/SteeringQueue.*`; requirement edits staged while a run is
   active: `gladius/src/design/RequirementEditQueue.*`
 - Bench harness that runs the loop headless: `gladius/tests/unittests/agentBench/`
-  (see [`docs/design-agent-benchmark.md`](design-agent-benchmark.md))
+  (see [Design Agent benchmark](benchmarks/design-agent.md))
 
 Rules that are easy to break:
 

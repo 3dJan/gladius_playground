@@ -186,7 +186,7 @@ Each library entry follows this structure:
 | Library items (3MF files) | `gladius/library/{category}/{name}.3mf` | Pending |
 | Thumbnails (PNG) | `gladius/library/{category}/thumbnails/{name}.png` | Pending |
 | Unit tests | `gladius/tests/test_{category}_{item}.cpp` | Pending |
-| Documentation update | `docs/library_function_catalog.md` | Pending |
+| Documentation update | `plans/library_function_catalog.md` | Pending |
 
 ## Risks & Mitigations
 

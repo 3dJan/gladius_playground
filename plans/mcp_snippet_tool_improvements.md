@@ -1,4 +1,7 @@
 # MCP Snippet Tool Improvements
+> **Design note, not user documentation.** Proposed improvements to the MCP snippet tools.
+> To set up and use the MCP server, see [Using the Gladius MCP server](../docs/mcp-server.md).
+
 
 ## Context
 

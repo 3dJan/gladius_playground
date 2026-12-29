@@ -1,4 +1,8 @@
 # MCP Tool Set Improvements for AI Agent Workflow
+> **Design note, not user documentation — and outdated.** Written when the server exposed 30+ tools;
+> it now registers 44, so treat this as history. `tools/list` is authoritative, and
+> [Using the Gladius MCP server](../docs/mcp-server.md) is the current guide.
+
 
 ## Analysis of Current State
 

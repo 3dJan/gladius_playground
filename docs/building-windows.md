@@ -1,11 +1,26 @@
 # Building Gladius on Windows
 
+> New here? Start with [Getting started](getting-started.md) to install a release build; this guide is for building from source.
+
 This guide walks you through building Gladius from source on Windows.
 It is written for developers who may be unfamiliar with C++ build tooling —
 prior knowledge of Python or another language is enough to follow along.
 
 > **Note:** Gladius requires an OpenCL-capable GPU and OpenGL.
 > It is tested on **Windows 10** and **Windows 11** (64-bit only).
+
+## Quick build
+
+Install Visual Studio 2022 with **Desktop development with C++** and the MSVC v143 toolset, then open an **x64 Native Tools Command Prompt for VS** and run:
+
+```powershell
+git clone --recurse-submodules https://github.com/3MFConsortium/gladius.git
+cd gladius\gladius
+cmake --preset x64-release-debug
+cmake --build --preset x64-release-debug
+```
+
+The application is written to `out\build\x64-release-debug\src\gladius.exe`. In VS Code, select the Visual Studio kit and `x64-release-debug` preset, then use CMake Tools to configure, build, and test. The sections below cover prerequisites, vcpkg, IDE setup, verification, and troubleshooting.
 
 ---
 
