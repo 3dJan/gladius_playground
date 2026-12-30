@@ -72,8 +72,13 @@ namespace gladius::ui
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ACTIVE_BUTTON_HOVERED_COLOR);
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, ACTIVE_BUTTON_PRESSED_COLOR);
             }
+            // Wide icon glyphs would otherwise be clipped by the default frame padding;
+            // zero padding + centered button text keeps every icon centered in its button.
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.f, 0.f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
             std::string const label = std::string(icon) + "##" + id;
             bool const pressed = ImGui::Button(label.c_str(), TOOLBAR_BUTTON_SIZE);
+            ImGui::PopStyleVar(2);
             if (active)
             {
                 ImGui::PopStyleColor(3);
