@@ -54,6 +54,8 @@ namespace gladius::ui
 
         void setAngle(float pitch, float yaw);
         void rotate(float pitch, float yaw);
+        [[nodiscard]] float getPitchTarget() const noexcept { return m_pitchTarget; }
+        [[nodiscard]] float getYawTarget() const noexcept { return m_yawTarget; }
         [[nodiscard]] auto getProjectionMode() const noexcept -> compute::ProjectionMode;
         void setProjectionMode(compute::ProjectionMode projection) noexcept;
         void toggleProjectionMode() noexcept;

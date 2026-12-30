@@ -151,6 +151,7 @@ namespace gladius::ui
 
         void bind(std::shared_ptr<Document> document, Stage stage);
         void renderMenu();
+        void setEnabled(bool enabled);
         [[nodiscard]] bool isEnabled() const noexcept
         {
             return m_enabled;
@@ -199,6 +200,7 @@ namespace gladius::ui
         Stage m_stage;
         bool m_enabled{};
         std::future<Result> m_work;
+        std::optional<Result> m_pendingPick;
         std::shared_ptr<design::SurfaceInspectionSnapshot const> m_snapshot;
         std::optional<Result> m_hover;
         std::optional<Result> m_pin;

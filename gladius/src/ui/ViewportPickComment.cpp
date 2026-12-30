@@ -121,9 +121,22 @@ namespace gladius::ui
         m_stage = std::move(stage);
     }
 
+    void ViewportPickComment::setEnabled(bool enabled)
+    {
+        if (enabled == m_enabled)
+        {
+            return;
+        }
+        m_enabled = enabled;
+        m_hover.reset();
+        m_pin.reset();
+        m_probe.reset();
+        m_queuedClick.reset();
+        m_pendingPick.reset();
+    }
+
     void ViewportPickComment::renderMenu()
     {
-#ifndef __EMSCRIPTEN__
         auto const * label =
           m_enabled ? "Pick / Comment (On)###PickComment" : "Pick / Comment###PickComment";
         if (ImGui::MenuItem(label, nullptr, &m_enabled))
@@ -133,7 +146,6 @@ namespace gladius::ui
             m_probe.reset();
             m_queuedClick.reset();
         }
-#endif
     }
 
     void ViewportPickComment::render(ImVec2 const imageMin,
@@ -153,9 +165,8 @@ namespace gladius::ui
                               document ? document->documentIdentity() : 0,
                               document ? document->saveVersion() : 0,
                               document ? document->previewTargetRevision() : 0};
-        if (m_work.valid() && m_work.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        auto const acceptPickResult = [&](Result result)
         {
-            auto result = m_work.get();
             if (m_enabled && document && canPick && result.request.isCurrent(request))
             {
                 if (result.snapshot)
@@ -173,6 +184,16 @@ namespace gladius::ui
                     m_hover = std::move(result);
                 }
             }
+        };
+        if (m_pendingPick.has_value())
+        {
+            Result result = std::move(*m_pendingPick);
+            m_pendingPick.reset();
+            acceptPickResult(std::move(result));
+        }
+        if (m_work.valid() && m_work.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        {
+            acceptPickResult(m_work.get());
         }
         if (!m_enabled || !document)
         {
@@ -238,9 +259,7 @@ namespace gladius::ui
               makeSurfacePickRay(requested.pixel, imageMin, imageMax, camera, projectionScale, *bounds);
             if (ray)
             {
-                m_work = std::async(
-                  std::launch::async,
-                  [document,
+                auto pickTask = [document,
                    snapshot,
                    ray = *ray,
                    requested,
@@ -304,7 +323,14 @@ namespace gladius::ui
                           result.error = error.what();
                       }
                       return result;
-                  });
+                  };
+#ifdef __EMSCRIPTEN__
+                // The browser build is single-threaded (no pthreads), so std::async cannot be
+                // used; evaluate the pick inline and consume the result on the next frame.
+                m_pendingPick = pickTask();
+#else
+                m_work = std::async(std::launch::async, std::move(pickTask));
+#endif
             }
             else
             {

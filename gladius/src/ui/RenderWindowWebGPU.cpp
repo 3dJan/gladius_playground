@@ -24,6 +24,7 @@ namespace gladius::ui
 {
     namespace
     {
+        constexpr std::uint32_t MAX_BOUNDS_STALE_RETRIES = 8u;
         constexpr std::size_t kInitialProgressiveStepSize = 8u;
 
         class UiFpsBenchmarkStageTimer
@@ -204,8 +205,10 @@ namespace gladius::ui
         m_neutralBoundsErrorBound.reset();
         m_neutralBoundsFreshness = {};
         m_neutralBoundsFailed = false;
+        m_neutralBoundsStaleRetries = 0u;
         m_neutralInterimModelBounds.reset();
         m_neutralInterimBoundsFreshness = {};
+        m_neutralInterimBoundsErrorBound = 0.f;
         m_neutralInterimBoundsFailed = false;
         m_neutralSliceHeightInitialized = false;
         m_lastNeutralDiagnosticSceneGeneration = 0u;
@@ -244,8 +247,10 @@ namespace gladius::ui
         m_neutralBoundsErrorBound.reset();
         m_neutralBoundsFreshness = {};
         m_neutralBoundsFailed = false;
+        m_neutralBoundsStaleRetries = 0u;
         m_neutralInterimModelBounds.reset();
         m_neutralInterimBoundsFreshness = {};
+        m_neutralInterimBoundsErrorBound = 0.f;
         m_neutralInterimBoundsFailed = false;
         m_neutralSliceHeightInitialized = false;
         m_lastNeutralDiagnosticSceneGeneration = 0u;
@@ -316,6 +321,8 @@ namespace gladius::ui
             {
                 m_neutralInterimModelBounds = result->modelBounds;
                 m_neutralInterimBoundsFreshness = result->freshness;
+                m_neutralInterimBoundsErrorBound =
+                  std::isfinite(result->errorBound) ? result->errorBound : 0.f;
 #ifdef __EMSCRIPTEN__
                 // The coarse box is the first extent the UI ever sees, so log it: it is what tells an
                 // agent whether framing was driven by the approximation or by the authoritative probe.
@@ -383,11 +390,13 @@ namespace gladius::ui
             }
             m_neutralInterimModelBounds.reset();
             m_neutralInterimBoundsFreshness = {};
+            m_neutralInterimBoundsErrorBound = 0.f;
             m_neutralInterimBoundsFailed = false;
             m_neutralBoundsFreshness = freshness;
             m_neutralModelBounds.reset();
             m_neutralBoundsErrorBound.reset();
             m_neutralBoundsFailed = false;
+            m_neutralBoundsStaleRetries = 0u;
         }
 
         auto * const boundsService = session.getBoundsService();
@@ -431,6 +440,24 @@ namespace gladius::ui
                 return false;
             }
 
+            // A stale snapshot is usually a parameter upload that has not been processed yet;
+            // retry on a following frame instead of latching the bounds as permanently failed.
+            if (result.has_value() && result->errorCode == compute::BoundsErrorCode::Stale &&
+                m_neutralBoundsStaleRetries < MAX_BOUNDS_STALE_RETRIES)
+            {
+                ++m_neutralBoundsStaleRetries;
+                return false;
+            }
+
+#ifdef __EMSCRIPTEN__
+            if (result.has_value())
+            {
+                std::cerr << "[Bounds] authoritative failed status="
+                          << compute::toString(result->status)
+                          << " error=" << compute::toString(result->errorCode)
+                          << " message=" << result->diagnostics.message << '\n';
+            }
+#endif
             m_neutralBoundsFailed = true;
             return false;
         }
@@ -990,10 +1017,9 @@ namespace gladius::ui
         }
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-        ImGui::Begin("Preview", &m_isVisible, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_MenuBar);
+        ImGui::Begin("Preview", &m_isVisible, ImGuiWindowFlags_NoScrollbar);
         m_isWindowHovered = ImGui::IsWindowHovered();
         m_isWindowFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-        renderMenuBar(false);
         m_contentAreaMin = ImGui::GetWindowContentRegionMin();
         m_contentAreaMax = ImGui::GetWindowContentRegionMax();
 
@@ -1049,6 +1075,8 @@ namespace gladius::ui
         }
 
         slider(contentMin, contentMax);
+        renderViewportToolbar(contentMin, contentMax);
+        renderViewCube(contentMin, contentMax);
 
         if (m_pickComment.isEnabled())
         {
@@ -1064,7 +1092,7 @@ namespace gladius::ui
             bool const canPick = m_document != nullptr && !m_document->hasStructuralEditPending() &&
                                  isSettledForUiBenchmark() && m_cameraDragButton < 0 &&
                                  (flags & RF_CUT_OFF_OBJECT) == 0u;
-            auto pickBounds = canPick ? getNeutralModelBounds() : std::nullopt;
+            auto pickBounds = canPick ? getPickingModelBounds() : std::nullopt;
 #if defined(GLADIUS_ENABLE_OPENCL)
             if (canPick && !m_neutralBackendActive && m_core != nullptr)
             {
@@ -1320,6 +1348,12 @@ namespace gladius::ui
         io.MouseDragThreshold = 1.0f;
         auto const mousePos = io.MousePos;
         bool const contentHovered = ImGui::IsMouseHoveringRect(contentMin, contentMax);
+        if (contentHovered && !cameraDragActive &&
+            ImGui::IsMouseHoveringRect({contentMax.x - 106.0f, contentMin.y + 12.0f},
+                                       {contentMax.x - 10.0f, contentMin.y + 108.0f}))
+        {
+            return;
+        }
         bool const unmodifiedWheelInput = contentHovered && io.MouseWheel != 0.0f &&
                                           !io.KeyCtrl && !io.KeyAlt && !io.KeyShift;
         if (unmodifiedWheelInput)
@@ -1868,6 +1902,33 @@ namespace gladius::ui
         }
 
         return std::nullopt;
+    }
+
+    std::optional<compute::RenderBounds> RenderWindow::getPickingModelBounds() const
+    {
+        if (auto const authoritative = getNeutralModelBounds(); authoritative.has_value())
+        {
+            return authoritative;
+        }
+
+        auto const stamp = m_renderUpdateCoordinator.latestStamp();
+        compute::RenderFreshnessStamp const freshness{
+          .sceneGeneration = stamp.sceneEpoch,
+          .viewGeneration = stamp.viewEpoch,
+          .parameterGeneration = stamp.parameterEpoch};
+        if (!m_neutralInterimModelBounds.has_value() ||
+            !m_neutralInterimBoundsFreshness.hasSameModelGeneration(freshness))
+        {
+            return std::nullopt;
+        }
+
+        auto bounds = *m_neutralInterimModelBounds;
+        for (std::size_t axis = 0u; axis < 3u; ++axis)
+        {
+            bounds.min[axis] -= m_neutralInterimBoundsErrorBound;
+            bounds.max[axis] += m_neutralInterimBoundsErrorBound;
+        }
+        return bounds;
     }
 
     std::optional<compute::RenderBounds> RenderWindow::getFramingModelBounds() const

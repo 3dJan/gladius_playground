@@ -23,7 +23,6 @@
 #include "Profiling.h"
 #include "ShortcutManager.h"
 #include "Widgets.h"
-#include "OverflowMenuBar.h"
 #include "compute/ComputeCore.h"
 #include "compute/ComputeBackendSettings.h"
 #include "compute/ComputeRendererFactory.h"
@@ -53,6 +52,8 @@ namespace gladius::ui
 
     namespace
     {
+        constexpr std::uint32_t MAX_BOUNDS_STALE_RETRIES = 8u;
+
         class UiFpsBenchmarkStageTimer
         {
           public:
@@ -340,6 +341,7 @@ namespace gladius::ui
         m_neutralBoundsErrorBound.reset();
         m_neutralBoundsFreshness = {};
         m_neutralBoundsFailed = false;
+        m_neutralBoundsStaleRetries = 0u;
         m_neutralSliceHeightInitialized = false;
         m_runtime = runtime;
         m_runtimeRenderBackendSession = runtime != nullptr ? runtime->getRenderBackendSession() : nullptr;
@@ -376,6 +378,7 @@ namespace gladius::ui
         m_neutralBoundsErrorBound.reset();
         m_neutralBoundsFreshness = {};
         m_neutralBoundsFailed = false;
+        m_neutralBoundsStaleRetries = 0u;
         m_neutralSliceHeightInitialized = false;
         m_document = doc;
         m_renderBackendSession.reset();
@@ -412,6 +415,7 @@ namespace gladius::ui
             m_neutralModelBounds.reset();
             m_neutralBoundsErrorBound.reset();
             m_neutralBoundsFailed = false;
+            m_neutralBoundsStaleRetries = 0u;
         }
 
         auto * const boundsService = session.getBoundsService();
@@ -450,6 +454,15 @@ namespace gladius::ui
 
             if (result.has_value() && !result->freshness.hasSameModelGeneration(freshness))
             {
+                return false;
+            }
+
+            // A stale snapshot is usually a parameter upload that has not been processed yet;
+            // retry on a following frame instead of latching the bounds as permanently failed.
+            if (result.has_value() && result->errorCode == compute::BoundsErrorCode::Stale &&
+                m_neutralBoundsStaleRetries < MAX_BOUNDS_STALE_RETRIES)
+            {
+                ++m_neutralBoundsStaleRetries;
                 return false;
             }
 
@@ -1501,7 +1514,7 @@ namespace gladius::ui
         if (previewWindowBegunBeforeRender)
         {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
-            ImGui::Begin("Preview", &m_isVisible, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_MenuBar);
+            ImGui::Begin("Preview", &m_isVisible, ImGuiWindowFlags_NoScrollbar);
             m_isWindowHovered = ImGui::IsWindowHovered();
             m_isWindowFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
             m_contentAreaMin = ImGui::GetWindowContentRegionMin();
@@ -1655,7 +1668,7 @@ namespace gladius::ui
                 if (!previewWindowBegunBeforeRender)
         {
                         ImGuiWindowFlags const window_flags =
-                            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_MenuBar;
+                            ImGuiWindowFlags_NoScrollbar;
                         ImGui::SetNextWindowBgAlpha(1.0f);
                         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
                         ImGui::Begin("Preview", &m_isVisible, window_flags);
@@ -1676,302 +1689,6 @@ namespace gladius::ui
             handleKeyInput();
         }
 
-        if (ImGui::BeginMenuBar())
-        {
-            m_pickComment.renderMenu();
-            if (ImGui::BeginMenu("Views"))
-            {
-                if (ImGui::MenuItem("Front"))
-                {
-                    setFrontView();
-                }
-                if (ImGui::MenuItem("Back"))
-                {
-                    setBackView();
-                }
-                if (ImGui::MenuItem("Left"))
-                {
-                    setLeftView();
-                }
-                if (ImGui::MenuItem("Right"))
-                {
-                    setRightView();
-                }
-                if (ImGui::MenuItem("Top"))
-                {
-                    setTopView();
-                }
-                if (ImGui::MenuItem("Bottom"))
-                {
-                    setBottomView();
-                }
-                ImGui::Separator();
-                if (ImGui::MenuItem("Isometric"))
-                {
-                    setIsometricView();
-                }
-                ImGui::EndMenu();
-            }
-
-            auto const projectionLabel =
-              m_camera.getProjectionMode() == compute::ProjectionMode::Perspective
-                ? "Projection: Perspective"
-                : "Projection: Orthographic";
-            if (ImGui::MenuItem(projectionLabel))
-            {
-                togglePerspective();
-            }
-
-            OverflowMenuBar overflow;
-            overflow.begin("RenderWindowBar");
-
-            overflow.item(ICON_FA_COMPRESS_ARROWS_ALT "\tCenter View",
-                          [&]
-                          {
-                              if (ImGui::MenuItem(reinterpret_cast<const char *>(
-                                    ICON_FA_COMPRESS_ARROWS_ALT "\tCenter View")))
-                              {
-                                  // The render loop keeps the request pending until it has usable
-                                  // bounds, so the menu never needs to probe them itself.
-                                  centerView();
-                              }
-                          });
-
-            overflow.item(ICON_FA_CROSSHAIRS "\tPermanent Centering",
-                          [&]
-                          {
-                              if (ImGui::MenuItem(reinterpret_cast<const char *>(
-                                                    ICON_FA_CROSSHAIRS "\tPermanent Centering"),
-                                                  nullptr,
-                                                  m_permanentCenteringEnabled))
-                              {
-                                  togglePermanentCentering();
-                              }
-
-                              if (ImGui::IsItemHovered())
-                              {
-                                  std::string shortcutText = "No shortcut assigned";
-                                  if (m_shortcutManager)
-                                  {
-                                      auto shortcut = m_shortcutManager->getShortcut(
-                                        "camera.togglePermanentCentering");
-                                      if (!shortcut.isEmpty())
-                                      {
-                                          shortcutText = shortcut.toString();
-                                      }
-                                  }
-
-                                  ImGui::SetTooltip(
-                                    "Automatically center view when model changes, camera moves, "
-                                    "or "
-                                    "viewport resizes\nShortcut: %s",
-                                    shortcutText.c_str());
-                              }
-                          });
-
-            overflow.item(ICON_FA_ROBOT "\tHQ",
-                          [&]
-                          {
-                              bool const wasHighQualityEnabled = m_enableHQRendering;
-                              toggleButton(
-                                {reinterpret_cast<const char *>(ICON_FA_ROBOT "\tHQ")},
-                                &m_enableHQRendering);
-                              if (wasHighQualityEnabled != m_enableHQRendering &&
-                                  m_renderSettingsChangedCallback)
-                              {
-                                  m_renderSettingsChangedCallback();
-                              }
-                          });
-
-                        overflow.item("Rendering Options",
-                                                    [&]
-                                                    {
-                                                            bool const hasOpenCLCore = (m_core != nullptr);
-                                                            int renderingFlags = 0;
-                                                            float quality = m_renderWindowState.renderQuality;
-                                                            if (hasOpenCLCore)
-                                                            {
-                                                                    renderingFlags =
-                                                                        m_core->getResourceContext()->getRenderingSettings().flags;
-                                                                    quality =
-                                                                        m_core->getResourceContext()->getRenderingSettings().quality;
-                                                            }
-                                                            else if (m_neutralBackendActive)
-                                                            {
-                                                                    renderingFlags = static_cast<int>(m_neutralRenderSettings.flags);
-                                                                    quality = m_neutralRenderSettings.quality;
-                                                            }
-
-                                                            bool flagsChanged = false;
-                                                            bool settingsChanged = false;
-                                                            if (ImGui::BeginMenu("Settings"))
-                                                            {
-                                                                    flagsChanged |= ImGui::CheckboxFlags(
-                                                                        "Show Build Plate", &renderingFlags, RF_SHOW_BUILDPLATE);
-                                                                    flagsChanged |= ImGui::CheckboxFlags(
-                                                                        "Cut Off Object", &renderingFlags, RF_CUT_OFF_OBJECT);
-                                                                    flagsChanged |= ImGui::CheckboxFlags(
-                                                                        "Show Field", &renderingFlags, RF_SHOW_FIELD);
-                                                                    flagsChanged |= ImGui::CheckboxFlags(
-                                                                        "Show Stack", &renderingFlags, RF_SHOW_STACK);
-                                                                    flagsChanged |= ImGui::CheckboxFlags(
-                                                                        "Show Coordinate System",
-                                                                        &renderingFlags,
-                                                                        RF_SHOW_COORDINATE_SYSTEM);
-                                                                    flagsChanged |= ImGui::CheckboxFlags(
-                                                                        "Show Fine Grid",
-                                                                        &renderingFlags,
-                                                                        RF_SHOW_FINE_GRID);
-
-                                                                    // Commit these flags before the translucency control edits
-                                                                    // the same settings object below.
-                                                                    if (flagsChanged)
-                                                                    {
-                                                                        if (hasOpenCLCore)
-                                                                        {
-                                                                            m_core->getResourceContext()->getRenderingSettings().flags =
-                                                                              renderingFlags;
-                                                                        }
-                                                                        else if (m_neutralBackendActive)
-                                                                        {
-                                                                            m_neutralRenderSettings.flags =
-                                                                              static_cast<std::uint32_t>(renderingFlags);
-                                                                        }
-                                                                    }
-
-                                                                    // Separate from the snapshot flags: the gate is applied per
-                                                                    // frame after the acceleration policy adds RF_USE_PRECOMPUTED_SDF.
-                                                                    if (ImGui::Checkbox(
-                                                                          "Precomputed SDF Acceleration",
-                                                                          &m_precomputedSdfAccelerationEnabled))
-                                                                    {
-                                                                        savePrecomputedSdfAccelerationEnabled(
-                                                                          m_precomputedSdfAccelerationEnabled);
-                                                                        settingsChanged = true;
-                                                                        invalidateViewDueToRenderSettingsChange();
-                                                                    }
-                                                                    if (ImGui::IsItemHovered())
-                                                                    {
-                                                                        ImGui::SetTooltip(
-                                                                          "Let rendered frames sample the prebaked 3D SDF "
-                                                                          "texture to skip empty-space rays. Disable to force "
-                                                                          "the exact analytic march on every frame.");
-                                                                    }
-
-                                                                    ImGui::Separator();
-                                  ImGui::SetNextItemWidth(150.f * m_uiScale);
-                                  bool qualityChanged =
-                                    ImGui::SliderFloat("Quality", &quality, 0.1f, 2.0f);
-
-                                  if (ImGui::IsItemHovered())
-                                  {
-                                      ImGui::SetTooltip(
-                                        "Rendering quality (0.1 = Fast, 2.0 = Highest Quality)");
-                                  }
-                                  if (qualityChanged)
-                                  {
-                                      if (hasOpenCLCore)
-                                      {
-                                          m_core->getResourceContext()->getRenderingSettings().quality =
-                                            quality;
-                                      }
-                                      else if (m_neutralBackendActive)
-                                      {
-                                          m_neutralRenderSettings.quality = quality;
-                                      }
-                                      setRenderQuality(quality);
-                                      settingsChanged = true;
-                                      invalidateView();
-                                  }
-                                  m_renderWindowState.renderQuality = quality;
-
-                                  if (renderAmbientOcclusionMenuSection())
-                                  {
-                                      settingsChanged = true;
-                                      invalidateViewDueToRenderSettingsChange();
-                                  }
-
-                                  if (renderShadowMenuSection())
-                                  {
-                                      settingsChanged = true;
-                                      invalidateViewDueToRenderSettingsChange();
-                                  }
-
-                                  if (renderFieldMenuSection())
-                                  {
-                                      settingsChanged = true;
-                                      invalidateViewDueToRenderSettingsChange();
-                                  }
-
-                                  if (renderTranslucencyMenuSection())
-                                  {
-                                      settingsChanged = true;
-                                      invalidateView();
-                                  }
-
-                                  ImGui::Separator();
-                                  if (ImGui::BeginMenu("Realtime Raymarch"))
-                                  {
-                                      auto config = m_renderUpdateCoordinator.realtimeConfig();
-                                      auto const setMode = [&](async_rendering::RealtimeRaymarchMode mode)
-                                      {
-                                          config.mode = mode;
-                                          m_renderUpdateCoordinator.configureRealtime(config);
-                                          saveRealtimeRaymarchMode(mode);
-                                      };
-
-                                      if (ImGui::MenuItem(
-                                            "Auto", nullptr, config.mode == async_rendering::RealtimeRaymarchMode::Auto))
-                                      {
-                                          setMode(async_rendering::RealtimeRaymarchMode::Auto);
-                                      }
-                                      if (ImGui::MenuItem(
-                                            "Off", nullptr, config.mode == async_rendering::RealtimeRaymarchMode::Off))
-                                      {
-                                          setMode(async_rendering::RealtimeRaymarchMode::Off);
-                                      }
-                                      if (ImGui::MenuItem(
-                                            "Force", nullptr, config.mode == async_rendering::RealtimeRaymarchMode::Force))
-                                      {
-                                          setMode(async_rendering::RealtimeRaymarchMode::Force);
-                                      }
-
-                                      ImGui::Separator();
-                                      ImGui::Text("Budget: %.1f ms", config.targetFrameTimeMs);
-                                      if (ImGui::IsItemHovered())
-                                      {
-                                          ImGui::SetTooltip(
-                                            "Auto attempts full-resolution async raymarching when "
-                                            "recent timings fit this budget; otherwise Gladius "
-                                            "falls back to low-res preview/progressive rendering.");
-                                      }
-                                      ImGui::EndMenu();
-                                  }
-
-                                  ImGui::EndMenu();
-                              }
-
-                              if (flagsChanged)
-                              {
-                                  settingsChanged = true;
-                                  invalidateView();
-                              }
-                              if (settingsChanged && m_renderSettingsChangedCallback)
-                              {
-                                  m_renderSettingsChangedCallback();
-                              }
-                          });
-
-            overflow.end();
-
-            // Compilation status indicator
-            if (m_core && m_core->isAnyCompilationInProgressNonBlocking())
-            {
-                ImGui::TextUnformatted("Compilation in progress");
-            }
-
-            ImGui::EndMenuBar();
-        }
 
         m_contentAreaMin = ImGui::GetWindowContentRegionMin();
         m_contentAreaMax = ImGui::GetWindowContentRegionMax();
@@ -2057,6 +1774,8 @@ namespace gladius::ui
 
         // Floating cut-height slider overlay (inside the Preview window)
         slider(contentMin, contentMax);
+        renderViewportToolbar(contentMin, contentMax);
+        renderViewCube(contentMin, contentMax);
 
         if (m_pickComment.isEnabled())
         {
@@ -2072,7 +1791,7 @@ namespace gladius::ui
             bool const canPick = m_document != nullptr && !m_document->hasStructuralEditPending() &&
                                  isSettledForUiBenchmark() && m_cameraDragButton < 0 &&
                                  (flags & RF_CUT_OFF_OBJECT) == 0u;
-            auto pickBounds = canPick ? getNeutralModelBounds() : std::nullopt;
+            auto pickBounds = canPick ? getPickingModelBounds() : std::nullopt;
 #if defined(GLADIUS_ENABLE_OPENCL)
             if (canPick && !m_neutralBackendActive && m_core != nullptr)
             {
@@ -3232,6 +2951,11 @@ namespace gladius::ui
         }
 
         return std::nullopt;
+    }
+
+    std::optional<compute::RenderBounds> RenderWindow::getPickingModelBounds() const
+    {
+        return getNeutralModelBounds();
     }
 
     std::optional<compute::RenderBounds> RenderWindow::getCurrentModelBounds() const
@@ -4599,7 +4323,7 @@ namespace gladius::ui
 
         // Show a simple loading window without requiring compute resources
         ImGuiWindowFlags const window_flags =
-          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_MenuBar;
+          ImGuiWindowFlags_NoScrollbar;
         ImGui::SetNextWindowBgAlpha(1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
         ImGui::Begin("Preview", &m_isVisible, window_flags);
@@ -4673,7 +4397,7 @@ namespace gladius::ui
         }
 
         ImGuiWindowFlags const window_flags =
-          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_MenuBar;
+          ImGuiWindowFlags_NoScrollbar;
         ImGui::SetNextWindowBgAlpha(1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
         ImGui::Begin("Preview", &m_isVisible, window_flags);
@@ -4715,7 +4439,7 @@ namespace gladius::ui
         // Display the existing frame without triggering new rendering
         // This keeps the UI responsive during parameter changes
         ImGuiWindowFlags const window_flags =
-          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_MenuBar;
+          ImGuiWindowFlags_NoScrollbar;
         ImGui::SetNextWindowBgAlpha(1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
         ImGui::Begin("Preview", &m_isVisible, window_flags);
@@ -4733,12 +4457,6 @@ namespace gladius::ui
             ImGui::IsMouseHoveringRect(m_contentAreaMin, m_contentAreaMax))
         {
             handleKeyInput();
-        }
-
-        // Simple menu bar (limited functionality without compute token)
-        if (ImGui::BeginMenuBar())
-        {
-            ImGui::EndMenuBar();
         }
 
         // Display the image
@@ -5647,6 +5365,12 @@ namespace gladius::ui
         io.MouseDragThreshold = 1.0f;
         auto const mousePos = io.MousePos;
         bool const contentHovered = ImGui::IsMouseHoveringRect(contentMin, contentMax);
+        if (contentHovered && !cameraDragActive &&
+            ImGui::IsMouseHoveringRect({contentMax.x - 106.0f, contentMin.y + 12.0f},
+                                       {contentMax.x - 10.0f, contentMin.y + 108.0f}))
+        {
+            return;
+        }
 
         if (m_shortcutManager && contentHovered)
         {

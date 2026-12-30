@@ -306,6 +306,26 @@ namespace gladius::ui::tests
         EXPECT_LT(xOffsetAfter, xOffsetBefore);
     }
 
+    TEST(OrbitalCamera_SetAngle, WithViewCubeFaces_ReportsPitchAndYawTargets)
+    {
+        constexpr float pi = 3.14159265358979f;
+        OrbitalCamera camera;
+        // Face -> (pitch, yaw) mapping used by the ViewCube click-to-view.
+        struct FaceView
+        {
+            float pitch;
+            float yaw;
+        };
+        FaceView const views[] = {{pi / 2.f, 0.f}, {-pi / 2.f, 0.f}, {0.f, -pi / 2.f},
+                                 {0.f, pi / 2.f}, {0.f, 0.f}, {0.f, pi}};
+        for (auto const view : views)
+        {
+            camera.setAngle(view.pitch, view.yaw);
+            EXPECT_FLOAT_EQ(camera.getPitchTarget(), view.pitch);
+            EXPECT_FLOAT_EQ(camera.getYawTarget(), view.yaw);
+        }
+    }
+
     TEST(OrbitalCamera_Update, WithLongFrame_SnapsLookAtButContinuesOtherAnimations)
     {
         OrbitalCamera camera;

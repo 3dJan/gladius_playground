@@ -361,7 +361,11 @@ namespace gladius::ui
 
       private:
         void render(RenderWindowState & state);
-        void renderMenuBar(bool includeAdvancedOptions);
+        void renderViewportToolbar(ImVec2 viewportPos, ImVec2 viewportSize);
+        void renderViewportSettingsPopup(bool includeAdvancedOptions);
+        void renderViewCube(ImVec2 viewportPos, ImVec2 viewportSize);
+        [[nodiscard]] std::uint32_t getRenderingFlags() const;
+        void setRenderingFlags(std::uint32_t flags);
         void renderLoadingOverlay();
         void renderBusyOverlay();
         void renderExistingFrame(std::shared_ptr<GLImageBuffer> const & displayImage);
@@ -409,6 +413,8 @@ namespace gladius::ui
         [[nodiscard]] bool isAsyncBackendActive() const noexcept;
         [[nodiscard]] std::optional<BoundingBox> tryFetchBoundingBox(bool requestAsyncUpdate);
         [[nodiscard]] std::optional<compute::RenderBounds> getNeutralModelBounds() const;
+        /// @brief Conservative model bounds for surface picking; falls back to the interim probe.
+        [[nodiscard]] std::optional<compute::RenderBounds> getPickingModelBounds() const;
         /// @brief Upper bound on the error of getNeutralModelBounds(); nullopt when unavailable.
         [[nodiscard]] std::optional<float> getNeutralBoundsErrorBound() const;
         /**
@@ -559,6 +565,11 @@ namespace gladius::ui
 
         ui::OrbitalCamera m_camera;
         int m_cameraDragButton{-1};
+        bool m_viewCubeDragging{false};
+        float m_viewCubePressX{0.f};
+        float m_viewCubePressY{0.f};
+        float m_viewCubeDragPrevX{0.f};
+        float m_viewCubeDragPrevY{0.f};
         ViewportPickComment m_pickComment;
 
         float2 m_renderWindowSize_px{128, 128};
@@ -896,6 +907,7 @@ namespace gladius::ui
         std::optional<float> m_neutralBoundsErrorBound{};
         compute::RenderFreshnessStamp m_neutralBoundsFreshness{};
         bool m_neutralBoundsFailed{false};
+        std::uint32_t m_neutralBoundsStaleRetries{0u};
         /**
          * @brief Coarse probe that runs alongside the authoritative one to unblock camera framing.
          * @details Never feeds clipping, tile culling, or the precomputed SDF.
@@ -903,6 +915,7 @@ namespace gladius::ui
         std::unique_ptr<compute::IBoundsSubmission> m_neutralInterimBoundsSubmission;
         std::optional<compute::RenderBounds> m_neutralInterimModelBounds{};
         compute::RenderFreshnessStamp m_neutralInterimBoundsFreshness{};
+        float m_neutralInterimBoundsErrorBound{0.f};
         bool m_neutralInterimBoundsFailed{false};
         /// @brief Bounds probes already retried for the pending center view request.
         std::uint32_t m_centerViewBoundsRetries{0u};
