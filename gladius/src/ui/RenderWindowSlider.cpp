@@ -85,15 +85,20 @@ namespace gladius::ui
         float constexpr inputWidth = 80.0f;
         float constexpr overlayWidth = std::max(sliderWidth, inputWidth);
         float constexpr padding = 6.0f;
+        // Keep the slider overlay below the top-right ViewCube widget
+        // (12px top inset + 96px cube + 12px breathing room) so they do not overlap.
+        float constexpr viewCubeReservedTop = 120.0f;
         float const areaHeight = areaMax.y - areaMin.y;
         float const inputHeight = ImGui::GetFrameHeightWithSpacing();
+        float const availableHeight = std::max(areaHeight - viewCubeReservedTop, 0.0f);
         float const sliderHeight =
-          std::max(areaHeight - inputHeight - padding * 2.0f, 30.0f);
+          std::max(availableHeight - inputHeight - padding * 2.0f, 30.0f);
         float const overlayHeight = sliderHeight + inputHeight + padding * 2.0f;
         float const totalWidth = overlayWidth + padding * 2.0f;
+        float const centeringOffset = std::max(availableHeight - overlayHeight, 0.0f) * 0.5f;
 
         ImVec2 const overlayPos = {areaMax.x - totalWidth - padding,
-                                   areaMin.y + (areaHeight - overlayHeight) * 0.5f};
+                                   areaMin.y + viewCubeReservedTop + centeringOffset};
         auto * const drawList = ImGui::GetWindowDrawList();
         ImVec2 const backgroundMax = {overlayPos.x + totalWidth,
                                       overlayPos.y + overlayHeight};
